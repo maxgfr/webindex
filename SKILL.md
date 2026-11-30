@@ -182,6 +182,15 @@ yourself. `WEBINDEX_HUMAN_ASK=always` hands the page over without asking,
 `never` hands nothing over. With no window to show (no display, a CI run) it
 waits for nobody and returns what a plain fetch would.
 
+**Other agents as readers (opt-in).** When a page stays walled for every
+reader, `webindex fetch <url> --harnesses auto` hands it to the other agent
+CLIs installed here (Claude Code, Codex, OpenCode) — never the one you are —
+one-shot, read-only and shell-less. Only a walled page is handed over (HTTP
+401/403/429/503, a challenge), never a dead link. The JSON says which agent
+read it and whether its model `relayed` the text: confirm what you cite from a
+relayed read. The MCP tool takes `harnesses` too, and refuses it on a server
+others can reach.
+
 ## Three rules that constrain every change
 
 - **No runtime dependencies, ever.** Consumers vendor `scripts/engine.mjs` and
