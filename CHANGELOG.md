@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+# [1.38.0](https://github.com/maxgfr/webindex/compare/v1.37.3...v1.38.0) (2026-11-30)
+
+
+### Features
+
+* **harness:** read walled pages through other agent CLIs (--harnesses) ([#62](https://github.com/maxgfr/webindex/issues/62)) ([55f28e7](https://github.com/maxgfr/webindex/commit/55f28e7c5df4eef6ee3c6d3bc4e25d16ba44bfc0))
+
 ## [1.37.3](https://github.com/maxgfr/webindex/compare/v1.37.2...v1.37.3) (2026-11-27)
 
 
