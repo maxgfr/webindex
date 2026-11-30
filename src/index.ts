@@ -50,6 +50,11 @@ export * from "./browser.js";
 // with `askHuman`, then passes `ask: false` on each read.
 export * from "./ask.js";
 
+// Other agent CLIs (Claude Code, Codex, OpenCode) as an opt-in reader of last
+// resort for walled pages, and a search helper. `setHarnessRunner` lets a
+// consumer route the calls through its own, stubbable subprocess seam.
+export * from "./harness.js";
+
 // Running an external converter on stdin. Exported because the ladders' rungs
 // are pinned npx specs that consumers surface in their `doctor` output.
 export { ANYDOC_SPEC, PDF_INSPECTOR_SPEC, runWithInput } from "./pdf/exec.js";

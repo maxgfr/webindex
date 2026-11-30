@@ -102,6 +102,10 @@ import { startHttpServer } from "./mcp/http.js";
 import { browserDoctor } from "./browser/doctor.js";
 import { BROWSER_CAP_ADVICE, browserToolDecls, createBrowserToolHost } from "./browser/mcp.js";
 import { confinePath, publicUrlRefusal, publicUrlsOnly, toolTimeoutMs } from "./mcp/policy.js";
+import { type HarnessName, harnessMaxReads, harnessWorthReading, rescueViaHarnesses, resolveHarnesses } from "./harness.js";
+
+/** A page as `fetch` reports it: the read, and the harness that read it past a wall, when one did. */
+type FetchedPage = ExtractResult & { cached?: boolean; harness?: HarnessName; relayed?: boolean };
 
 configure({ name: "webindex", envPrefix: "WEBINDEX", cli: "webindex", contactUrl: "https://github.com/maxgfr/webindex" });
 
@@ -118,7 +122,7 @@ USAGE
   webindex fetch <url> [<url> …] [--json] [--format text|markdown]
                        [--firecrawl <base>|off] [--lang <tag>] [--full-page] [--cache]
                        [--refresh] [--offline] [--timeout <ms>] [--browser]
-                       [--human] [--human-timeout <s>]
+                       [--human] [--human-timeout <s>] [--harnesses <spec>]
   webindex extract <file|-> [--json] [--format text|markdown] [--full-page]
   webindex rank --query <q> [--docs <file.json|->] [--limit <n>] [--dense] [--json]
   webindex repo <ref> [--forge github|gitlab|gitea] [--json]
@@ -225,6 +229,16 @@ COMMANDS
              fallback when nothing else did. Nothing is ever solved for them,
              and with no window to show (no display, a CI run) nobody is
              waited for: the fetch ends as it would have without --human.
+             --harnesses <spec> (opt-in) hands a page every reader was refused
+             — HTTP 401/403/429/503, an anti-bot challenge, a walled read; never
+             a dead link — to the other agent CLIs installed here, in turn:
+             none (default) | auto (every installed one but the agent this runs
+             in) | a list: claude,codex,opencode. One-shot, read-only, no shell,
+             WEBINDEX_HARNESS_TIMEOUT seconds each (default 180), at most
+             WEBINDEX_HARNESS_MAX_READS pages (default 8). The answer says which
+             one read the page, and "relayed" when its model retold the text
+             rather than its fetch tool returning it. WEBINDEX_HARNESS names the
+             agent this runs in when its markers are missing.
   extract    Same extraction, on a file already on disk (- reads stdin),
              recognised by its bytes when its name says otherwise. --full-page
              keeps the whole HTML page, navigation and consent banners included;
@@ -469,6 +483,7 @@ Every optional helper degrades to a note. Nothing here needs an API key.`;
 export const VALUE_FLAGS = [
   "root",
   "human-timeout",
+  "harnesses",
   "ref",
   "engine",
   "depth",
@@ -602,7 +617,7 @@ const BROWSER_FLAGS = [
 ];
 export const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   search: ["json", "limit", "pages", "lang", "region", "engine", "searxng", "firecrawl", "timeout"],
-  fetch: ["json", "format", "firecrawl", "lang", "full-page", "cache", "refresh", "offline", "timeout", "browser", "human", "human-timeout"],
+  fetch: ["json", "format", "firecrawl", "lang", "full-page", "cache", "refresh", "offline", "timeout", "browser", "human", "human-timeout", "harnesses"],
   extract: ["json", "format", "full-page"],
   rank: ["json", "query", "docs", "limit", "dense"],
   repo: ["json", "forge"],
@@ -1441,6 +1456,13 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
                 type: "boolean",
                 description: "Use the on-disk cache: a fresh copy is reused for its TTL (24 h by default), a stale one revalidated with a conditional GET.",
               },
+              harnesses: {
+                type: "string",
+                description:
+                  "Opt-in: when every reader is refused (HTTP 401/403/429/503, an anti-bot challenge), hand the page to the other agent CLIs installed on this machine, in turn — " +
+                  "`auto` (every installed one but the agent you are), or a list like `codex,opencode`; `none` by default. Read-only, timed out; the trailer says which one read it and whether its model relayed the text. " +
+                  "Refused on a server others can reach.",
+              },
             },
             required: ["url"],
           },
@@ -1785,9 +1807,26 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
         // Guarded, every hop is checked (which also keeps Firecrawl — a fetcher
         // no hook reaches — out of it), and the cache is not read: it holds what
         // unguarded runs fetched, a private page among them.
-        const r: ExtractResult & { cached?: boolean } = guard
+        // `harnesses`: refused where the browser is — another agent's reader
+        // follows any address, with its user's own sign-ins, and no guard
+        // reaches it.
+        const spec = typeof args.harnesses === "string" ? args.harnesses.trim() : "";
+        const wantsHarnesses = !!spec && spec !== "none";
+        if (wantsHarnesses && (guard || policy.remote || policy.publicOnly))
+          throw new ToolError(
+            "`harnesses` is off on this server: another agent's reader follows any address, so it is never offered to others or behind --public-only.",
+          );
+        let r: FetchedPage = guard
           ? await fetchAndExtract(url, { ...fetchOpts, authorizeUrl: guard })
           : await cachedFetchAndExtract(url, fetchOpts, args.cache === true);
+        if (wantsHarnesses && harnessWorthReading(r)) {
+          const resolved = await resolveHarnesses(spec);
+          const rescue = await rescueViaHarnesses(url, r, resolved.use);
+          const note = [r.note, ...resolved.notes, ...rescue.notes].filter(Boolean).join(" ");
+          r = rescue.harness
+            ? { ...r, text: rescue.text as string, title: r.title || rescue.title, note, harness: rescue.harness, relayed: rescue.relayed === true }
+            : { ...r, ...(note ? { note } : {}) };
+        }
         if (!r.text) throw new ToolError(`Nothing readable at ${url}${r.note ? ` — ${r.note}` : ""}.`);
         // Provenance a citation needs — where the text came from after
         // redirects, what the page calls itself — plus anything the fetch had
@@ -1799,6 +1838,9 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
           ...(r.documentType ? [`document: ${r.documentType}`] : []),
           ...(r.cached ? ["cached: true"] : []),
           ...(r.note ? [`note: ${r.note}`] : []),
+          ...(r.harness
+            ? [`read via: ${r.harness}${r.relayed ? " (relayed by its model, not fetched — confirm what you cite)" : " (its fetch tool's own output)"}`]
+            : []),
           `extractor: ${r.extractor ?? "native"}`,
         ];
         return { text: `${r.text}\n\n---\n${trailer.join("\n")}` };
@@ -2264,7 +2306,21 @@ async function dispatch(argv: string[]): Promise<void> {
     };
     const cache = argBool(args, "cache") || refresh;
     const json = argBool(args, "json");
-    const record = (url: string, r: ExtractResult & { cached?: boolean }) => ({
+    // --harnesses: the other agent CLIs a walled page may be handed to, resolved
+    // once; the budget is shared by every URL of the command.
+    const harnesses = await resolveHarnesses(argValue(args, "harnesses"));
+    for (const n of harnesses.notes) process.stderr.write(`webindex: ${n}\n`);
+    let harnessBudget = harnessMaxReads();
+    const readOne = async (url: string): Promise<FetchedPage> => {
+      const r = await cachedFetchAndExtract(url, fetchOpts, cache);
+      if (!harnesses.use.length || harnessBudget <= 0 || !harnessWorthReading(r)) return r;
+      harnessBudget--; // taken before the await, so concurrent URLs share it exactly
+      const rescue = await rescueViaHarnesses(url, r, harnesses.use);
+      const note = [r.note, ...rescue.notes].filter(Boolean).join(" ");
+      if (!rescue.harness) return { ...r, ...(note ? { note } : {}) };
+      return { ...r, text: rescue.text as string, title: r.title || rescue.title, note, harness: rescue.harness, relayed: rescue.relayed === true };
+    };
+    const record = (url: string, r: FetchedPage) => ({
       url,
       // Where the text actually came from — after redirects — and the
       // address the page gives for itself: what a citation needs.
@@ -2280,13 +2336,14 @@ async function dispatch(argv: string[]): Promise<void> {
       text: r.text,
       fullPage,
       consentDropped: r.consentDropped ?? 0,
+      ...(r.harness ? { harness: r.harness, relayed: r.relayed === true } : {}),
     });
     if (urls.length > 1) {
-      await fetchSeveral(urls, (url) => cachedFetchAndExtract(url, fetchOpts, cache), json, record);
+      await fetchSeveral(urls, readOne, json, record);
       return;
     }
     const url = urls[0] as string;
-    const r = await cachedFetchAndExtract(url, fetchOpts, cache);
+    const r = await readOne(url);
     if (json) {
       process.stdout.write(JSON.stringify(record(url, r), null, 2) + "\n");
     } else if (r.text) {
