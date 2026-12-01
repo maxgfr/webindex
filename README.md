@@ -19,7 +19,7 @@ npx skills add maxgfr/webindex             # add -a <agent> to target one agent 
 
 ## Everything it does
 
-Three surfaces over one engine: **412 library exports**, **29 CLI commands**, **20 MCP
+Three surfaces over one engine: **418 library exports**, **29 CLI commands**, **20 MCP
 tools**. Nothing below needs an API key, and every optional helper degrades to a note
 rather than an error.
 

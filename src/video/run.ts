@@ -42,6 +42,8 @@ export interface VideoRunMeta extends VideoMeta {
   track?: string;
   /** The language the caller asked for, when it asked. */
   lang?: string;
+  /** The file on this machine the run was read from (see fetchLocalRun); absent for a URL. */
+  file?: string;
   fetchedAt: string;
 }
 
@@ -66,7 +68,7 @@ const baseLang = (tag: string) =>
     .split(/[-_]/)[0];
 
 /** Whether a kept run answers a request for `lang`: any run when none is asked, else one read in that language. */
-function servesLang(meta: VideoRunMeta, lang: string | undefined): boolean {
+export function servesLang(meta: VideoRunMeta, lang: string | undefined): boolean {
   if (!lang) return true;
   const read = meta.track ?? meta.lang ?? meta.language;
   return read !== undefined && baseLang(read) === baseLang(lang);

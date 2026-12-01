@@ -18,9 +18,9 @@ import { downloadMedia, withTempDir, type VideoRunner } from "./ytdlp.js";
 // (default 30 min).
 
 const DEFAULT_MAX = 3;
-const DEFAULT_TIMEOUT_MS = 30 * 60_000;
+export const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_MODEL = "small";
-const PYAV_PIN = "av<18";
+export const PYAV_PIN = "av<18";
 // The best audio. yt-dlp already leaves out formats it knows to be under DRM;
 // one it only discovers when downloading is reported as such.
 export const AUDIO_FORMAT = "bestaudio/best";

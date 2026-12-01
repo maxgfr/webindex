@@ -1,0 +1,256 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resetNoWrite, setNoWrite } from "../src/no-write.js";
+import {
+  extractFrames,
+  extractLocalFrames,
+  fetchLocalRun,
+  isLocalVideo,
+  localFileOf,
+  localIdentity,
+  resetVideoLadderCache,
+  setVideoDeps,
+  type VideoRunner,
+} from "../src/video.js";
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "video-local-"));
+});
+afterEach(() => {
+  setVideoDeps();
+  resetVideoLadderCache();
+  resetNoWrite();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const probe = { format: { duration: "60.0" }, chapters: [{ start_time: "30.0", end_time: "60.0", tags: { title: "Second half" } }] };
+const words = (n: number) => Array.from({ length: n }, (_, i) => `mot${i}`).join(" ");
+const ok = { ok: true, status: 0, stdout: "", stderr: "" };
+
+/** ffprobe answers `probe`; ffmpeg drops a wav; whisper writes its JSON next to it. */
+function fakeTools(calls: string[][], over: { ffprobe?: unknown } = {}): VideoRunner {
+  return async (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === "ffprobe") return { ...ok, stdout: JSON.stringify(over.ffprobe ?? probe) };
+    if (cmd === "ffmpeg") writeFileSync(args[args.length - 1]!, "");
+    if (cmd === "uvx") {
+      const out = args[args.indexOf("--output_dir") + 1]!;
+      const segments = [
+        { start: 0, end: 20, text: ` ${words(20)}` },
+        { start: 31, end: 50, text: ` ${words(20)}` },
+      ];
+      writeFileSync(join(out, "speech.json"), JSON.stringify({ segments }));
+    }
+    return ok;
+  };
+}
+
+const video = (name: string) => {
+  const f = join(dir, name);
+  writeFileSync(f, "");
+  return f;
+};
+
+describe("isLocalVideo", () => {
+  it("tells a file on disk from a URL and from a missing path", () => {
+    expect(isLocalVideo(video("a.webm"))).toBe(true);
+    expect(isLocalVideo(join(dir, "missing.webm"))).toBe(false);
+    expect(isLocalVideo(dir)).toBe(false);
+    expect(isLocalVideo("https://www.youtube.com/watch?v=jNQXAC9IVRw")).toBe(false);
+    expect(isLocalVideo(pathToFileURL(video("b.webm")).href)).toBe(false);
+  });
+});
+
+describe("localIdentity", () => {
+  it("keys a yt-dlp file name by its YouTube id, any other by a slug and a hash of its path", () => {
+    expect(localIdentity("/x/Iran： le monde [rA2Dw0SYMHI].webm")).toEqual({
+      key: "rA2Dw0SYMHI",
+      title: "Iran： le monde",
+      youtubeId: "rA2Dw0SYMHI",
+    });
+    const other = localIdentity("/x/My Talk.mp4");
+    expect(other.key).toMatch(/^local-my-talk-[0-9a-f]{8}$/);
+    expect(other.title).toBe("My Talk");
+    expect(localIdentity("/y/My Talk.mp4").key).not.toBe(other.key);
+    expect(localIdentity("/x/[]!.mp4").key).toMatch(/^local-video-[0-9a-f]{8}$/);
+  });
+});
+
+describe("fetchLocalRun", () => {
+  it("transcribes with local whisper into a run, then reuses it without any tool", async () => {
+    const f = video("Talk [jNQXAC9IVRw].webm");
+    const calls: string[][] = [];
+    const r = await fetchLocalRun(f, join(dir, "runs"), { lang: "fr", deps: { run: fakeTools(calls) } });
+    if (!r.ok) throw new Error(r.reason);
+    expect(calls.map((c) => c[0])).toEqual(["ffprobe", "ffmpeg", "uvx"]);
+    // The path reaches ffprobe after `--`, whisper is told the language and runs batched.
+    expect(calls[0]!.slice(-2)).toEqual(["--", f]);
+    expect(calls[2]).toEqual(expect.arrayContaining(["--language", "fr", "--batched", "True"]));
+    expect(r.id).toBe("jNQXAC9IVRw");
+    expect(r.meta).toMatchObject({ site: "youtube", via: "whisper", lang: "fr", file: f, duration: 60 });
+    const md = readFileSync(r.transcript, "utf8");
+    expect(md).toContain("# Talk");
+    expect(md).toContain("https://www.youtube.com/watch?v=jNQXAC9IVRw");
+    expect(md).toContain("## Second half");
+    expect(md).toContain("[00:31]");
+    expect(existsSync(join(r.dir, "segments.json"))).toBe(true);
+
+    const again = await fetchLocalRun(f, join(dir, "runs"), { lang: "fr", deps: { run: fakeTools(calls) } });
+    expect(again.ok && again.reused).toBe(true);
+    expect(calls).toHaveLength(3);
+    // Another language, or a refresh, reads the file again.
+    expect((await fetchLocalRun(f, join(dir, "runs"), { lang: "en", deps: { run: fakeTools(calls) } })).ok).toBe(true);
+    expect(calls).toHaveLength(6);
+    const refreshed = await fetchLocalRun(f, join(dir, "runs"), { refresh: true, lang: "en", deps: { run: fakeTools(calls) } });
+    expect(refreshed.ok && refreshed.reused).toBe(false);
+  });
+
+  it("keys any other file locally, with a file:// URL and the title ffprobe reads", async () => {
+    const f = video("My Talk.mp4");
+    const r = await fetchLocalRun(f, join(dir, "runs"), {
+      deps: { run: fakeTools([], { ffprobe: { ...probe, format: { ...probe.format, tags: { title: "The Talk" } } } }) },
+    });
+    if (!r.ok) throw new Error(r.reason);
+    expect(r.id).toMatch(/^local-my-talk-/);
+    expect(r.meta).toMatchObject({ site: "local", title: "The Talk", webpageUrl: pathToFileURL(f).href });
+    expect(r.meta.lang).toBeUndefined();
+  });
+
+  it("goes through the process-wide deps when the call passes none", async () => {
+    const calls: string[][] = [];
+    setVideoDeps({ run: fakeTools(calls) });
+    const r = await fetchLocalRun(video("clip.mp4"), join(dir, "runs"));
+    expect(r.ok).toBe(true);
+    expect(calls.map((c) => c[0])).toEqual(["ffprobe", "ffmpeg", "uvx"]);
+  });
+
+  it("prefers a subtitle file beside the video over whisper, in the language asked", async () => {
+    const f = video("clip.mp4");
+    const cue = (from: string, to: string) => `${from}.000 --> ${to}.000\n${words(30)}\n`;
+    writeFileSync(join(dir, "clip.en.vtt"), `WEBVTT\n\n${cue("00:01", "00:20")}\n${cue("00:31", "00:50")}`);
+    writeFileSync(join(dir, "clip.fr.srt"), `1\n00:00:01,000 --> 00:00:20,000\n${words(30)}\n\n2\n00:00:31,000 --> 00:00:50,000\n${words(30)}\n`);
+    const calls: string[][] = [];
+    const fr = await fetchLocalRun(f, join(dir, "runs"), { lang: "fr-FR", deps: { run: fakeTools(calls) } });
+    if (!fr.ok) throw new Error(fr.reason);
+    expect(fr.meta).toMatchObject({ via: "manual-subs", track: "fr" });
+    expect(calls.map((c) => c[0])).toEqual(["ffprobe"]);
+    // No language asked: WebVTT first.
+    const any = await fetchLocalRun(f, join(dir, "runs2"), { deps: { run: fakeTools(calls) } });
+    expect(any.ok && any.meta.track).toBe("en");
+    // A language no file has: whisper.
+    const de = await fetchLocalRun(f, join(dir, "runs3"), { lang: "de", deps: { run: fakeTools(calls) } });
+    expect(de.ok && de.meta.via).toBe("whisper");
+  });
+
+  it("reads a bare <stem>.vtt only when no language is asked", async () => {
+    const f = video("clip.mp4");
+    writeFileSync(join(dir, "clip.vtt"), `WEBVTT\n\n00:01.000 --> 00:20.000\n${words(30)}\n`);
+    const bare = await fetchLocalRun(f, join(dir, "runs"), { deps: { run: fakeTools([]) } });
+    expect(bare.ok && bare.meta.via).toBe("manual-subs");
+    expect(bare.ok && bare.meta.track).toBeUndefined();
+    const fr = await fetchLocalRun(f, join(dir, "runs2"), { lang: "fr", deps: { run: fakeTools([]) } });
+    expect(fr.ok && fr.meta.via).toBe("whisper");
+  });
+
+  it("says why when there is no file, no ffmpeg, no uvx or no usable transcript", async () => {
+    const runs = join(dir, "runs");
+    expect(await fetchLocalRun(join(dir, "missing.mp4"), runs)).toMatchObject({ ok: false, reason: expect.stringContaining("no video file at") });
+    const f = video("clip.mp4");
+    const missing = (tool: string): VideoRunner => {
+      const real = fakeTools([]);
+      return async (cmd, args, o) => (cmd === tool ? { ok: false, status: 127, stdout: "", stderr: "", missing: true } : real(cmd, args, o));
+    };
+    expect(await fetchLocalRun(f, runs, { deps: { run: missing("ffprobe") } })).toMatchObject({ ok: false, reason: "a local file needs ffmpeg (ffprobe)" });
+    expect(await fetchLocalRun(f, runs, { deps: { run: missing("ffmpeg") } })).toMatchObject({ ok: false, reason: "whisper needs ffmpeg" });
+    expect(await fetchLocalRun(f, runs, { deps: { run: missing("uvx") } })).toMatchObject({ ok: false, reason: expect.stringContaining("whisper needs uvx") });
+    const timedOut: VideoRunner = async (cmd, args, o) => (cmd === "uvx" ? { ok: false, status: 124, stdout: "", stderr: "" } : fakeTools([])(cmd, args, o));
+    expect(await fetchLocalRun(f, runs, { deps: { run: timedOut } })).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("WEBINDEX_TEST_WHISPER_TIMEOUT_MS"),
+    });
+    const unreadable: VideoRunner = async (cmd) => (cmd === "ffprobe" ? { ...ok, stdout: "not json" } : ok);
+    expect(await fetchLocalRun(f, runs, { deps: { run: unreadable } })).toMatchObject({ ok: false, reason: "ffprobe returned unreadable metadata" });
+    const silent: VideoRunner = async (cmd, args, o) => {
+      if (cmd !== "uvx") return fakeTools([])(cmd, args, o);
+      writeFileSync(join(args[args.indexOf("--output_dir") + 1]!, "speech.json"), JSON.stringify({ segments: [] }));
+      return ok;
+    };
+    expect(await fetchLocalRun(f, runs, { deps: { run: silent } })).toMatchObject({ ok: false, reason: "empty transcript" });
+    expect(existsSync(runs)).toBe(false);
+  });
+
+  it("writes nothing under NO_WRITE, and hands the transcript back instead", async () => {
+    setNoWrite(true);
+    const r = await fetchLocalRun(video("clip.mp4"), join(dir, "runs"), { deps: { run: fakeTools([]) } });
+    if (!r.ok) throw new Error(r.reason);
+    expect(r.markdown).toContain("[00:31]");
+    expect(existsSync(join(dir, "runs"))).toBe(false);
+  });
+});
+
+describe("local frames", () => {
+  // ffmpeg replaced: the scene pass leaves one frame at 13.2 s, a single-frame call writes its JPEG.
+  const frameTools = (seen: string[][]): VideoRunner => {
+    const transcribe = fakeTools([]);
+    return async (cmd, args, o) => {
+      seen.push([cmd, ...args]);
+      if (cmd !== "ffmpeg" || args.includes("-ar")) return transcribe(cmd, args, o);
+      const out = args[args.length - 1]!;
+      if (args.some((a) => a.startsWith("select='gt(scene"))) {
+        writeFileSync(join(dirname(out), "0001.jpg"), "jpg");
+        return { ...ok, stderr: "[Parsed_showinfo_1 @ 0x1] n:   0 pts: 202752 pts_time:13.2     duration:    512\n" };
+      }
+      if (args.includes("-frames:v")) writeFileSync(out, "jpg");
+      return ok;
+    };
+  };
+
+  it("are taken from the file itself: yt-dlp is never run, and scenes are read from keyframes", async () => {
+    const f = video("Talk [jNQXAC9IVRw].webm");
+    const r = await fetchLocalRun(f, join(dir, "runs"), { deps: { run: fakeTools([]) } });
+    if (!r.ok) throw new Error(r.reason);
+    expect(localFileOf(r.dir)).toBe(f);
+    const seen: string[][] = [];
+    const frames = await extractLocalFrames(r.dir, f, { effort: "low", deps: { run: frameTools(seen), have: () => true } });
+    if (!frames.ok) throw new Error(frames.reason);
+    expect(seen.some((c) => c[0] === "yt-dlp")).toBe(false);
+    const scene = seen.find((c) => c.some((x) => x.startsWith("select='gt(scene")))!;
+    expect(scene.slice(1, 6)).toEqual(["-nostdin", "-hide_banner", "-skip_frame", "nokey", "-i"]);
+    expect(scene[6]).toBe(f);
+    // The scene at 13.2 s and the chapter start at 30 s, topped up with evenly spaced frames (fewer than three).
+    expect(frames.frames.filter((x) => x.kind !== "interval").map((x) => [x.kind, x.time])).toEqual([
+      ["scene", 13.2],
+      ["chapter", 31],
+    ]);
+    expect(readFileSync(frames.markdown, "utf8")).toContain("# Talk — frames");
+  });
+
+  it("need the file: the run's file:// page is nothing extractFrames may download", async () => {
+    const f = video("clip.mp4");
+    const r = await fetchLocalRun(f, join(dir, "runs"), { deps: { run: fakeTools([]) } });
+    if (!r.ok) throw new Error(r.reason);
+    // A file:// page is nothing extractFrames may download from.
+    expect(await extractFrames(r.dir, { deps: { run: frameTools([]), have: () => true } })).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("names no page"),
+    });
+  });
+
+  it("say why when the file is gone or the run is missing", async () => {
+    const f = video("clip.mp4");
+    const r = await fetchLocalRun(f, join(dir, "runs"), { deps: { run: fakeTools([]) } });
+    if (!r.ok) throw new Error(r.reason);
+    rmSync(f);
+    expect(localFileOf(r.dir)).toBeUndefined();
+    expect(await extractLocalFrames(r.dir, f, { deps: { run: frameTools([]), have: () => true } })).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("no video file at"),
+    });
+    expect(localFileOf(join(dir, "nothing"))).toBeUndefined();
+    expect(await extractLocalFrames(join(dir, "nothing"), video("other.mp4"))).toMatchObject({ ok: false, reason: expect.stringContaining("no video run") });
+  });
+});
