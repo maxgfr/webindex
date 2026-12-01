@@ -15,6 +15,24 @@ export function formatStamp(seconds: number): string {
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
+const STAMP = /^(?:(\d+):)?(\d{1,2}):(\d{2})$/;
+
+/**
+ * A stamp back to seconds — the inverse of formatStamp: `mm:ss` or `h:mm:ss`,
+ * a single-digit minute (`0:05`) accepted too. Undefined for anything that is
+ * not a stamp, seconds past 59 included, and minutes past 59 once there is an
+ * hour: a stamp that cannot point anywhere must not quietly point somewhere.
+ */
+export function stampSeconds(stamp: string): number | undefined {
+  const m = STAMP.exec(stamp.trim());
+  if (!m) return undefined;
+  const h = m[1] === undefined ? 0 : Number(m[1]);
+  const min = Number(m[2]);
+  const s = Number(m[3]);
+  if (s > 59 || (m[1] !== undefined && min > 59)) return undefined;
+  return h * 3600 + min * 60 + s;
+}
+
 const VIA_LABEL: Record<string, string> = {
   "manual-subs": "manual subtitles",
   "auto-subs": "YouTube auto-captions",

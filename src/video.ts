@@ -4,8 +4,9 @@
 // playlists or channels, on YouTube and the other hosts it knows), `ytdlp.ts` (metadata, subtitle tracks and yt-dlp's
 // errors), `vtt.ts` (WebVTT → segments, rolling auto-captions undone),
 // `whisper.ts` (local transcription, budgeted), `ladder.ts` (manual subtitles →
-// auto-captions → whisper, behind a quality gate) and `markdown.ts` (a
-// citable, timestamped rendering).
+// auto-captions → whisper, behind a quality gate), `markdown.ts` (a
+// citable, timestamped rendering, and stamps read back to seconds) and
+// `local.ts` (a video file on disk read into the same run a URL gives).
 //
 // Callers want `transcribeVideo`, then `transcriptMarkdown`.
 
@@ -36,7 +37,7 @@ export {
   type VideoTranscriberId,
   type VideoTranscript,
 } from "./video/ladder.js";
-export { formatStamp, transcriptMarkdown } from "./video/markdown.js";
+export { formatStamp, stampSeconds, transcriptMarkdown } from "./video/markdown.js";
 export {
   fetchVideoRun,
   corpusLabels,
@@ -49,5 +50,6 @@ export {
   type VideoRunResult,
 } from "./video/run.js";
 export { extractFrames, FRAME_EFFORT, type FrameEffort, type FramesResult } from "./video/frames.js";
+export { extractLocalFrames, fetchLocalRun, isLocalVideo, localFileOf, localIdentity } from "./video/local.js";
 export type { FrameKind, VideoFrame } from "./video/align.js";
 export { corpusMarkdown, fetchVideoCorpus, listVideos, type CorpusResult, type CorpusVideo, type ListedVideo, type VideoCorpus } from "./video/list.js";

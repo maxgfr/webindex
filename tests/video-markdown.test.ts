@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatStamp, transcriptMarkdown, type VideoTranscript } from "../src/video.js";
+import { formatStamp, stampSeconds, transcriptMarkdown, type VideoTranscript } from "../src/video.js";
 
 describe("formatStamp", () => {
   it.each([
@@ -13,6 +13,35 @@ describe("formatStamp", () => {
     [Number.NaN, "00:00"],
   ])("%s s → %s", (s, out) => {
     expect(formatStamp(s)).toBe(out);
+  });
+});
+
+describe("stampSeconds", () => {
+  it.each([
+    ["00:00", 0],
+    ["12:34", 754],
+    ["0:05", 5],
+    ["59:59", 3599],
+    ["1:02:03", 3723],
+    ["10:00:00", 36_000],
+    ["123:00:00", 442_800],
+    [" 01:05 ", 65],
+  ])("%s → %s s", (stamp, s) => {
+    expect(stampSeconds(stamp)).toBe(s);
+  });
+
+  it.each(["", "12", "12:3", "1:2:3", "123:45", "12:60", "1:60:00", "12:34:56:78", "-1:00", "12:34.5", "1h02", "V1 12:34", "aa:bb"])("refuses %j", (stamp) => {
+    expect(stampSeconds(stamp)).toBeUndefined();
+  });
+
+  it("reads back every stamp formatStamp writes", () => {
+    for (const s of [0, 1, 59, 60, 61, 599, 3599, 3600, 3601, 3723, 35_999, 36_000, 86_399, 360_000]) expect(stampSeconds(formatStamp(s))).toBe(s);
+    // Fractions are floored on the way out, so the round trip lands on the whole second.
+    expect(stampSeconds(formatStamp(27.9))).toBe(27);
+  });
+
+  it("writes back every stamp it reads in formatStamp's own form", () => {
+    for (const stamp of ["00:00", "00:59", "01:00", "59:59", "1:00:00", "1:02:03", "12:34:56"]) expect(formatStamp(stampSeconds(stamp)!)).toBe(stamp);
   });
 });
 

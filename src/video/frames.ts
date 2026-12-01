@@ -84,7 +84,9 @@ const fileStamp = (t: number) => formatStamp(t).replace(/:/g, "-");
 
 /**
  * Extract the frames of a video already fetched into `runDir` (see
- * fetchVideoRun). Never throws: a missing tool or a failed download is a reason.
+ * fetchVideoRun, fetchLocalRun). Never throws: a missing tool or a failed
+ * download is a reason. With `file`, the video is that file on disk and
+ * nothing is downloaded.
  */
 export async function extractFrames(
   runDir: string,
@@ -96,6 +98,11 @@ export async function extractFrames(
     url?: string;
     /** Only the known video hosts, and never yt-dlp's catch-all extractor (an MCP policy). */
     knownHostsOnly?: boolean;
+    /**
+     * The video as a file on this machine (see fetchLocalRun): read where it
+     * is, never downloaded, and `url` and `knownHostsOnly` are moot.
+     */
+    file?: string;
   } = {},
 ): Promise<FramesResult> {
   // JPEGs are binary files, and the no-write gate collects text: there is
@@ -108,25 +115,34 @@ export async function extractFrames(
   if (!deps.have("ffmpeg")) return { ok: false, reason: "frames need ffmpeg" };
   const effort = opts.effort ?? "med";
   const { meta, segments } = run;
+  // Absolute, so ffmpeg can never read the path as an option or a protocol.
+  const local = opts.file === undefined ? undefined : resolve(opts.file);
+  if (local !== undefined && !existsSync(local)) return { ok: false, reason: `no video file at ${local}` };
   // The page to download from: the caller's own URL when it has one — a
   // meta.json on disk is not something to trust with a download — else the
   // page the run was read from, under the same rules as any other URL.
-  const source = videoSource(opts.url ?? meta.webpageUrl, { anySite: !opts.knownHostsOnly });
-  if (!source) return { ok: false, reason: `the run in ${runDir} names no page this may download the video from` };
+  const source = local === undefined ? videoSource(opts.url ?? meta.webpageUrl, { anySite: !opts.knownHostsOnly }) : undefined;
+  if (local === undefined && !source) return { ok: false, reason: `the run in ${runDir} names no page this may download the video from` };
   const duration = meta.duration ?? 0;
 
-  const extract = async (tmp: string): Promise<FramesResult> => {
+  const download = async (tmp: string): Promise<{ input: string } | { error: string }> => {
+    if (local !== undefined) return { input: local };
     const dl = await downloadMedia(["-f", VIDEO_FORMAT, "--no-playlist"], tmp, "video", {
       run: deps.run,
-      url: source.url,
+      url: source!.url,
       knownOnly: opts.knownHostsOnly,
       timeoutMs: FRAMES_TIMEOUT_MS,
       signal: opts.signal,
     });
-    if (opts.signal?.aborted) return { ok: false, reason: "cancelled" };
-    if ("error" in dl) return { ok: false, reason: `the video download failed: ${dl.error}` };
-    const video = dl.file;
-    const input = join(tmp, video);
+    if (opts.signal?.aborted) return { error: "cancelled" };
+    if ("error" in dl) return { error: `the video download failed: ${dl.error}` };
+    return { input: join(tmp, dl.file) };
+  };
+
+  const extract = async (tmp: string): Promise<FramesResult> => {
+    const got = await download(tmp);
+    if ("error" in got) return { ok: false, reason: got.error };
+    const { input } = got;
     const ffmpeg = (args: string[]) => deps.run("ffmpeg", ["-nostdin", "-hide_banner", ...args], { timeoutMs: FRAMES_TIMEOUT_MS, signal: opts.signal });
 
     // 1. Scene changes, their timestamps read back from showinfo.
@@ -135,7 +151,13 @@ export async function extractFrames(
     // -fps_mode replaced -vsync in ffmpeg 5.1; ffmpeg 4 (still what some LTS
     // distributions ship) refuses it before reading any input, so that one
     // refusal is retried with the old spelling.
+    //
+    // A file on disk is the source as recorded, not a 720p download: scene
+    // detection on every frame of a two-hour AV1 file keeps every core busy
+    // for half an hour. Its keyframes alone (one every few seconds) find the
+    // same cuts in seconds, and keep their timestamps.
     const sceneArgs = (sync: string[]) => [
+      ...(local !== undefined ? ["-skip_frame", "nokey"] : []),
       "-i",
       input,
       "-vf",
