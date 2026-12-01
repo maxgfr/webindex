@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+# [1.39.0](https://github.com/maxgfr/webindex/compare/v1.38.0...v1.39.0) (2026-12-01)
+
+
+### Features
+
+* **video:** share stamp parsing and local-file runs with the skills ([#64](https://github.com/maxgfr/webindex/issues/64)) ([6120bb3](https://github.com/maxgfr/webindex/commit/6120bb3acd1ed24a7c8ed7e6616c41b2a577f33a))
+
 # [1.38.0](https://github.com/maxgfr/webindex/compare/v1.37.3...v1.38.0) (2026-11-30)
 
 
