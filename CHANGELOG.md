@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.39.1](https://github.com/maxgfr/webindex/compare/v1.39.0...v1.39.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **forge:** send a token to an apiBase only on a host it is for ([#65](https://github.com/maxgfr/webindex/issues/65)) ([e3378f2](https://github.com/maxgfr/webindex/commit/e3378f2c95c9d8f8dae9ba83f16e8861b10d8f10))
+
 # [1.39.0](https://github.com/maxgfr/webindex/compare/v1.38.0...v1.39.0) (2026-12-01)
 
 
