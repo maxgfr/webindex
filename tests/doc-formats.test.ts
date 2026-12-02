@@ -6,15 +6,25 @@ import { looksLikePdfUrl } from "../src/fetch.js";
 import { ANYDOC_SPEC, PDF_INSPECTOR_SPEC } from "../src/pdf/exec.js";
 import { npxBinName } from "../src/pdf/npx.js";
 
-// The npx rungs run a PINNED range, not `latest`. Floating would let a breaking
-// release change what every dossier is grounded on, and a rung that starts
-// emitting something subtly different degrades quietly — the quality gate
-// catches garbage, not a changed-but-plausible extraction. anydoc is 0.x, where
-// semver allows a MINOR to break, so it takes patches only.
+// The npx rungs run an EXACT version, not a range and not `latest`. A range
+// lets whatever the registry publishes next run unreviewed on a cold cache: a
+// breaking or compromised release would change what every dossier is grounded
+// on, and a rung that starts emitting something subtly different degrades
+// quietly — the quality gate catches garbage, not a changed-but-plausible
+// extraction.
 describe("the npm specs the rungs run", () => {
-  it("pins both to a range instead of floating on latest", () => {
-    expect(PDF_INSPECTOR_SPEC).toBe("@firecrawl/pdf-inspector@1");
-    expect(ANYDOC_SPEC).toBe("@firecrawl/anydoc@0.1");
+  it("pins both to an exact version", () => {
+    expect(PDF_INSPECTOR_SPEC).toBe("@firecrawl/pdf-inspector@1.27.1");
+    expect(ANYDOC_SPEC).toBe("@firecrawl/anydoc@0.1.9");
+    for (const spec of [PDF_INSPECTOR_SPEC, ANYDOC_SPEC]) expect(spec).toMatch(/^@firecrawl\/[a-z-]+@\d+\.\d+\.\d+$/);
+  });
+
+  // The skill discloses what it downloads; the disclosure must name what runs.
+  it("is what SKILL.md says the rungs download", () => {
+    const skillMd = readFileSync(join(import.meta.dirname, "..", "SKILL.md"), "utf8");
+    expect(skillMd).toContain(`\`${PDF_INSPECTOR_SPEC}\``);
+    expect(skillMd).toContain(`\`${ANYDOC_SPEC}\``);
+    expect(skillMd).toContain("WEBINDEX_NO_NPX=1");
   });
 
   // The executable each package installs (checked against the real packages'

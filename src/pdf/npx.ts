@@ -94,13 +94,13 @@ function unavailability(r: RunResult, spec: string): string | undefined {
   return undefined;
 }
 
-/** The executable a pinned spec installs: its name without scope or range (`@firecrawl/anydoc@0.1` → `anydoc`). */
+/** The executable a pinned spec installs: its name without scope or version (`@firecrawl/anydoc@0.1.9` → `anydoc`). */
 export function npxBinName(spec: string): string {
   return spec.replace(/^@[^/]+\//, "").replace(/@.*$/, "");
 }
 
 // Where each package's executable lives once npx has installed it, found once
-// per process. `npx <spec>` starts npm and re-resolves the range against the
+// per process. `npx <spec>` starts npm and re-resolves the spec against the
 // cached packument before the tool runs — ~0.6 s per document, twenty times
 // what pdf-inspector then spends on a small PDF. Running the executable
 // directly skips all of it, and concurrent first documents share one probe

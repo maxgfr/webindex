@@ -14,11 +14,14 @@ import { runWithInput } from "../src/pdf/exec.js";
 // stubbed and the CONTRACT is what gets tested: which binaries gate the rung,
 // what argv it builds, where it reads its output from, and that the temp
 // directory never survives.
-vi.mock("../src/pdf/exec.js", () => ({
-  runWithInput: vi.fn(async () => ({ ok: false, stdout: "", error: "not installed" })),
-  PDF_INSPECTOR_SPEC: "@firecrawl/pdf-inspector@1",
-  ANYDOC_SPEC: "@firecrawl/anydoc@0.1",
-}));
+vi.mock("../src/pdf/exec.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/pdf/exec.js")>();
+  return {
+    runWithInput: vi.fn(async () => ({ ok: false, stdout: "", error: "not installed" })),
+    PDF_INSPECTOR_SPEC: actual.PDF_INSPECTOR_SPEC,
+    ANYDOC_SPEC: actual.ANYDOC_SPEC,
+  };
+});
 const runMock = vi.mocked(runWithInput);
 
 const PDF = Buffer.from("%PDF-1.4 a scan with no text layer");

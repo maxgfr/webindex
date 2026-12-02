@@ -380,6 +380,10 @@ web page it is, with a note saying so; images, audio, video, fonts and archives
 return no text and a note, never their bytes. `webindex extract` sniffs the same
 way, so an extension-less or misnamed file is read for what it is.
 
+The npx rungs run exact versions, `@firecrawl/pdf-inspector@1.27.1` and
+`@firecrawl/anydoc@0.1.9` (`PDF_INSPECTOR_SPEC` and `ANYDOC_SPEC`), downloaded from
+the npm registry the first time a document needs them; `WEBINDEX_NO_NPX=1` skips both.
+
 The extraction ladders tell a tool that cannot run here from one that rejected a
 document. A rung is set aside for the rest of the process only when its binary or
 npx is missing, npm could not install its package, or its first run never finished
