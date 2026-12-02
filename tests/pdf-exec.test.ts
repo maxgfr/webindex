@@ -164,10 +164,10 @@ describe("the npx shim on Windows", () => {
   // concatenated, which Node 24 flags at runtime as DEP0190 on every process
   // that reaches an npx rung, and a later Node may refuse outright.
   it("runs npx.cmd through a shell, as one command line with every argument quoted for cmd.exe", async () => {
-    const call = await spawnedOnWindows("npx", ["-y", "--prefer-offline", "@firecrawl/anydoc@0.1", "-", 'say "hi"']);
+    const call = await spawnedOnWindows("npx", ["-y", "--prefer-offline", "@firecrawl/anydoc@0.1.9", "-", 'say "hi"']);
     expect(call).toHaveLength(2);
     const [cmdline, opts] = call as unknown as [string, object];
-    expect(cmdline).toBe('"npx.cmd" "-y" "--prefer-offline" "@firecrawl/anydoc@0.1" "-" "say ""hi"""');
+    expect(cmdline).toBe('"npx.cmd" "-y" "--prefer-offline" "@firecrawl/anydoc@0.1.9" "-" "say ""hi"""');
     expect(opts).toMatchObject({ shell: true, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   });
 

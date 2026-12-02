@@ -455,10 +455,48 @@ describe("where a token is sent", () => {
     expect(seen[1]).toMatchObject({ url: "https://git.corp.example/api/v1/repos/o/r", auth: "token gitea-SECRET" });
   });
 
-  it("trusts an API base the calling code named itself", async () => {
+  it("sends a token to an API base only on a host the token is for", async () => {
+    // The base can come from input the calling code does not control: naming it
+    // routes the request, it does not hand over the user's token.
+    const seen = recordAuth();
+    await repoFacts(resolveRepo("github.com/o/r"), { apiBase: "https://api.github.com" });
+    await repoFacts(resolveRepo("gitlab.com/o/r"), { apiBase: "https://gitlab.com/api/v4/" });
+    expect(seen[0]).toMatchObject({ url: "https://api.github.com/repos/o/r", auth: "Bearer ghp_SECRET" });
+    expect(seen[1]!.url).toMatch(/^https:\/\/gitlab\.com\/api\/v4\/projects\/o%2Fr/);
+    expect(seen[1]!.auth).toBe("Bearer glpat-SECRET");
+  });
+
+  it("never sends a token to an API base on a foreign host", async () => {
+    const seen = recordAuth();
+    // A repository on github.com, asked through somebody else's server.
+    await repoFacts(resolveRepo("github.com/o/r"), { apiBase: "https://attacker.example/api" });
+    // A look-alike name is not the forge.
+    await repoFacts(resolveRepo("github.com/o/r"), { apiBase: "https://api.github.com.attacker.example" });
+    await repoFacts(resolveRepo("gitlab.com/o/r"), { apiBase: "https://gitlab.attacker.example/api/v4" });
+    // An undeclared self-hosted base, even one matching the repository's host.
+    await repoFacts(resolveRepo("github.acme.example/o/r"), { apiBase: "https://github.acme.example/api/v3" });
+    // A host the user declared for another forge does not take this one's token.
+    vi.stubEnv(envName("FORGE_HOSTS"), "git.corp.example=gitea");
+    await repoFacts(resolveRepo("git.corp.example/o/r"), { kind: "github", apiBase: "https://git.corp.example/api/v3" });
+    expect(seen).toHaveLength(5);
+    for (const s of seen) {
+      expect(s.auth, s.url).toBeUndefined();
+      expect(s.privateToken, s.url).toBeUndefined();
+    }
+    // And the note says how to send it, naming the base's host.
+    installFetchMock(() => ({ status: 404, body: "{}", contentType: "application/json" }));
+    const missing = await repoFactsResult(resolveRepo("github.com/o/r"), { apiBase: "https://ghe.corp.example/api/v3" });
+    expect(missing.note).toContain(`${envName("FORGE_HOSTS")}=ghe.corp.example=github`);
+  });
+
+  it("sends a token to a self-hosted API base the user declared", async () => {
+    // GitHub Enterprise and self-hosted GitLab keep working through configuration.
+    vi.stubEnv(envName("FORGE_HOSTS"), "github.acme.example=github,gitlab.acme.example=gitlab");
     const seen = recordAuth();
     await repoFacts(resolveRepo("github.acme.example/o/r"), { apiBase: "https://github.acme.example/api/v3" });
-    expect(seen[0]!.auth).toBe("Bearer ghp_SECRET");
+    await repoFacts(resolveRepo("gitlab.acme.example/o/r"), { apiBase: "https://gitlab.acme.example/api/v4" });
+    expect(seen[0]).toMatchObject({ url: "https://github.acme.example/api/v3/repos/o/r", auth: "Bearer ghp_SECRET" });
+    expect(seen[1]!.auth).toBe("Bearer glpat-SECRET");
   });
 
   it("answers by host when asked by host, and by kind for a caller that names none", () => {

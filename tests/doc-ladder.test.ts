@@ -14,13 +14,16 @@ import { docx } from "./zipfile.js";
 // subprocess layer is stubbed here. `tests/pdf-exec.test.ts` is what proves
 // runWithInput itself works, against `node` rather than a package from a
 // registry.
-vi.mock("../src/pdf/exec.js", () => ({
-  runWithInput: vi.fn(async () => ({ ok: false, stdout: "", error: "not installed" })),
-  // Re-exported verbatim: the pinned specs are plain constants, and the code
-  // under test reads them to build argv.
-  PDF_INSPECTOR_SPEC: "@firecrawl/pdf-inspector@1",
-  ANYDOC_SPEC: "@firecrawl/anydoc@0.1",
-}));
+vi.mock("../src/pdf/exec.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/pdf/exec.js")>();
+  return {
+    runWithInput: vi.fn(async () => ({ ok: false, stdout: "", error: "not installed" })),
+    // Re-exported from the module itself: the pinned specs are plain constants,
+    // the code under test reads them to build argv, and a copy here would drift.
+    PDF_INSPECTOR_SPEC: actual.PDF_INSPECTOR_SPEC,
+    ANYDOC_SPEC: actual.ANYDOC_SPEC,
+  };
+});
 const runMock = vi.mocked(runWithInput);
 
 const BINARY = { textFallback: false };

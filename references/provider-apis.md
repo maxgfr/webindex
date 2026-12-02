@@ -105,8 +105,11 @@ export WEBINDEX_FORGE_HOSTS="ghe.corp.example=github,salsa.debian.org=gitlab,cod
 
 Each listed host is queried as that forge (so a GitLab whose name does not say
 "gitlab" works) and gets that forge's token. `GITEA_TOKEN` has no default host at
-all: Codeberg is one Gitea among many. A library caller that passes `apiBase`
-has named the host itself, so the token goes there too.
+all: Codeberg is one Gitea among many. A library caller's `apiBase` routes the
+request and nothing more: the token goes to it only when its host is one the
+token is for (api.github.com, gitlab.com, or a host declared above), and the
+request goes anonymously anywhere else. Declare a GitHub Enterprise or
+self-hosted GitLab base's host to send it the token.
 
 Every token travels in the `Authorization` header — GitLab's as a Bearer — and is
 dropped the moment a redirect leaves the API's origin.

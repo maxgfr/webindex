@@ -537,8 +537,8 @@ var init_exec = __esm({
     "use strict";
     init_brand();
     init_process_tree();
-    PDF_INSPECTOR_SPEC = "@firecrawl/pdf-inspector@1";
-    ANYDOC_SPEC = "@firecrawl/anydoc@0.1";
+    PDF_INSPECTOR_SPEC = "@firecrawl/pdf-inspector@1.27.1";
+    ANYDOC_SPEC = "@firecrawl/anydoc@0.1.9";
     MAX_STDOUT_BYTES = 24 * 1024 * 1024;
     STDERR_END_CHARS = 1024;
   }
@@ -16822,7 +16822,8 @@ async function forgeGetOnce(url, headers, timeoutMs, authorize) {
   }
 }
 async function forgeGet(url, kind, ref2, opts) {
-  const auth = opts.apiBase ? forgeAuthHeaders(kind) : forgeAuthHeaders(kind, ref2.host);
+  const host = requestHost(ref2, opts);
+  const auth = host === void 0 ? {} : forgeAuthHeaders(kind, host);
   const headers = { "user-agent": contactUa(), accept: kind === "github" ? "application/vnd.github+json" : "application/json", ...auth };
   const tokenVar = auth.authorization ? forgeToken(kind)?.name : void 0;
   const timeoutMs = opts.timeoutMs ?? 15e3;
@@ -16836,6 +16837,14 @@ async function forgeGet(url, kind, ref2, opts) {
   }
   return tokenVar ? { ...r, tokenVar } : r;
 }
+function requestHost(ref2, opts) {
+  if (!opts.apiBase) return ref2.host;
+  try {
+    return new URL(opts.apiBase).host || void 0;
+  } catch {
+    return void 0;
+  }
+}
 function retryWait(r) {
   if (RETRY_STATUS2.has(r.status)) return retryDelayMs(r.retryAfterMs);
   if (r.status === 0 && !r.timedOut && !r.permanent) return defaultRetryMs();
@@ -16845,9 +16854,10 @@ var FORGE_NAME = { github: "GitHub", gitlab: "GitLab", gitea: "Gitea" };
 function failure(r, forge, ref2, action, opts) {
   const host = ref2.host;
   const tokenVar = TOKEN_VARS[forge][0];
-  const declared = !!opts.apiBase || tokenHostAllowed(forge, host);
+  const sentTo = requestHost(ref2, opts);
+  const declared = sentTo !== void 0 && tokenHostAllowed(forge, sentTo);
   const withheld = !r.tokenVar && !declared ? forgeToken(forge)?.name : void 0;
-  const declare = `${envName("FORGE_HOSTS")}=${host}=${forge}`;
+  const declare = `${envName("FORGE_HOSTS")}=${opts.apiBase && sentTo ? normalizeForgeHost(sentTo) : host}=${forge}`;
   const withheldNote = withheld ? `${withheld} is set, but is only sent to hosts listed in ${envName("FORGE_HOSTS")}: declare this one with ${declare}` : "";
   const authAdvice = withheldNote || (declared ? `set ${tokenVar}` : `declare the host with ${declare} and set ${tokenVar}`);
   if (r.rateLimited) {

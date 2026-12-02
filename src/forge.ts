@@ -51,9 +51,13 @@ export interface ForgeResult {
 
 export interface ForgeOptions {
   /**
-   * Override the API base — a self-hosted GitLab, or GitHub Enterprise. Naming
-   * it is also what sends the forge's token there: the calling code chose this
-   * host, which a repository string alone never proves.
+   * Override the API base — a self-hosted GitLab, or GitHub Enterprise. It
+   * decides where requests go, never where the token goes: a token is sent to
+   * this base only when its host is one the token is for — the forge's own
+   * (api.github.com, gitlab.com) or one the user declared in
+   * `<PREFIX>_FORGE_HOSTS` — and the request goes anonymously anywhere else.
+   * The base can come from input the calling code does not control, and a
+   * token is the user's to place, through configuration.
    */
   apiBase?: string;
   /**
@@ -129,10 +133,10 @@ export function apiBase(ref: (Pick<RepoRef, "host"> & Partial<Pick<RepoRef, "web
 
 // The hosts each token is FOR, with no configuration. Deliberately not "every
 // host that looks like one": the kind is read off the host's name, and anyone can
-// register github.<anything>. A token goes to one of these, to a host the user
-// declared in `<PREFIX>_FORGE_HOSTS`, or to an `apiBase` the calling code named —
-// never to a host a repository string merely mentions. Gitea has no default at
-// all: Codeberg is one instance among many, and a token belongs to one of them.
+// register github.<anything>. A token goes to one of these or to a host the user
+// declared in `<PREFIX>_FORGE_HOSTS` — never to a host a repository string merely
+// mentions, nor to an `apiBase` on any other host. Gitea has no default at all:
+// Codeberg is one instance among many, and a token belongs to one of them.
 const TOKEN_HOSTS: Record<ForgeKind, readonly string[]> = {
   github: ["github.com", "api.github.com"],
   gitlab: ["gitlab.com"],
@@ -342,7 +346,9 @@ async function forgeGetOnce(
  * either: a black-holed network costs one timeout per call, not two.
  */
 async function forgeGet(url: string, kind: ForgeKind, ref: RepoRef, opts: ForgeOptions): Promise<ForgeResponse> {
-  const auth = opts.apiBase ? forgeAuthHeaders(kind) : forgeAuthHeaders(kind, ref.host);
+  const host = requestHost(ref, opts);
+  // No host to check (an apiBase that does not parse) is no token.
+  const auth = host === undefined ? {} : forgeAuthHeaders(kind, host);
   const headers = { "user-agent": contactUa(), accept: kind === "github" ? "application/vnd.github+json" : "application/json", ...auth };
   const tokenVar = auth.authorization ? forgeToken(kind)?.name : undefined;
   const timeoutMs = opts.timeoutMs ?? 15_000;
@@ -355,6 +361,19 @@ async function forgeGet(url: string, kind: ForgeKind, ref: RepoRef, opts: ForgeO
     r = await forgeGetOnce(url, headers, timeoutMs, opts.authorizeUrl);
   }
   return tokenVar ? { ...r, tokenVar } : r;
+}
+
+// The host a request is sent to, as far as the token is concerned: the
+// apiBase's when the caller named one — that is where the request goes — else
+// the repository's (its API lives on it, or on api.github.com for github.com).
+// Undefined for an apiBase that does not parse.
+function requestHost(ref: RepoRef, opts: ForgeOptions): string | undefined {
+  if (!opts.apiBase) return ref.host;
+  try {
+    return new URL(opts.apiBase).host || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // How long to wait before asking again, or undefined when asking again cannot
@@ -391,10 +410,12 @@ function failure(r: ForgeResponse, forge: ForgeKind, ref: RepoRef, action: strin
   const tokenVar = TOKEN_VARS[forge][0]!;
   // Whether a token would go to this host at all. A token the user did set is
   // WITHHELD from a host nobody declared (see TOKEN_HOSTS), so "set it" is
-  // advice that changes nothing: declaring the host is what sends it.
-  const declared = !!opts.apiBase || tokenHostAllowed(forge, host);
+  // advice that changes nothing: declaring the host is what sends it. With an
+  // apiBase, the host to declare is the base's, where the request went.
+  const sentTo = requestHost(ref, opts);
+  const declared = sentTo !== undefined && tokenHostAllowed(forge, sentTo);
   const withheld = !r.tokenVar && !declared ? forgeToken(forge)?.name : undefined;
-  const declare = `${envName("FORGE_HOSTS")}=${host}=${forge}`;
+  const declare = `${envName("FORGE_HOSTS")}=${opts.apiBase && sentTo ? normalizeForgeHost(sentTo) : host}=${forge}`;
   const withheldNote = withheld ? `${withheld} is set, but is only sent to hosts listed in ${envName("FORGE_HOSTS")}: declare this one with ${declare}` : "";
   const authAdvice = withheldNote || (declared ? `set ${tokenVar}` : `declare the host with ${declare} and set ${tokenVar}`);
   if (r.rateLimited) {
