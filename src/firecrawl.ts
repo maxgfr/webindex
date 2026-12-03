@@ -140,6 +140,7 @@ const probeCache = new ProbeMemo();
 export function resetFirecrawlProbeCache(): void {
   probeCache.clear();
   engineCache.clear();
+  refusedScrapeKeys.clear();
   resetFirecrawlAutostart();
 }
 
@@ -157,8 +158,10 @@ export function resetFirecrawlProbeCache(): void {
 export function markFirecrawlDown(base: string): void {
   for (const explicit of [true, false]) probeCache.markDown(`${base}|${explicit}`);
   // What comes back on that port may be the other engine: `firecrawl down`
-  // with one, `firecrawl up` with the other.
+  // with one, `firecrawl up` with the other — or another version, which may
+  // know the scrape keys this one refused.
   engineCache.delete(base);
+  refusedScrapeKeys.delete(base);
 }
 
 // ── Which Firecrawl answers: self-hosted, or Firecrawl Local ────────────────
@@ -558,12 +561,44 @@ async function postJson(
 }
 
 // The reason a Firecrawl response gives for itself — its `error` field, or a
-// plain-text body — cut to one readable line.
+// plain-text body — cut to one readable line. A request-validation 400 says
+// only "Unrecognized key in body" in `error`; the keys it means are in
+// `details`, and they are what tells a reader which field to drop.
 function serverReason(data: unknown): string | undefined {
   const raw = typeof data === "string" ? data : typeof (data as { error?: unknown })?.error === "string" ? (data as { error: string }).error : "";
-  const line = cleanInline(raw).slice(0, 200);
+  const keys = unrecognizedKeys(data);
+  const line = cleanInline(`${raw}${keys.length ? ` (${keys.join(", ")})` : ""}`).slice(0, 200);
   return line || undefined;
 }
+
+/**
+ * PURE: the body keys a Firecrawl 400 names as unrecognized — the
+ * `unrecognized_keys` issues of its `details` (Zod's issue list), top-level
+ * ones only. Empty for anything else.
+ */
+export function unrecognizedKeys(data: unknown): string[] {
+  const details = (data as { details?: unknown } | null | undefined)?.details;
+  if (!Array.isArray(details)) return [];
+  const out: string[] = [];
+  for (const issue of details) {
+    if (!issue || typeof issue !== "object" || (issue as { code?: unknown }).code !== "unrecognized_keys") continue;
+    const path = (issue as { path?: unknown }).path;
+    if (Array.isArray(path) && path.length > 0) continue;
+    const keys = (issue as { keys?: unknown }).keys;
+    if (Array.isArray(keys)) for (const k of keys) if (typeof k === "string" && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+// Scrape fields an instance may not know, and the request is the same page
+// without. `maxAge` asks for Firecrawl's server-side page cache — a feature of
+// the hosted service, which Firecrawl 2.11 took out of the open-source request
+// schema. v2's schemas are strict, so a self-hosted 2.11 answered every scrape
+// that carried it with a 400, and every page fell back to the built-in
+// extractor. Such a key is dropped for that base once it is refused, and the
+// scrape sent again without it — older images and Firecrawl Cloud keep it.
+const OPTIONAL_SCRAPE_KEYS = new Set(["maxAge"]);
+const refusedScrapeKeys = new Map<string, Set<string>>();
 
 /** A page as Firecrawl returned it: main-content markdown plus provenance. */
 export interface FirecrawlScrape {
@@ -649,6 +684,8 @@ export interface ScrapeAttempt {
    * or disabled instance is silent (see the note-policy comment in fetch.ts).
    */
   why?: string;
+  /** When the scrape request itself failed: its HTTP status, 0 when nothing answered. */
+  status?: number;
 }
 
 /**
@@ -668,10 +705,9 @@ export async function scrapeViaFirecrawl(url: string, opts: FirecrawlOptions = {
     // get it; the localhost default being absent is the normal case.
     return firecrawlIsExplicit(opts) ? { why: `Firecrawl not reachable at ${base} — used the built-in extractor.` } : {};
   }
-  const r = await postJson(
-    base,
-    "/scrape",
-    () => ({
+  const send = () => {
+    const refused = refusedScrapeKeys.get(base);
+    const body: Record<string, unknown> = {
       url,
       formats: ["markdown"],
       onlyMainContent: true,
@@ -679,19 +715,44 @@ export async function scrapeViaFirecrawl(url: string, opts: FirecrawlOptions = {
       removeBase64Images: true,
       maxAge: SCRAPE_MAX_AGE_MS,
       timeout: SCRAPE_TIMEOUT_MS - SERVER_MARGIN_MS.scrape,
-    }),
-    // No retry: the built-in extractor is the fallback, and a second attempt
-    // at a browser render that just failed doubles the wait for nothing.
-    { timeoutMs: SCRAPE_TIMEOUT_MS, retries: 0 },
-  );
+    };
+    for (const k of refused ?? []) delete body[k];
+    return postJson(
+      base,
+      "/scrape",
+      () => body,
+      // No retry: the built-in extractor is the fallback, and a second attempt
+      // at a browser render that just failed doubles the wait for nothing.
+      { timeoutMs: SCRAPE_TIMEOUT_MS, retries: 0 },
+    );
+  };
+  let r = await send();
+  if (r.status === 400) {
+    // A request refused for a key it may do without is sent again once
+    // without it (see OPTIONAL_SCRAPE_KEYS); a refusal naming any other key is
+    // a real one, and reported.
+    const keys = unrecognizedKeys(r.data);
+    if (keys.length && keys.every((k) => OPTIONAL_SCRAPE_KEYS.has(k))) {
+      const refused = refusedScrapeKeys.get(base) ?? new Set<string>();
+      const fresh = keys.filter((k) => !refused.has(k));
+      if (fresh.length) {
+        for (const k of fresh) refused.add(k);
+        refusedScrapeKeys.set(base, refused);
+        r = await send();
+      }
+    }
+  }
   if (!r.ok) {
     // No status at all is the instance going away (a dropped connection, or
     // no answer even past the deadline it was given), not this page failing:
     // without marking it, every remaining page of a crawl paid the full
     // timeout again.
     if (!r.status) markFirecrawlDown(base);
-    const why = r.status ? `status ${r.status}` : (r.error ?? "no response");
-    return { why: `Firecrawl could not scrape ${url} (${why}) — fell back to the built-in extractor.` };
+    // A refusal says why — a 400 names the field it rejected — and that is
+    // the one thing a reader can act on, so it is kept.
+    const reason = r.status ? serverReason(r.data) : undefined;
+    const why = r.status ? `status ${r.status}${reason ? `: ${reason}` : ""}` : (r.error ?? "no response");
+    return { why: `Firecrawl could not scrape ${url} (${why}) — fell back to the built-in extractor.`, status: r.status };
   }
   const data = mapScrapeResponse(r.data);
   if (!data) return { why: `Firecrawl returned no markdown for ${url} — fell back to the built-in extractor.` };

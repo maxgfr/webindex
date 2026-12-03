@@ -8842,7 +8842,7 @@ import {
   writeFileSync as writeFileSync6
 } from "fs";
 import { homedir as homedir3 } from "os";
-import { delimiter, dirname as dirname3, join as join15, resolve as resolve5 } from "path";
+import { delimiter, dirname as dirname3, join as join15, resolve as resolve5, sep as sep2 } from "path";
 function renderAsset(template) {
   return template.replaceAll("{{CLI}}", brand().cli);
 }
@@ -8861,13 +8861,20 @@ function ensureComposeMaterialized() {
 }
 function untrustedStack() {
   const assets = composeAssets();
+  const searxngDir = resolve5(dirname3(assets[1].path));
+  const hint = (p, why) => p === searxngDir || resolve5(p).startsWith(`${searxngDir}${sep2}`) ? `${why} (a SearXNG container started by an earlier version took ${searxngDir} over \u2014 its entrypoint chowned its config mount; remove that directory, with sudo if need be, and retry)` : why;
   for (const a of assets) {
     let body;
+    let unreadable = false;
     try {
       body = readFileSync11(a.path, "utf8");
-    } catch {
+    } catch (e) {
+      unreadable = e.code === "EACCES";
     }
-    if (body !== a.content) return `${a.path} does not hold the stack this binary ships, and could not be rewritten`;
+    if (body !== a.content) {
+      const why = `${a.path} does not hold the stack this binary ships, and could not be rewritten`;
+      return unreadable ? hint(a.path, why) : why;
+    }
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
   if (uid === void 0) return void 0;
@@ -8882,7 +8889,7 @@ function untrustedStack() {
     try {
       const st = p === top && chosen ? statSync8(p) : lstatSync3(p);
       if (st.isSymbolicLink()) return `${p} is a symbolic link`;
-      if (st.uid !== uid) return `${p} belongs to another user`;
+      if (st.uid !== uid) return hint(p, `${p} belongs to another user`);
       if (st.mode & 2 && !(st.isDirectory() && st.mode & 512)) return `${p} is writable by anyone`;
     } catch (e) {
       return `${p} cannot be inspected (${e.message})`;
@@ -9653,8 +9660,17 @@ services:
       - "127.0.0.1:8888:8080"
     environment:
       - SEARXNG_BASE_URL=http://localhost:8888/
+      # The image's entrypoint runs as root and, by default, chowns its config
+      # mount to its own user (uid 977) \u2014 on Linux that is the host directory,
+      # which then belongs to someone else, cannot even be read back, and the
+      # stack refuses to be driven from it. Told not to, it only warns.
+      - FORCE_OWNERSHIP=false
     volumes:
-      - ./docker/searxng:/etc/searxng:rw
+      # Read-only: the settings are this binary's, verified before every docker
+      # call, and nothing in the container may change them \u2014 not the chown
+      # above, nor the settings.yml.new it drops beside a file older than its
+      # own template.
+      - ./docker/searxng:/etc/searxng:ro
     restart: unless-stopped
     profiles: ["search", "all"]
     healthcheck:
@@ -9717,7 +9733,8 @@ services:
       start_period: 60s
     # Trimmed for a 16 GB laptop; upstream asks for 4 CPU / 8 GB. Measured at
     # 2.3 GB steady under 5 concurrent scrapes, so 3 GB was too tight a cap \u2014
-    # MAX_RAM=0.8 in the env file makes Firecrawl self-throttle at ~3.2 GB.
+    # MAX_RAM=0.8 in the env file makes Firecrawl self-throttle at ~3.2 GB
+    # (through 2.10; 2.11 no longer reads it, and this cap is what bounds it).
     cpus: 2.0
     mem_limit: 4g
     memswap_limit: 4g
@@ -9801,8 +9818,9 @@ search:
 # Wiring (hostnames, ports, SEARXNG_ENDPOINT) lives in docker-compose.yml and
 # overrides anything set here.
 
-# THIS is what makes the API keyless. Turning it on would require a Supabase
-# project; there is no reason to for a localhost stack.
+# THIS is what makes the API keyless through 2.10. Turning it on would require a
+# Supabase project; there is no reason to for a localhost stack. 2.11 dropped
+# the setting: its open-source build has no authentication to turn on.
 USE_DB_AUTHENTICATION=false
 
 # Firecrawl's Rust PDF extractor, which is OFF by default upstream. Without it
@@ -9822,7 +9840,9 @@ POSTGRES_PORT=5432
 BULL_AUTH_KEY=CHANGEME
 
 # Concurrency, trimmed for a laptop. Upstream defaults are 8/5/5/10 and assume
-# a 4-CPU / 8-GB box; these keep the stack near ~4 GB total.
+# a 4-CPU / 8-GB box; these keep the stack near ~4 GB total. Read through 2.10
+# only, like MAX_CPU / MAX_RAM below: 2.11 runs NUQ_WORKER_COUNT scrape workers
+# (5 by default) and is bounded by the container's cpus / mem_limit.
 NUM_WORKERS_PER_QUEUE=2
 MAX_CONCURRENT_JOBS=3
 BROWSER_POOL_SIZE=2
@@ -9955,11 +9975,13 @@ function authHeaders() {
 function resetFirecrawlProbeCache() {
   probeCache.clear();
   engineCache.clear();
+  refusedScrapeKeys.clear();
   resetFirecrawlAutostart();
 }
 function markFirecrawlDown(base3) {
   for (const explicit of [true, false]) probeCache.markDown(`${base3}|${explicit}`);
   engineCache.delete(base3);
+  refusedScrapeKeys.delete(base3);
 }
 function engineFromHealth(body) {
   let json2 = body;
@@ -10137,8 +10159,24 @@ async function postJson(base3, path, body, opts) {
 }
 function serverReason(data) {
   const raw = typeof data === "string" ? data : typeof data?.error === "string" ? data.error : "";
-  const line = cleanInline(raw).slice(0, 200);
+  const keys = unrecognizedKeys(data);
+  const line = cleanInline(`${raw}${keys.length ? ` (${keys.join(", ")})` : ""}`).slice(0, 200);
   return line || void 0;
+}
+function unrecognizedKeys(data) {
+  const details = data?.details;
+  if (!Array.isArray(details)) return [];
+  const out = [];
+  for (const issue of details) {
+    if (!issue || typeof issue !== "object" || issue.code !== "unrecognized_keys") continue;
+    const path = issue.path;
+    if (Array.isArray(path) && path.length > 0) continue;
+    const keys = issue.keys;
+    if (Array.isArray(keys)) {
+      for (const k of keys) if (typeof k === "string" && !out.includes(k)) out.push(k);
+    }
+  }
+  return out;
 }
 function mapScrapeResponse(json2) {
   if (!json2 || typeof json2 !== "object" || Array.isArray(json2)) return null;
@@ -10186,10 +10224,9 @@ async function scrapeViaFirecrawl(url, opts = {}) {
   if (!await firecrawlReady(base3, opts)) {
     return firecrawlIsExplicit(opts) ? { why: `Firecrawl not reachable at ${base3} \u2014 used the built-in extractor.` } : {};
   }
-  const r = await postJson(
-    base3,
-    "/scrape",
-    () => ({
+  const send = () => {
+    const refused = refusedScrapeKeys.get(base3);
+    const body = {
       url,
       formats: ["markdown"],
       onlyMainContent: true,
@@ -10197,15 +10234,35 @@ async function scrapeViaFirecrawl(url, opts = {}) {
       removeBase64Images: true,
       maxAge: SCRAPE_MAX_AGE_MS,
       timeout: SCRAPE_TIMEOUT_MS - SERVER_MARGIN_MS.scrape
-    }),
-    // No retry: the built-in extractor is the fallback, and a second attempt
-    // at a browser render that just failed doubles the wait for nothing.
-    { timeoutMs: SCRAPE_TIMEOUT_MS, retries: 0 }
-  );
+    };
+    for (const k of refused ?? []) delete body[k];
+    return postJson(
+      base3,
+      "/scrape",
+      () => body,
+      // No retry: the built-in extractor is the fallback, and a second attempt
+      // at a browser render that just failed doubles the wait for nothing.
+      { timeoutMs: SCRAPE_TIMEOUT_MS, retries: 0 }
+    );
+  };
+  let r = await send();
+  if (r.status === 400) {
+    const keys = unrecognizedKeys(r.data);
+    if (keys.length && keys.every((k) => OPTIONAL_SCRAPE_KEYS.has(k))) {
+      const refused = refusedScrapeKeys.get(base3) ?? /* @__PURE__ */ new Set();
+      const fresh = keys.filter((k) => !refused.has(k));
+      if (fresh.length) {
+        for (const k of fresh) refused.add(k);
+        refusedScrapeKeys.set(base3, refused);
+        r = await send();
+      }
+    }
+  }
   if (!r.ok) {
     if (!r.status) markFirecrawlDown(base3);
-    const why = r.status ? `status ${r.status}` : r.error ?? "no response";
-    return { why: `Firecrawl could not scrape ${url} (${why}) \u2014 fell back to the built-in extractor.` };
+    const reason = r.status ? serverReason(r.data) : void 0;
+    const why = r.status ? `status ${r.status}${reason ? `: ${reason}` : ""}` : r.error ?? "no response";
+    return { why: `Firecrawl could not scrape ${url} (${why}) \u2014 fell back to the built-in extractor.`, status: r.status };
   }
   const data = mapScrapeResponse(r.data);
   if (!data) return { why: `Firecrawl returned no markdown for ${url} \u2014 fell back to the built-in extractor.` };
@@ -10261,7 +10318,7 @@ async function searchViaFirecrawl(query, limit, opts = {}) {
   }
   return { hits: mapSearchResponse(r.data) };
 }
-var FIRECRAWL_DEFAULT_BASE, PROBE_TIMEOUT_MS2, PROBE_BODY_BYTES, SCRAPE_TIMEOUT_MS, SEARCH_TIMEOUT_MS, SERVER_MARGIN_MS, SCRAPE_MAX_AGE_MS, PROBE_DOWN_TTL_MS, ProbeMemo, probeCache, engineCache, CRAWL_POLL_MS, CRAWL_STATUS_MAX_BYTES, CRAWL_START_TIMEOUT_MS, CRAWL_CANCEL_TIMEOUT_MS, prefixCache;
+var FIRECRAWL_DEFAULT_BASE, PROBE_TIMEOUT_MS2, PROBE_BODY_BYTES, SCRAPE_TIMEOUT_MS, SEARCH_TIMEOUT_MS, SERVER_MARGIN_MS, SCRAPE_MAX_AGE_MS, PROBE_DOWN_TTL_MS, ProbeMemo, probeCache, engineCache, CRAWL_POLL_MS, CRAWL_STATUS_MAX_BYTES, CRAWL_START_TIMEOUT_MS, CRAWL_CANCEL_TIMEOUT_MS, prefixCache, OPTIONAL_SCRAPE_KEYS, refusedScrapeKeys;
 var init_firecrawl = __esm({
   "src/firecrawl.ts"() {
     "use strict";
@@ -10314,6 +10371,8 @@ var init_firecrawl = __esm({
     CRAWL_START_TIMEOUT_MS = 15e3;
     CRAWL_CANCEL_TIMEOUT_MS = 5e3;
     prefixCache = /* @__PURE__ */ new Map();
+    OPTIONAL_SCRAPE_KEYS = /* @__PURE__ */ new Set(["maxAge"]);
+    refusedScrapeKeys = /* @__PURE__ */ new Map();
   }
 });
 
@@ -14716,10 +14775,10 @@ function parseRobots(body, userAgent) {
   for (const raw of body.split(/\r\n|\r|\n/)) {
     const line = raw.replace(/#.*$/, "").trim();
     if (!line) continue;
-    const sep3 = line.indexOf(":");
-    if (sep3 === -1) continue;
-    const field = line.slice(0, sep3).trim().toLowerCase();
-    const value = line.slice(sep3 + 1).trim();
+    const sep4 = line.indexOf(":");
+    if (sep4 === -1) continue;
+    const field = line.slice(0, sep4).trim().toLowerCase();
+    const value = line.slice(sep4 + 1).trim();
     if (field === "sitemap") {
       if (value) sitemaps.push(value);
       continue;
@@ -17557,7 +17616,7 @@ init_brand();
 // src/mcp/resources.ts
 init_brand();
 import { existsSync as existsSync13, readdirSync as readdirSync9, readFileSync as readFileSync14, realpathSync as realpathSync3, statSync as statSync10 } from "fs";
-import { basename as basename5, dirname as dirname4, join as join21, relative, resolve as resolve9, sep as sep2 } from "path";
+import { basename as basename5, dirname as dirname4, join as join21, relative, resolve as resolve9, sep as sep3 } from "path";
 import { fileURLToPath } from "url";
 var skillName = () => brand().name;
 var URI_SCHEME = "skill://";
@@ -17588,7 +17647,7 @@ function readResource(uri, moduleDir) {
   const rel = uri.slice(URI_SCHEME.length);
   if (!rel) throw new ResourceError("empty resource path");
   const target = resolve9(root, rel);
-  const served = relative(root, target).split(sep2).join("/");
+  const served = relative(root, target).split(sep3).join("/");
   if (served !== "SKILL.md" && !/^references\/[^/]+\.md$/.test(served)) {
     throw new ResourceError(`not a resource this server serves: ${uri} (resources/list names them)`);
   }
@@ -17599,7 +17658,7 @@ function readResource(uri, moduleDir) {
   } catch {
     throw new ResourceError(`no such resource: ${uri}`);
   }
-  if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep2)) {
+  if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep3)) {
     throw new ResourceError(`resource path escapes the skill root: ${uri}`);
   }
   if (!statSync10(targetReal).isFile()) throw new ResourceError(`not a file: ${uri}`);
@@ -17609,8 +17668,8 @@ var ResourceError = class extends Error {
 };
 function describe(root, rel, fallbackTitle) {
   const decl = {
-    uri: `${URI_SCHEME}${rel.split(sep2).join("/")}`,
-    name: rel.split(sep2).join("/"),
+    uri: `${URI_SCHEME}${rel.split(sep3).join("/")}`,
+    name: rel.split(sep3).join("/"),
     title: fallbackTitle,
     mimeType: "text/markdown"
   };

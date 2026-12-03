@@ -66,6 +66,18 @@ describe("the embedded assets", () => {
     expect(SEARXNG_SETTINGS_YAML).toContain("json");
   });
 
+  // SearXNG's entrypoint runs as root and chowns its config mount to its own
+  // uid unless told not to. On Linux that chowned the host directory the stack
+  // is verified from: every later up, status and down refused to run, and the
+  // directory could not even be removed by its owner.
+  it("mounts SearXNG's settings read-only, and keeps its entrypoint from chowning them", () => {
+    const start = COMPOSE_YAML.indexOf("\n  searxng:");
+    const block = COMPOSE_YAML.slice(start, COMPOSE_YAML.indexOf("\n\n", start + 1));
+    expect(block).toContain("- ./docker/searxng:/etc/searxng:ro");
+    expect(block).toContain("- FORCE_OWNERSHIP=false");
+    expect(block).not.toMatch(/\/etc\/searxng:rw/);
+  });
+
   it("keeps Firecrawl keyless", () => {
     expect(FIRECRAWL_ENV).toMatch(/USE_DB_AUTHENTICATION\s*=\s*false/);
   });
@@ -421,6 +433,36 @@ describe("stackControl", () => {
         const r = stackControl("searxng", "status", deps);
         expect(r.code).toBe(1);
         expect(r.message).toMatch(/refusing to run docker.*writable by anyone/);
+      });
+    });
+
+    // What an earlier SearXNG container did to the settings directory on
+    // Linux: chowned to uid 977, mode 0700 — this user can neither read it back
+    // nor rewrite it. Simulated with a mode the owner cannot read (root reads
+    // through any mode, hence the skip).
+    it.skipIf(process.getuid?.() === 0)("says how out of a settings directory SearXNG took over", () => {
+      withCacheDir((dir) => {
+        ensureComposeMaterialized();
+        const searxng = join(dir, "compose", "docker", "searxng");
+        chmodSync(searxng, 0o000);
+        try {
+          const { calls, deps } = fake();
+          const r = stackControl("firecrawl", "down", deps);
+          expect(r.code).toBe(1);
+          expect(r.message).toMatch(/refusing to run docker/);
+          expect(r.message).toContain(`SearXNG container started by an earlier version took ${searxng} over`);
+          expect(r.message).toMatch(/remove that directory/);
+          expect(calls.filter((c) => c.includes("compose"))).toEqual([]);
+        } finally {
+          chmodSync(searxng, 0o700);
+        }
+      });
+    });
+
+    it("gives no SearXNG hint for a file that is not SearXNG's", () => {
+      withCacheDir((dir) => {
+        mkdirSync(join(dir, "compose", "docker-compose.yml"), { recursive: true });
+        expect(stackControl("searxng", "up", fake().deps).message).not.toContain("SearXNG container");
       });
     });
 

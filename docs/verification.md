@@ -394,6 +394,55 @@ restart of a server webindex started) is covered by `tests/firecrawl-update.test
 with every host effect faked; the one real process it runs is the detached
 install script, against a fake `cargo` shell script.
 
+## The first update PR, and self-hosted Firecrawl 2.11 — 2026-12-04
+
+The workflow's first real run (PR #67, image 2.10.5 → 2.11.892) failed its
+Docker smoke: the scrape of `https://example.com` came back `status 400`, then
+`firecrawl down` refused to run docker, then the script crashed with `EACCES`
+removing its temp dir. Three separate causes.
+
+**The 400.** Reproduced on a 2.11.892 stack brought up on another host port;
+the body the client used to drop:
+
+```json
+{"success":false,"code":"BAD_REQUEST","error":"Unrecognized key in body -- please review the v2 API documentation for request body changes","details":[{"code":"unrecognized_keys","keys":["maxAge"],"path":[],"message":"Unrecognized key: \"maxAge\""}]}
+```
+
+2.11 took `maxAge` (the server-side page cache) out of the open-source v2
+request schema — it is contributed by the hosted service now — and v2's schemas
+are strict. The same body without `maxAge` scraped the page (200), and so did
+`/v2/search` and a PDF. Not the compose wiring, and not readiness: 2.11 also
+stopped reading `USE_DB_AUTHENTICATION`, `NUM_WORKERS_PER_QUEUE`,
+`MAX_CONCURRENT_JOBS`, `BROWSER_POOL_SIZE`, `CRAWL_CONCURRENT_REQUESTS`,
+`MAX_CPU` and `MAX_RAM` (none appears in the image's `dist/`), which leaves the
+stack keyless and bounded by its container limits. The client now drops a key
+it can do without when a 400 names it, sends the scrape again once, and
+remembers that for the base; every other refusal is reported with the reason
+and keys the server gave (`status 400: Unrecognized key in body … (maxAge)`).
+
+**The refused `down`.** SearXNG's entrypoint runs as root and `chown -R`s its
+config mount to uid 977 unless `FORCE_OWNERSHIP=false`; seen from inside the
+container, the settings directory went to `977:977`, mode 0700. On Linux that is
+the host directory, which the caller can then neither read back nor remove — so
+`untrustedStack()` refused every later `up`, `status` and `down`, on any Linux
+machine that had run the stack once (Docker Desktop on macOS keeps the host
+owner, which is why it never showed there). The mount is now read-only and the
+entrypoint told not to chown; SearXNG starts and answers `format=json` with both.
+
+**The smoke itself** now waits up to two minutes for a first page while the
+answer is the stack still starting, fails at once on any other refusal with its
+reason, always takes the stack down (plain `docker compose down` if the engine
+will not, which fails the smoke), removes only the volumes it created, and never
+lets the temp dir's removal mask the result. `FIRECRAWL_SMOKE_PORT` (test-only)
+publishes the stack on another port, so it runs beside a Firecrawl Local on
+`:3002`.
+
+`FIRECRAWL_SMOKE_PORT=13002 node scripts/firecrawl-smoke.mjs --docker`, on this
+machine, with the fixed engine: the pinned 2.10.5 (`maxAge` accepted, sent as
+before) — "Example Domain", 958 chars in 836 ms, OK; and the PR's 2.11.892 pins
+— the first request refused, the second without `maxAge` scraped, 958 chars in
+692 ms, OK. Both took the stack down and removed `skills_firecrawl_pg`.
+
 ## Does combining host search and webindex help?
 
 The session's actual ChatGPT web-search tool discovered primary sources for

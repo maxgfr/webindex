@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { brand, env, envFlag, envInt, envName } from "./brand.js";
 import { cacheDir } from "./cache.js";
 import { engineFromHealth, looksLikeFirecrawl } from "./firecrawl.js";
@@ -118,8 +118,17 @@ services:
       - "127.0.0.1:8888:8080"
     environment:
       - SEARXNG_BASE_URL=http://localhost:8888/
+      # The image's entrypoint runs as root and, by default, chowns its config
+      # mount to its own user (uid 977) — on Linux that is the host directory,
+      # which then belongs to someone else, cannot even be read back, and the
+      # stack refuses to be driven from it. Told not to, it only warns.
+      - FORCE_OWNERSHIP=false
     volumes:
-      - ./docker/searxng:/etc/searxng:rw
+      # Read-only: the settings are this binary's, verified before every docker
+      # call, and nothing in the container may change them — not the chown
+      # above, nor the settings.yml.new it drops beside a file older than its
+      # own template.
+      - ./docker/searxng:/etc/searxng:ro
     restart: unless-stopped
     profiles: ["search", "all"]
     healthcheck:
@@ -182,7 +191,8 @@ services:
       start_period: 60s
     # Trimmed for a 16 GB laptop; upstream asks for 4 CPU / 8 GB. Measured at
     # 2.3 GB steady under 5 concurrent scrapes, so 3 GB was too tight a cap —
-    # MAX_RAM=0.8 in the env file makes Firecrawl self-throttle at ~3.2 GB.
+    # MAX_RAM=0.8 in the env file makes Firecrawl self-throttle at ~3.2 GB
+    # (through 2.10; 2.11 no longer reads it, and this cap is what bounds it).
     cpus: 2.0
     mem_limit: 4g
     memswap_limit: 4g
@@ -272,8 +282,9 @@ export const FIRECRAWL_ENV = `# Tunables for the self-hosted Firecrawl stack (do
 # Wiring (hostnames, ports, SEARXNG_ENDPOINT) lives in docker-compose.yml and
 # overrides anything set here.
 
-# THIS is what makes the API keyless. Turning it on would require a Supabase
-# project; there is no reason to for a localhost stack.
+# THIS is what makes the API keyless through 2.10. Turning it on would require a
+# Supabase project; there is no reason to for a localhost stack. 2.11 dropped
+# the setting: its open-source build has no authentication to turn on.
 USE_DB_AUTHENTICATION=false
 
 # Firecrawl's Rust PDF extractor, which is OFF by default upstream. Without it
@@ -293,7 +304,9 @@ POSTGRES_PORT=5432
 BULL_AUTH_KEY=CHANGEME
 
 # Concurrency, trimmed for a laptop. Upstream defaults are 8/5/5/10 and assume
-# a 4-CPU / 8-GB box; these keep the stack near ~4 GB total.
+# a 4-CPU / 8-GB box; these keep the stack near ~4 GB total. Read through 2.10
+# only, like MAX_CPU / MAX_RAM below: 2.11 runs NUQ_WORKER_COUNT scrape workers
+# (5 by default) and is bounded by the container's cpus / mem_limit.
 NUM_WORKERS_PER_QUEUE=2
 MAX_CONCURRENT_JOBS=3
 BROWSER_POOL_SIZE=2
@@ -373,14 +386,30 @@ export function ensureComposeMaterialized(): string {
  */
 function untrustedStack(): string | undefined {
   const assets = composeAssets();
+  // Before the SearXNG mount was read-only, its container chowned the settings
+  // directory to its own uid on every start, and on Linux that is the host
+  // directory: every later call landed here, unable even to read it back. The
+  // compose file no longer lets it, but a machine it already happened on says
+  // so, and how to get out — nothing here can undo a chown to another user.
+  // Only for what that chown leaves: a file that cannot be read, a path owned
+  // by someone else. A settings file that reads back different is not it.
+  const searxngDir = resolve(dirname(assets[1]!.path));
+  const hint = (p: string, why: string) =>
+    p === searxngDir || resolve(p).startsWith(`${searxngDir}${sep}`)
+      ? `${why} (a SearXNG container started by an earlier version took ${searxngDir} over — its entrypoint chowned its config mount; remove that directory, with sudo if need be, and retry)`
+      : why;
   for (const a of assets) {
     let body: string | undefined;
+    let unreadable = false;
     try {
       body = readFileSync(a.path, "utf8");
-    } catch {
-      /* reported below */
+    } catch (e) {
+      unreadable = (e as NodeJS.ErrnoException).code === "EACCES";
     }
-    if (body !== a.content) return `${a.path} does not hold the stack this binary ships, and could not be rewritten`;
+    if (body !== a.content) {
+      const why = `${a.path} does not hold the stack this binary ships, and could not be rewritten`;
+      return unreadable ? hint(a.path, why) : why;
+    }
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
   if (uid === undefined) return undefined;
@@ -406,7 +435,7 @@ function untrustedStack(): string | undefined {
       // re-point after this check.
       const st = p === top && chosen ? statSync(p) : lstatSync(p);
       if (st.isSymbolicLink()) return `${p} is a symbolic link`;
-      if (st.uid !== uid) return `${p} belongs to another user`;
+      if (st.uid !== uid) return hint(p, `${p} belongs to another user`);
       // Owned is not enough when anyone may write it: in a world-writable
       // directory without the sticky bit, anyone can replace what is inside.
       if (st.mode & 0o002 && !(st.isDirectory() && st.mode & 0o1000)) return `${p} is writable by anyone`;

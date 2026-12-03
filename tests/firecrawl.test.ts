@@ -15,6 +15,7 @@ import {
   runFirecrawlCrawl,
   scrapeViaFirecrawl,
   searchViaFirecrawl,
+  unrecognizedKeys,
 } from "../src/firecrawl.js";
 import { fetchAndExtract } from "../src/fetch.js";
 import { installFetchMock, routes } from "./fetchmock.js";
@@ -247,6 +248,89 @@ describe("scrapeViaFirecrawl", () => {
     const spy = installFetchMock(() => ({ body: "{}" }));
     expect(await scrapeViaFirecrawl("https://x.test/a", { firecrawl: "off" })).toEqual({});
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  // Self-hosted Firecrawl 2.11 dropped `maxAge` from its open-source request
+  // schema, and v2's schemas are strict: every scrape carrying it was a 400 and
+  // fell back to the built-in extractor. The body below is the one it sends.
+  const REFUSED_MAX_AGE = {
+    success: false,
+    code: "BAD_REQUEST",
+    error: "Unrecognized key in body -- please review the v2 API documentation for request body changes",
+    details: [{ code: "unrecognized_keys", keys: ["maxAge"], path: [], message: 'Unrecognized key: "maxAge"' }],
+  };
+
+  it("drops `maxAge` for an instance that refuses it, retries once, and remembers", async () => {
+    const base = nextBase();
+    const bodies: Record<string, unknown>[] = [];
+    installFetchMock((url, init) => {
+      if (!url.includes("/scrape")) return { body: "ok" };
+      const body = JSON.parse(init!.body as string);
+      bodies.push(body);
+      return "maxAge" in body
+        ? { status: 400, body: JSON.stringify(REFUSED_MAX_AGE), contentType: "application/json" }
+        : { body: JSON.stringify(SCRAPE_FIXTURE), contentType: "application/json" };
+    });
+    const first = await scrapeViaFirecrawl("https://x.test/a", { firecrawl: base });
+    expect(first.why).toBeUndefined();
+    expect(first.data!.markdown).toContain("Express 5 removes");
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toMatchObject({ url: "https://x.test/a", formats: ["markdown"], onlyMainContent: true });
+    expect(bodies[1]).not.toHaveProperty("maxAge");
+    // The next page goes out without it at once: one request, not two.
+    expect((await scrapeViaFirecrawl("https://x.test/b", { firecrawl: base })).data).toBeTruthy();
+    expect(bodies).toHaveLength(3);
+    expect(bodies[2]).not.toHaveProperty("maxAge");
+    // Another instance still gets it.
+    const other = nextBase();
+    installFetchMock((url, init) => {
+      if (!url.includes("/scrape")) return { body: "ok" };
+      bodies.push(JSON.parse(init!.body as string));
+      return { body: JSON.stringify(SCRAPE_FIXTURE), contentType: "application/json" };
+    });
+    await scrapeViaFirecrawl("https://x.test/c", { firecrawl: other });
+    expect(bodies[3]).toHaveProperty("maxAge");
+  });
+
+  it("reports a refusal with the server's reason and the keys it names, and does not retry one it cannot do without", async () => {
+    const base = nextBase();
+    let posts = 0;
+    installFetchMock((url) => {
+      if (!url.includes("/scrape")) return { body: "ok" };
+      posts++;
+      return {
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({ ...REFUSED_MAX_AGE, details: [{ code: "unrecognized_keys", keys: ["blockAds"], path: [], message: "x" }] }),
+      };
+    });
+    const r = await scrapeViaFirecrawl("https://x.test/a", { firecrawl: base });
+    expect(posts).toBe(1);
+    expect(r.status).toBe(400);
+    expect(r.why).toContain("status 400: Unrecognized key in body");
+    expect(r.why).toContain("(blockAds)");
+    expect(r.why).toMatch(/fell back to the built-in extractor/);
+  });
+
+  it("reports a refusal that persists once the optional key is gone", async () => {
+    const base = nextBase();
+    let posts = 0;
+    installFetchMock((url) => {
+      if (!url.includes("/scrape")) return { body: "ok" };
+      posts++;
+      return { status: 400, body: JSON.stringify(REFUSED_MAX_AGE), contentType: "application/json" };
+    });
+    const r = await scrapeViaFirecrawl("https://x.test/a", { firecrawl: base });
+    expect(posts).toBe(2); // the original, then once without maxAge — never a loop
+    expect(r.why).toContain("status 400: Unrecognized key in body");
+  });
+
+  it("reads the unrecognized keys a refusal names, and nothing else", () => {
+    expect(unrecognizedKeys(REFUSED_MAX_AGE)).toEqual(["maxAge"]);
+    // A nested key is not a body key this client could drop.
+    expect(unrecognizedKeys({ details: [{ code: "unrecognized_keys", keys: ["x"], path: ["location"] }] })).toEqual([]);
+    expect(unrecognizedKeys({ details: [{ code: "invalid_type", path: ["url"] }] })).toEqual([]);
+    for (const junk of [undefined, null, "Bad Request", { details: "nope" }, { details: [null, 3] }]) expect(unrecognizedKeys(junk)).toEqual([]);
   });
 
   it("reports the reason when a reachable instance errors or returns no markdown", async () => {
