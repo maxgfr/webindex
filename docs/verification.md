@@ -359,6 +359,41 @@ Where the built-in reader falls short, Local rescues:
 | www.npmjs.com/package/vitest | HTTP 403 | firecrawl · 375 ch · 53 w · 2411 ms | got HTTP 403 |
 | excalidraw.com/ | native · 12 ch · 1 w | firecrawl · 500 ch · 76 w · 1226 ms | found almost no text |
 
+## Staying current with Firecrawl — 2026-12-03
+
+The Firecrawl versions the engine is validated against now live in
+`src/firecrawl-pins.ts` (image tag and digest, the two sidecar digests, the
+`firecrawl-local` crate version); `COMPOSE_YAML` interpolates them, and the
+rendered compose file was compared byte for byte with the one built before the
+change: identical.
+
+`node scripts/firecrawl-update.mjs --check`, run for real: ghcr.io's tag list
+paginated (1,000 a page, `Link: …; rel="next"`) to the highest stable tag,
+**2.11.892** (pinned: 2.10.5), its index digest read with a `HEAD` on the
+manifest (`sha256:ef3c128b37e9…`), new `latest` digests for both sidecars, and
+crates.io's `max_stable_version` for `firecrawl-local`, **0.1.1** (unchanged) —
+so `changed: true`, `parts: ["docker"]`, title
+`fix(firecrawl): update Firecrawl image to 2.11.892`, in under 2 s. The image
+moved roughly 900 builds within 2.11 alone, which is why the scheduled run
+considers it on Mondays only.
+
+`node scripts/firecrawl-smoke.mjs --local` against the built bundle, with a
+Firecrawl Local 0.1.1 the user's webindex had already started on `:3002`: it
+found the pinned binary in `~/.cargo/bin`, reused the answering server (and left
+it running), read `/health` (`0.1.1`), got
+`firecrawl-local 0.1.1 running, 0.1.1 installed, 0.1.1 validated` from
+`firecrawlLocalUpdateState`, scraped `https://example.com` (156 chars of
+Markdown in 119 ms — Local lifts the "Example Domain" heading into the title
+under `onlyMainContent`, so the smoke accepts it there), and handed it a
+zero-delay crawl of `https://books.toscrape.com/`: 5 pages, every one
+`extractor: firecrawl-local`, in 3.1 s. The Docker smoke and the workflow
+itself run only in CI.
+
+The machine-side upkeep (background `cargo install` of the pinned version,
+restart of a server webindex started) is covered by `tests/firecrawl-update.test.ts`
+with every host effect faked; the one real process it runs is the detached
+install script, against a fake `cargo` shell script.
+
 ## Does combining host search and webindex help?
 
 The session's actual ChatGPT web-search tool discovered primary sources for

@@ -1,0 +1,241 @@
+name: Firecrawl update
+
+# Keeps the Firecrawl versions this engine is validated against
+# (src/firecrawl-pins.ts) in step with Firecrawl, end to end:
+#
+#   update    resolve the latest releases (scripts/firecrawl-update.mjs); when
+#             something moved, rewrite the pins, rebuild the bundle, and open —
+#             or update — one PR on the fixed branch bot/firecrawl-update
+#   validate  on that PR's exact head commit: the full gate, then a smoke of
+#             the new pins against the real thing (scripts/firecrawl-smoke.mjs):
+#             the pinned firecrawl-local always (cached per version, so cheap),
+#             the pinned Docker images when they changed
+#   merge     only when validate passed, and only the commit it validated;
+#             then a release, and CI on main
+#
+# A failed validation leaves the PR open with a comment linking the run: a
+# human decides. The next run updates the same branch.
+#
+# Two products, two cadences. The crate releases now and then; the Docker image
+# gets a new X.Y.Z tag on almost every upstream build, so a daily bump would be
+# a daily PR. The schedule therefore considers the image on Mondays only (and
+# whenever an update PR is already open, so a pending image bump is not dropped
+# from it by a crate-only run); a manual run does what its `only` input says.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Which pins to consider
+        type: choice
+        options: [all, local, docker]
+        default: all
+
+concurrency:
+  group: firecrawl-update
+  cancel-in-progress: false
+
+# GITHUB_TOKEN only: contents (the branch and the merge), pull-requests (the PR
+# and its comments), actions (dispatching release.yml and ci.yml after a merge).
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+env:
+  BRANCH: bot/firecrawl-update
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      pr: ${{ steps.pr.outputs.pull-request-number }}
+      sha: ${{ steps.pr.outputs.pull-request-head-sha }}
+      parts: ${{ steps.write.outputs.parts }}
+      local: ${{ steps.write.outputs.local }}
+      docker: ${{ steps.write.outputs.docker }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Which pins to consider
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_ONLY: ${{ inputs.only }}
+        run: |
+          open=$(gh pr list --head "$BRANCH" --state open --json number --jq 'length')
+          if [ "$EVENT" = "workflow_dispatch" ]; then only="${INPUT_ONLY:-all}"
+          elif [ "$(date -u +%u)" = "1" ] || [ "$open" != "0" ]; then only=all
+          else only=local
+          fi
+          echo "only=$only" >> "$GITHUB_OUTPUT"
+          echo "Considering: $only (open update PRs: $open)"
+
+      - name: Check for newer releases
+        id: check
+        env:
+          ONLY: ${{ steps.scope.outputs.only }}
+        run: |
+          node scripts/firecrawl-update.mjs --check --only "$ONLY" | tee "$RUNNER_TEMP/check.json"
+          echo "changed=$(node -p 'require(process.argv[1]).changed' "$RUNNER_TEMP/check.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Write the new pins
+        id: write
+        if: steps.check.outputs.changed == 'true'
+        env:
+          ONLY: ${{ steps.scope.outputs.only }}
+        # Resolved again and written in one go: what is written is what the
+        # title and body (in GITHUB_OUTPUT) describe.
+        run: node scripts/firecrawl-update.mjs --write --only "$ONLY" --github-output
+
+      - name: Install dependencies
+        if: steps.write.outputs.changed == 'true'
+        run: pnpm install --frozen-lockfile
+
+      # The compose file is compiled into the bundle, which is committed: a pin
+      # change without its rebuilt bundle would fail check:build.
+      - name: Rebuild the bundle
+        if: steps.write.outputs.changed == 'true'
+        run: pnpm build
+
+      - name: Make sure the label exists
+        if: steps.write.outputs.changed == 'true'
+        run: gh label create firecrawl-update --color 1D76DB --description "Automated Firecrawl version update" --force
+
+      - name: Open or update the PR
+        id: pr
+        if: steps.write.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: ${{ env.BRANCH }}
+          delete-branch: true
+          # Committed through the GitHub API, so the commit is verified-signed:
+          # main accepts signed commits only.
+          sign-commits: true
+          add-paths: |
+            src/firecrawl-pins.ts
+            scripts/engine.mjs
+            scripts/engine.d.mts
+            scripts/webindex.mjs
+          commit-message: ${{ steps.write.outputs.title }}
+          title: ${{ steps.write.outputs.title }}
+          body: ${{ steps.write.outputs.body }}
+          labels: firecrawl-update
+
+  validate:
+    needs: update
+    if: needs.update.outputs.pr != '' && needs.update.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # The exact commit the merge will be pinned to (--match-head-commit).
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.update.outputs.sha }}
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # A PR opened with GITHUB_TOKEN triggers no pull_request workflow, so
+      # ci.yml never runs on it: this is the gate it would have run.
+      - name: Gate — typecheck / lint / test / reproducible bundle
+        run: |
+          pnpm run typecheck
+          pnpm run lint
+          pnpm test
+          pnpm run check:build
+
+      - name: Read the pinned firecrawl-local version
+        id: pins
+        run: echo "local=$(node --input-type=module -e 'const m = await import("./scripts/engine.mjs"); console.log(m.FIRECRAWL_LOCAL_VERSION)')" >> "$GITHUB_OUTPUT"
+
+      # cargo install builds from source (minutes); the binary is the same for
+      # one version, so it is cached by it.
+      - name: Cache firecrawl-local
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/firecrawl-local
+          key: firecrawl-local-${{ runner.os }}-${{ steps.pins.outputs.local }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.cache.outputs.cache-hit != 'true'
+
+      - name: Install firecrawl-local
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.pins.outputs.local }}
+        run: cargo install firecrawl-local --version "$VERSION" --locked
+
+      - name: Put ~/.cargo/bin on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Smoke — Firecrawl Local
+        run: node scripts/firecrawl-smoke.mjs --local
+
+      - name: Smoke — self-hosted Firecrawl (Docker)
+        if: needs.update.outputs.docker == 'true'
+        run: node scripts/firecrawl-smoke.mjs --docker
+
+  merge:
+    needs: [update, validate]
+    if: needs.validate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ needs.update.outputs.pr }}
+      SHA: ${{ needs.update.outputs.sha }}
+    steps:
+      # --match-head-commit: if the branch moved since validate checked it out,
+      # GitHub refuses the merge rather than merge something untested.
+      - name: Merge the validated commit
+        run: gh pr merge "$PR" --squash --match-head-commit "$SHA" --delete-branch
+
+      # A push made with GITHUB_TOKEN — this merge included — triggers no
+      # workflow (GitHub's guard against workflows triggering themselves), so
+      # release.yml and ci.yml, both `on: push` to main, would never see it.
+      # workflow_dispatch is the one event GITHUB_TOKEN may raise, and both
+      # accept it: the squash commit's `fix(firecrawl): …` title makes the
+      # release a patch.
+      - name: Release, and CI on main
+        run: |
+          gh workflow run release.yml --ref main
+          gh workflow run ci.yml --ref main
+
+  report:
+    needs: [update, validate, merge]
+    if: always() && needs.update.outputs.pr != '' && (needs.validate.result == 'failure' || needs.merge.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ needs.update.outputs.pr }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      FAILED: ${{ needs.validate.result == 'failure' && 'Validation' || 'The merge' }}
+    steps:
+      - name: Leave the PR open for a human
+        run: |
+          printf '%s failed for this update: %s\n\nLeft open for a human to decide. The next scheduled run updates this branch and tries again.\n' "$FAILED" "$RUN" > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR" --body-file "$RUNNER_TEMP/comment.md"

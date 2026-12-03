@@ -20,6 +20,13 @@ import {
 } from "../src/stack.js";
 import { configure, envName } from "../src/brand.js";
 import { cacheDir } from "../src/cache.js";
+import {
+  FIRECRAWL_IMAGE_DIGEST,
+  FIRECRAWL_IMAGE_TAG,
+  FIRECRAWL_LOCAL_VERSION,
+  FIRECRAWL_PLAYWRIGHT_DIGEST,
+  FIRECRAWL_POSTGRES_DIGEST,
+} from "../src/firecrawl-pins.js";
 
 // The stack is EMBEDDED so the commands work from any install rather than only
 // from a checkout with docker-compose.yml beside the source. These pin that it
@@ -76,6 +83,25 @@ describe("the embedded assets", () => {
     for (const [label, text] of assets) {
       expect(text.toLowerCase(), label).not.toMatch(/ultrasearch|ultradoc|maxgfr\/construct|webindex/);
     }
+  });
+
+  // The three Firecrawl images come from src/firecrawl-pins.ts, which CI
+  // rewrites: asserted against the pins, not against today's values, so an
+  // update PR passes this without touching it.
+  it("runs the pinned Firecrawl images, each by digest", () => {
+    const rendered = renderAsset(COMPOSE_YAML);
+    const images = [...rendered.matchAll(/^ {4}image: (ghcr\.io\/firecrawl\/.+)$/gm)].map((m) => m[1]);
+    expect(images).toEqual([
+      `ghcr.io/firecrawl/firecrawl:${FIRECRAWL_IMAGE_TAG}@${FIRECRAWL_IMAGE_DIGEST}`,
+      `ghcr.io/firecrawl/playwright-service:latest@${FIRECRAWL_PLAYWRIGHT_DIGEST}`,
+      `ghcr.io/firecrawl/nuq-postgres:latest@${FIRECRAWL_POSTGRES_DIGEST}`,
+    ]);
+    expect(FIRECRAWL_IMAGE_TAG).toMatch(/^\d+\.\d+\.\d+$/);
+    for (const d of [FIRECRAWL_IMAGE_DIGEST, FIRECRAWL_PLAYWRIGHT_DIGEST, FIRECRAWL_POSTGRES_DIGEST]) expect(d).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(FIRECRAWL_LOCAL_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    // Interpolated, not left as a placeholder.
+    expect(rendered).not.toContain("${");
+    expect(rendered).not.toContain("undefined");
   });
 
   it("addresses the reader in the consumer's own command", () => {
@@ -537,6 +563,9 @@ describe("stackControl with Firecrawl Local", () => {
         return true;
       },
       commandOf: (pid) => procs[pid],
+      // No binary on PATH unless a case says so: `status` would otherwise run
+      // the developer's own firecrawl-local for its version.
+      which: () => undefined,
     };
     return { deps, spawned, killed, probes, docker };
   }

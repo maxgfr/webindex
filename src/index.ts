@@ -199,6 +199,9 @@ export * from "./search.js";
 // any install rather than only from a checkout. Everything here is optional:
 // each service degrades to a note when absent.
 export * from "./stack.js";
+// The Firecrawl versions this release was validated against: the Docker
+// image (tag and digests) and the firecrawl-local crate. CI rewrites them.
+export * from "./firecrawl-pins.js";
 
 // ── Bounded concurrency ─────────────────────────────────────────────────────
 // Retrieval is latency-bound, so N pages should overlap — but not all of them,

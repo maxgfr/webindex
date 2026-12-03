@@ -1,9 +1,30 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { brand, env, envFlag, envInt, envName } from "./brand.js";
 import { cacheDir } from "./cache.js";
 import { engineFromHealth, looksLikeFirecrawl } from "./firecrawl.js";
+import {
+  FIRECRAWL_IMAGE_DIGEST,
+  FIRECRAWL_IMAGE_TAG,
+  FIRECRAWL_LOCAL_VERSION,
+  FIRECRAWL_PLAYWRIGHT_DIGEST,
+  FIRECRAWL_POSTGRES_DIGEST,
+} from "./firecrawl-pins.js";
 
 // The optional local Docker stack, embedded so `webindex semantic up|down|status`
 // and `webindex firecrawl up|down|status` work from ANY install location (npx
@@ -16,6 +37,11 @@ import { engineFromHealth, looksLikeFirecrawl } from "./firecrawl.js";
 // that guarded exactly that, and neither the sibling files nor the test exist
 // any more. Edit the strings here; `ensureComposeMaterialized()` writes them out
 // under <PREFIX>_CACHE_DIR on demand, and tests/stack.test.ts covers that path.
+//
+// Except the three Firecrawl images: their tags and digests come from
+// src/firecrawl-pins.ts, which CI rewrites when Firecrawl ships (see
+// scripts/firecrawl-update.mjs). Interpolated once, at module load, so the
+// rendered file is the same bytes it was when they were written inline.
 
 export const COMPOSE_YAML = `# Optional, fully-local, no-API-key stack for a semantic mode, web
 # search and content extraction. Start it with \`{{CLI}} semantic up\` (or
@@ -115,7 +141,7 @@ services:
   #
   #   docker compose --profile search --profile extract up -d --wait
   firecrawl:
-    image: ghcr.io/firecrawl/firecrawl:2.10.5@sha256:8ce1af201332e1de046d70d5d516fbfe7f0f6229820d271d880873eeca531ea6
+    image: ghcr.io/firecrawl/firecrawl:${FIRECRAWL_IMAGE_TAG}@${FIRECRAWL_IMAGE_DIGEST}
     container_name: skills-firecrawl
     ports:
       - "127.0.0.1:3002:3002"
@@ -163,7 +189,7 @@ services:
 
   # Headless-browser sidecar — this is what makes JS-rendered pages extractable.
   firecrawl-playwright:
-    image: ghcr.io/firecrawl/playwright-service:latest@sha256:8c50add7293201e575110e6c7489fa383a9dfc46f168936526a458e06ffc5c28
+    image: ghcr.io/firecrawl/playwright-service:latest@${FIRECRAWL_PLAYWRIGHT_DIGEST}
     container_name: skills-firecrawl-playwright
     environment:
       - PORT=3000
@@ -197,7 +223,7 @@ services:
       start_period: 20s
 
   firecrawl-postgres:
-    image: ghcr.io/firecrawl/nuq-postgres:latest@sha256:aed86f62858f29bd971abddcdeb301c12888098d2cf5d33c1ba42b053bc460f6
+    image: ghcr.io/firecrawl/nuq-postgres:latest@${FIRECRAWL_POSTGRES_DIGEST}
     container_name: skills-firecrawl-postgres
     environment:
       - POSTGRES_USER=postgres
@@ -439,6 +465,10 @@ export interface StackDeps {
   kill?: (pid: number) => boolean;
   /** Firecrawl Local only. The command line `pid` runs, or undefined when no process has it. */
   commandOf?: (pid: number) => string | undefined;
+  /** Firecrawl Local only. The absolute path `cmd` resolves to on PATH, or undefined. Read by `status` for the installed version. */
+  which?: (cmd: string) => string | undefined;
+  /** Firecrawl Local only. A file's mtime in ms, or undefined when it cannot be read. */
+  mtimeOf?: (path: string) => number | undefined;
 }
 
 /** What answered one HTTP probe of the Firecrawl port. */
@@ -721,10 +751,20 @@ const LOCAL_BASE = `http://127.0.0.1:${LOCAL_PORT}`;
 const LOCAL_UP_TIMEOUT_MS = 20_000;
 const LOCAL_STOP_WAIT_MS = 5_000;
 
-/** Where `firecrawl up` keeps the pid and the log of the Firecrawl Local it started. */
-function localFiles(): { dir: string; pid: string; log: string } {
+/**
+ * Where `firecrawl up` keeps the pid and the log of the Firecrawl Local it
+ * started, and where the auto-update keeps its claim, its last attempt and its log.
+ */
+function localFiles(): { dir: string; pid: string; log: string; updateLock: string; updateState: string; updateLog: string } {
   const dir = join(cacheDir(), "firecrawl-local");
-  return { dir, pid: join(dir, "serve.pid"), log: join(dir, "serve.log") };
+  return {
+    dir,
+    pid: join(dir, "serve.pid"),
+    log: join(dir, "serve.log"),
+    updateLock: join(dir, "update.lock"),
+    updateState: join(dir, "update.json"),
+    updateLog: join(dir, "update.log"),
+  };
 }
 
 /**
@@ -827,8 +867,14 @@ function localControl(action: "up" | "down" | "status", tag: string, deps: Stack
 
   if (action === "status") {
     const h = probe(`${LOCAL_BASE}/health`, 0);
-    if (!h) return { message: `${tag}: firecrawl-local is not running${deps.has(LOCAL_BIN) ? "" : " (and not on PATH)"}.`, code: 0 };
-    return heldBy(h) ?? { message: `${tag}: ${localLine(versionOf(h))}.`, code: 0 };
+    // Installed vs running vs validated, once there is a binary to speak of —
+    // the same line doctor prints (firecrawlLocalUpdateState).
+    const versions = (running: string | undefined): string => {
+      const state = firecrawlLocalUpdateState({ running, ours: running !== undefined && ours !== undefined }, deps);
+      return state.binary ? `\n  versions: ${state.summary}` : "";
+    };
+    if (!h) return { message: `${tag}: firecrawl-local is not running${deps.has(LOCAL_BIN) ? "" : " (and not on PATH)"}.${versions(undefined)}`, code: 0 };
+    return heldBy(h) ?? { message: `${tag}: ${localLine(versionOf(h))}.${versions(versionOf(h))}`, code: 0 };
   }
 
   if (action === "down") {
@@ -916,6 +962,14 @@ export interface AutostartDeps {
   waitMs?: number;
   /** How often /health is asked while waiting (default 100 ms). */
   pollMs?: number;
+  /** The absolute path `cmd` resolves to on PATH, or undefined. For the installed binary, and cargo. */
+  which?: (cmd: string) => string | undefined;
+  /** A file's mtime in ms, or undefined. What invalidates the memoised installed version. */
+  mtimeOf?: (path: string) => number | undefined;
+  /** Run a command and capture its output. For `firecrawl-local --version`. */
+  run?: StackDeps["run"];
+  /** Ask `pid` to stop (SIGTERM). Only a restart of a server this engine started uses it. */
+  kill?: StackDeps["kill"];
 }
 
 /** What an auto-start attempt left behind. */
@@ -941,9 +995,11 @@ const CLAIM_STALE_MS = 10_000;
 
 let autostartAttempt: { at: number; result: Promise<AutostartResult> } | undefined;
 
-/** Test seam: forget the last auto-start attempt. */
+/** Test seam: forget the last auto-start attempt, the last upkeep and the memoised installed version. */
 export function resetFirecrawlAutostart(): void {
   autostartAttempt = undefined;
+  upkeepAttempt = undefined;
+  installedMemo.clear();
 }
 
 /**
@@ -992,12 +1048,23 @@ export function autostartFirecrawlLocal(deps: AutostartDeps = {}): Promise<Autos
   const setting = firecrawlAutostartSetting();
   if (!setting.enabled) return Promise.resolve({ answered: false, why: `auto-start is off (${setting.why})` });
   if (autostartAttempt && Date.now() - autostartAttempt.at < AUTOSTART_RETRY_MS) return autostartAttempt.result;
-  const result = startLocalOnce(deps).catch((e): AutostartResult => ({ answered: false, why: (e as Error).message }));
+  const result = (async () => {
+    // A binary older than the pin is replaced in the background; the server
+    // started below is the binary there now, and a later upkeep restarts it.
+    if (firecrawlAutoupdateSetting().enabled) updateLocalInBackground(deps);
+    return startLocalOnce(deps, { auto: true });
+  })().catch((e): AutostartResult => ({ answered: false, why: (e as Error).message }));
   autostartAttempt = { at: Date.now(), result };
   return result;
 }
 
-async function startLocalOnce(deps: AutostartDeps): Promise<AutostartResult> {
+/**
+ * Start `firecrawl-local serve` on the default port unless something answers
+ * there: claimed, spawned, recorded in the pid file (`auto` on its second line
+ * when `opts.auto`), and waited for. Shared by the auto-start and by the
+ * upkeep's restart, which keeps the marker the server it replaces had.
+ */
+async function startLocalOnce(deps: AutostartDeps, opts: { auto: boolean }): Promise<AutostartResult> {
   const has = deps.has ?? defaultHas;
   const health = deps.health ?? defaultHealth;
   const alive = deps.alive ?? defaultAlive;
@@ -1048,7 +1115,7 @@ async function startLocalOnce(deps: AutostartDeps): Promise<AutostartResult> {
   const pid = started.pid;
   if (claim === "ours") {
     try {
-      writeFileSync(files.pid, `${pid}\nauto\n`, { mode: 0o600 });
+      writeFileSync(files.pid, `${pid}\n${opts.auto ? "auto\n" : ""}`, { mode: 0o600 });
     } catch {
       /* without it `down` cannot stop this one, and doctor says it was not started here */
     }
@@ -1102,6 +1169,475 @@ function fileAgeMs(path: string): number {
     return Date.now() - statSync(path).mtimeMs;
   } catch {
     return Number.POSITIVE_INFINITY;
+  }
+}
+
+// ── Keeping Firecrawl Local current ─────────────────────────────────────────
+//
+// FIRECRAWL_LOCAL_VERSION (firecrawl-pins.ts) is the firecrawl-local release CI
+// validated this engine against, and it ships with each engine release. On the
+// auto-start path — the same switch, the same default base — the engine keeps
+// the machine at that version, in two moves that no page waits on or sees:
+//
+//   1. an installed binary OLDER than the pin, which cargo installed, is
+//      replaced by `cargo install firecrawl-local --version <pin> --locked`,
+//      detached, logged to update.log; the server already running keeps
+//      serving meanwhile (cargo swaps the file, not the process);
+//   2. a server this engine started that answers an OLDER version than the
+//      binary now installed is stopped and started again from it, through the
+//      same start path, keeping its `auto` marker or the lack of one.
+//
+// Never past the pin (CI has not seen that release), never down to it
+// (whoever installed something newer meant to), never a binary cargo did not
+// put there (a package manager owns that one), never a server this engine did
+// not start (doctor names it instead). `<PREFIX>_FIRECRAWL_AUTOUPDATE=0` turns
+// both off, and so does everything that turns the auto-start off. Nothing here
+// reaches the network but cargo itself: the pin is the source of truth.
+
+// One upkeep per process per window, like an auto-start.
+const UPKEEP_RETRY_MS = 30_000;
+// At most one install attempt per pinned version per day, a failed one
+// included: a machine that cannot build it (no network, no linker) pays one
+// cargo run a day, not one per process.
+const UPDATE_RETRY_MS = 24 * 60 * 60 * 1000;
+// An update claim older than this is a crash's leftover. Longer than the
+// install's own budget below, so a live install is never mistaken for one.
+const UPDATE_STALE_MS = 30 * 60 * 1000;
+const UPDATE_TIMEOUT_MS = 25 * 60 * 1000;
+const VERSION_TIMEOUT_MS = 10_000;
+
+// The first `x.y.z`, with an optional pre-release: what `firecrawl-local
+// --version` prints after its name, and what /health reports.
+const VERSION_RE = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/;
+
+/**
+ * PURE. Compare two versions by their numeric `x.y.z`: negative when `a` is
+ * older than `b`, 0 when they are the same release, positive when newer —
+ * undefined when either holds no `x.y.z`. A pre-release is older than its
+ * release (`0.2.0-rc.1` < `0.2.0`); two pre-releases of one release compare
+ * equal, since neither is ever a pin and so neither is a reason to install or
+ * restart anything. A leading name or `v` and build metadata are ignored.
+ */
+export function compareVersions(a: string, b: string): number | undefined {
+  const x = VERSION_RE.exec(a);
+  const y = VERSION_RE.exec(b);
+  if (!x || !y) return undefined;
+  for (let i = 1; i <= 3; i++) {
+    const d = Number(x[i]) - Number(y[i]);
+    if (d !== 0) return Math.sign(d);
+  }
+  const preX = x[4] !== undefined;
+  const preY = y[4] !== undefined;
+  return preX === preY ? 0 : preX ? -1 : 1;
+}
+
+/** Whether `<PREFIX>_FIRECRAWL_AUTOUPDATE` (default on) and the auto-start allow the engine to keep Firecrawl Local current. */
+export function firecrawlAutoupdateSetting(): { enabled: true } | { enabled: false; why: string } {
+  const raw = env("FIRECRAWL_AUTOUPDATE");
+  if (raw !== undefined && !envFlag("FIRECRAWL_AUTOUPDATE")) return { enabled: false, why: `${envName("FIRECRAWL_AUTOUPDATE")}=${raw}` };
+  return firecrawlAutostartSetting();
+}
+
+type VersionDeps = Pick<AutostartDeps, "which" | "mtimeOf" | "run">;
+
+// One entry per binary path: the mtime its version was read at.
+const installedMemo = new Map<string, { mtime: number; version?: string }>();
+
+/**
+ * The `firecrawl-local` on PATH — its path, and the version its `--version`
+ * prints — or undefined when there is none. Memoised per process and path,
+ * and read again when the binary's mtime changes, which is what `cargo
+ * install` replacing it looks like: after the first, a check costs one stat.
+ */
+export function firecrawlLocalInstalled(deps: VersionDeps = {}): { path: string; version?: string } | undefined {
+  const path = (deps.which ?? defaultWhich)(LOCAL_BIN);
+  if (!path) return undefined;
+  const mtime = (deps.mtimeOf ?? defaultMtime)(path);
+  const hit = installedMemo.get(path);
+  if (hit && mtime !== undefined && hit.mtime === mtime) return { path, ...(hit.version ? { version: hit.version } : {}) };
+  const r = (deps.run ?? defaultRun)(path, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS, capture: true });
+  const version = r.ok ? VERSION_RE.exec(r.stdout)?.[0] : undefined;
+  if (mtime !== undefined) installedMemo.set(path, { mtime, ...(version ? { version } : {}) });
+  return { path, ...(version ? { version } : {}) };
+}
+
+/** What `cargo install` would put where, and whether it is the binary on PATH. */
+interface LocalUpdateFacts {
+  validated: string;
+  binary?: string;
+  installed?: string;
+  /** installed vs validated: negative when behind. Undefined when either is unknown. */
+  cmp?: number;
+  /** The cargo to run, when the engine may install the pin itself. */
+  cargo?: string;
+  /** Why it may not, when it is behind. */
+  manual?: string;
+}
+
+/** The command that installs the validated release. */
+function installCommand(): string {
+  return `cargo install ${LOCAL_BIN} --version ${FIRECRAWL_LOCAL_VERSION} --locked`;
+}
+
+/**
+ * Where `cargo install` puts binaries: `$CARGO_INSTALL_ROOT/bin`, else
+ * `$CARGO_HOME/bin`, else `~/.cargo/bin`. A binary anywhere else on PATH was
+ * not put there by cargo — or will shadow whatever cargo installs — so an
+ * install would change nothing the engine runs.
+ */
+function cargoBinDir(): string {
+  const root = process.env.CARGO_INSTALL_ROOT?.trim() || process.env.CARGO_HOME?.trim() || join(homedir(), ".cargo");
+  return resolve(root, "bin");
+}
+
+function updateFacts(deps: VersionDeps): LocalUpdateFacts {
+  const validated = FIRECRAWL_LOCAL_VERSION;
+  const found = firecrawlLocalInstalled(deps);
+  if (!found) return { validated };
+  const facts: LocalUpdateFacts = { validated, binary: found.path, ...(found.version ? { installed: found.version } : {}) };
+  if (!found.version) return facts;
+  const cmp = compareVersions(found.version, validated);
+  if (cmp === undefined) return facts;
+  facts.cmp = cmp;
+  if (cmp >= 0) return facts;
+  const bin = cargoBinDir();
+  let real: string | undefined;
+  try {
+    real = realpathSync(found.path);
+  } catch {
+    /* a fake or vanished path: its own directory is all there is to compare */
+  }
+  if (resolve(dirname(found.path)) !== bin && (real === undefined || dirname(real) !== bin)) {
+    facts.manual = `${found.path} was not installed by cargo (not in ${bin})`;
+    return facts;
+  }
+  const cargo = (deps.which ?? defaultWhich)("cargo");
+  if (!cargo) facts.manual = "cargo is not on PATH";
+  else facts.cargo = cargo;
+  return facts;
+}
+
+/** The last install attempt: which version, when, and — once it finished — whether it worked. */
+interface UpdateAttempt {
+  version: string;
+  at: number;
+  ok?: boolean;
+}
+
+function readUpdateAttempt(path: string): UpdateAttempt | undefined {
+  try {
+    const o = JSON.parse(readFileSync(path, "utf8")) as Partial<UpdateAttempt>;
+    if (typeof o.version !== "string" || typeof o.at !== "number") return undefined;
+    return { version: o.version, at: o.at, ...(typeof o.ok === "boolean" ? { ok: o.ok } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeUpdateAttempt(path: string, attempt: UpdateAttempt): void {
+  try {
+    writeFileSync(path, `${JSON.stringify(attempt)}\n`, { mode: 0o600 });
+  } catch {
+    /* without it the next process may try again within the day; the claim still keeps two from running at once */
+  }
+}
+
+/** An install another process claimed and is (still, plausibly) running. */
+function updateRunning(path: string): boolean {
+  return fileAgeMs(path) < UPDATE_STALE_MS;
+}
+
+/** Claim the install with an exclusive create; a claim past UPDATE_STALE_MS is a leftover and taken over, once. */
+function claimUpdate(path: string): boolean {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      closeSync(openSync(path, "wx", 0o600));
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") return false;
+    }
+    if (updateRunning(path)) return false;
+    rmSync(path, { force: true });
+  }
+  return false;
+}
+
+// What the detached install runs: cargo, its output into the log it inherits,
+// then the outcome recorded and the claim released — by itself, because the
+// process that started it may be long gone (a CLI run exits in a second, cargo
+// builds for minutes). CommonJS, read from argv, so it needs nothing but node.
+const UPDATE_SCRIPT = `
+const { spawnSync } = require("node:child_process");
+const { rmSync, writeFileSync } = require("node:fs");
+const [cargo, version, statePath, lockPath, timeoutMs] = process.argv.slice(1);
+const at = Date.now();
+const args = ["install", "firecrawl-local", "--version", version, "--locked"];
+console.log("[" + new Date(at).toISOString() + "] " + cargo + " " + args.join(" "));
+const r = spawnSync(cargo, args, { stdio: "inherit", timeout: Number(timeoutMs) });
+const ok = !r.error && r.status === 0;
+console.log("[" + new Date().toISOString() + "] " + (ok ? "installed firecrawl-local " + version : "failed: " + (r.error ? r.error.message : "exit " + r.status)));
+try { writeFileSync(statePath, JSON.stringify({ version, at, ok }) + "\\n", { mode: 0o600 }); } catch {}
+rmSync(lockPath, { force: true });
+`;
+
+/**
+ * Install the pinned firecrawl-local in the background when the one on PATH is
+ * older, cargo put it there, and cargo is on PATH: fire and forget, at most
+ * one install at a time across processes (update.lock) and one attempt per
+ * pinned version a day (update.json). Synchronous and quick — a stat, a file
+ * read, a detached spawn — and never prints. The caller checks the setting.
+ */
+function updateLocalInBackground(deps: AutostartDeps): { started: boolean; why: string } {
+  const facts = updateFacts(deps);
+  if (facts.cmp === undefined || facts.cmp >= 0) return { started: false, why: "not behind the validated version" };
+  if (!facts.cargo) return { started: false, why: facts.manual ?? "cargo is not on PATH" };
+  const files = localFiles();
+  const recent = (a: UpdateAttempt | undefined) => a?.version === facts.validated && Date.now() - a.at < UPDATE_RETRY_MS;
+  if (recent(readUpdateAttempt(files.updateState))) return { started: false, why: `${facts.validated} was tried in the last 24 h` };
+  try {
+    mkdirSync(files.dir, { recursive: true, mode: 0o700 });
+  } catch {
+    /* the claim below fails too */
+  }
+  if (!claimUpdate(files.updateLock)) return { started: false, why: "another install holds the claim" };
+  // Read again under the claim: another process may have finished an attempt
+  // between the read above and the claim.
+  if (recent(readUpdateAttempt(files.updateState))) {
+    rmSync(files.updateLock, { force: true });
+    return { started: false, why: `${facts.validated} was tried in the last 24 h` };
+  }
+  const at = Date.now();
+  writeUpdateAttempt(files.updateState, { version: facts.validated, at });
+  const started = (deps.spawnDetached ?? defaultSpawnDetached)(
+    process.execPath,
+    ["-e", UPDATE_SCRIPT, facts.cargo, facts.validated, files.updateState, files.updateLock, String(UPDATE_TIMEOUT_MS)],
+    { env: process.env, logPath: files.updateLog },
+  );
+  if (!started.pid) {
+    writeUpdateAttempt(files.updateState, { version: facts.validated, at, ok: false });
+    rmSync(files.updateLock, { force: true });
+    return { started: false, why: `could not start cargo${started.error ? ` — ${started.error}` : ""}` };
+  }
+  return { started: true, why: `${installCommand()} (pid ${started.pid}), log ${files.updateLog}` };
+}
+
+/** What one upkeep of Firecrawl Local did. Never printed by the engine. */
+export interface UpkeepResult {
+  /** An install of the validated version was started in the background. */
+  updating?: boolean;
+  /** The server on the default base was stopped and started again from the newer binary. */
+  restarted?: boolean;
+  /** After a restart: whether the new server answers. */
+  answered?: boolean;
+  /** The pid of the server the restart started. */
+  pid?: number;
+  /** What was done or not, for the caller. */
+  why?: string;
+}
+
+let upkeepAttempt: { at: number; result: Promise<UpkeepResult> } | undefined;
+
+/**
+ * Keep Firecrawl Local current: install the validated release in the
+ * background when the binary is older, and restart a server this engine
+ * started when it answers an older version than the binary now installed (see
+ * "Keeping Firecrawl Local current" above). Called by `firecrawlReady` when a
+ * page is about to use Firecrawl on the default base and it already answers.
+ *
+ * The restart is awaited — it is short: a SIGTERM, at most 5 s for the old
+ * server to go, at most 3 s for the new one's /health — so the page that
+ * triggered it uses the new server. Another process's request in flight
+ * during the swap may fail; it falls back to the built-in reader as for any
+ * Firecrawl failure. Memoised: one upkeep per 30 s window. Never throws,
+ * never prints.
+ */
+export function keepFirecrawlLocalCurrent(deps: AutostartDeps = {}): Promise<UpkeepResult> {
+  const setting = firecrawlAutoupdateSetting();
+  if (!setting.enabled) return Promise.resolve({ why: `auto-update is off (${setting.why})` });
+  if (upkeepAttempt && Date.now() - upkeepAttempt.at < UPKEEP_RETRY_MS) return upkeepAttempt.result;
+  const result = (async (): Promise<UpkeepResult> => {
+    const update = updateLocalInBackground(deps);
+    const restart = await restartIfStale(deps);
+    return { ...(update.started ? { updating: true } : {}), ...restart, why: [update.why, restart.why].filter(Boolean).join("; ") };
+  })().catch((e): UpkeepResult => ({ why: (e as Error).message }));
+  upkeepAttempt = { at: Date.now(), result };
+  return result;
+}
+
+async function restartIfStale(deps: AutostartDeps): Promise<UpkeepResult> {
+  const commandOf = deps.commandOf ?? defaultCommandOf;
+  const live = liveLocal({ commandOf });
+  if (!live) return {};
+  const h = await (deps.health ?? defaultHealth)(`${LOCAL_BASE}/health`);
+  const engine = h ? engineFromHealth(h.body) : undefined;
+  if (engine?.kind !== "firecrawl-local" || !engine.version) return {};
+  const installed = firecrawlLocalInstalled(deps)?.version;
+  const cmp = installed ? compareVersions(engine.version, installed) : undefined;
+  if (cmp === undefined || cmp >= 0) return {};
+
+  // Ours (liveLocal checked its command line), and older than the binary:
+  // stopped the way `down` stops it, and waited out briefly so the new one
+  // can bind the port. One that will not go is left alone — no SIGKILL.
+  const alive = deps.alive ?? defaultAlive;
+  const pollMs = deps.pollMs ?? AUTOSTART_POLL_MS;
+  const running = () => alive(live.pid) && commandOf(live.pid)?.includes(LOCAL_BIN) === true;
+  (deps.kill ?? defaultKill)(live.pid);
+  for (const end = Date.now() + LOCAL_STOP_WAIT_MS; running() && Date.now() < end; ) await new Promise((r) => setTimeout(r, pollMs));
+  if (running()) return { why: `${LOCAL_BIN} ${engine.version} (pid ${live.pid}) did not stop within ${LOCAL_STOP_WAIT_MS / 1000} s — left running` };
+  // Its pid file, only while it still names it: another process may already
+  // have claimed the start.
+  const files = localFiles();
+  if (readPidFile(files.pid)?.pid === live.pid) rmSync(files.pid, { force: true });
+  const started = await startLocalOnce(deps, { auto: live.auto });
+  return {
+    restarted: true,
+    answered: started.answered,
+    ...(started.pid ? { pid: started.pid } : {}),
+    why: `restarted ${LOCAL_BIN} ${engine.version} → ${installed}${started.why ? ` — ${started.why}` : ""}`,
+  };
+}
+
+/** Where Firecrawl Local stands against the version this engine was validated with. */
+export interface FirecrawlLocalUpdateState {
+  /** The release CI validated (FIRECRAWL_LOCAL_VERSION). */
+  validated: string;
+  /** The binary on PATH, when there is one. */
+  binary?: string;
+  /** Its version, when it says one. */
+  installed?: string;
+  /** The version answering on the Firecrawl port, as the caller read it from /health. */
+  running?: string;
+  /** Whether the server answering was started by this engine. */
+  ours: boolean;
+  /** Whether the engine keeps it current, and if not, which variable says so. */
+  autoUpdate: { enabled: boolean; why?: string };
+  /**
+   * `current` (installed = validated), `ahead` (newer: left alone),
+   * `update-available` (older; installed on the next page that needs Firecrawl,
+   * or by hand — see `manual`), `updating` (an install runs now),
+   * `update-failed` (today's attempt failed; tried again a day later),
+   * `unknown` (no version could be read), `not-installed`.
+   */
+  state: "not-installed" | "unknown" | "current" | "ahead" | "update-available" | "updating" | "update-failed";
+  /** The server answers an older version than the binary installed: a restart picks the new one up. */
+  restartPending: boolean;
+  /** Why the engine will not install the validated version itself, when it is behind. */
+  manual?: string;
+  /** The command that installs the validated version. */
+  command: string;
+  /** The background install's log. */
+  log: string;
+  /** The last install attempt of the validated version, if any. */
+  lastAttempt?: UpdateAttempt;
+  /** All of the above in one line, as doctor and `firecrawl status` print it. */
+  summary: string;
+}
+
+/**
+ * Installed vs running vs validated, for `doctor` and `firecrawl status` — and
+ * for a consumer's own doctor, which shows the same line. Read-only and local:
+ * the PATH, one `--version` (memoised), the update files under the cache dir.
+ * No network — the running version is the caller's, read from the /health it
+ * already asked; `ours` defaults to whether this engine's pid file names a
+ * live firecrawl-local.
+ */
+export function firecrawlLocalUpdateState(
+  opts: { running?: string; ours?: boolean } = {},
+  deps: VersionDeps & Pick<AutostartDeps, "commandOf"> = {},
+): FirecrawlLocalUpdateState {
+  const facts = updateFacts(deps);
+  const files = localFiles();
+  const setting = firecrawlAutoupdateSetting();
+  const autoUpdate = setting.enabled ? { enabled: true } : { enabled: false, why: setting.why };
+  const ours = opts.ours ?? (opts.running !== undefined && liveLocal({ commandOf: deps.commandOf ?? defaultCommandOf }) !== undefined);
+  const attempt = readUpdateAttempt(files.updateState);
+  const lastAttempt = attempt?.version === facts.validated ? attempt : undefined;
+  const cli = brand().cli;
+  const command = installCommand();
+
+  let state: FirecrawlLocalUpdateState["state"];
+  if (!facts.binary) state = "not-installed";
+  else if (facts.cmp === undefined) state = "unknown";
+  else if (facts.cmp > 0) state = "ahead";
+  else if (facts.cmp === 0) state = "current";
+  else if (existsSync(files.updateLock) && updateRunning(files.updateLock)) state = "updating";
+  else if (lastAttempt?.ok === false && Date.now() - lastAttempt.at < UPDATE_RETRY_MS) state = "update-failed";
+  else state = "update-available";
+  const restartCmp = opts.running && facts.installed ? compareVersions(opts.running, facts.installed) : undefined;
+  const restartPending = restartCmp !== undefined && restartCmp < 0;
+
+  const head = [
+    opts.running ? `${opts.running} running` : "not running",
+    facts.installed ? `${facts.installed} installed` : facts.binary ? "installed (version unknown)" : "not installed",
+    `${facts.validated} validated`,
+  ].join(", ");
+  const byHand = `update: ${command}`;
+  const tail: string[] = [];
+  if (state === "not-installed") tail.push(`install: ${command}`);
+  else if (state === "ahead") tail.push("newer than validated, left as is");
+  else if (state === "updating") tail.push(`updating in background (log ${files.updateLog})`);
+  else if (state === "update-failed") tail.push(`the update failed (log ${files.updateLog}), tried again a day after; ${byHand}`);
+  else if (state === "update-available") {
+    if (!autoUpdate.enabled) tail.push(`${byHand} (auto-update off: ${autoUpdate.why})`);
+    else if (facts.manual) tail.push(`${byHand} (${facts.manual})`);
+    // Tried within the day and still older — an install that ended without a
+    // word, or one cargo put somewhere other than the binary on PATH. Not
+    // tried again before the day is over, so the command is the way now.
+    else if (lastAttempt && Date.now() - lastAttempt.at < UPDATE_RETRY_MS)
+      tail.push(`${byHand} (last tried ${new Date(lastAttempt.at).toISOString()}, not again before a day has passed — log ${files.updateLog})`);
+    else tail.push(`updates in background on next use (log ${files.updateLog})`);
+  }
+  if (restartPending) {
+    tail.push(
+      !ours
+        ? `restart pending — not started by ${cli}: restart it where it was started`
+        : autoUpdate.enabled
+          ? "restart pending — on next use"
+          : `restart pending — \`${cli} firecrawl down && ${cli} firecrawl up\``,
+    );
+  }
+  return {
+    validated: facts.validated,
+    ...(facts.binary ? { binary: facts.binary } : {}),
+    ...(facts.installed ? { installed: facts.installed } : {}),
+    ...(opts.running ? { running: opts.running } : {}),
+    ours,
+    autoUpdate,
+    state,
+    restartPending,
+    ...(facts.manual ? { manual: facts.manual } : {}),
+    command,
+    log: files.updateLog,
+    ...(lastAttempt ? { lastAttempt } : {}),
+    summary: `${LOCAL_BIN} ${head}${tail.length ? ` — ${tail.join("; ")}` : ""}`,
+  };
+}
+
+/** `cmd` on PATH, by walking PATH: no subprocess, so it is cheap enough to ask per upkeep. */
+function defaultWhich(cmd: string): string | undefined {
+  const win = process.platform === "win32";
+  const exts = win ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean) : [""];
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const p = join(dir, cmd + ext);
+      try {
+        if (!statSync(p).isFile()) continue;
+        if (!win) accessSync(p, constants.X_OK);
+        return p;
+      } catch {
+        /* not here */
+      }
+    }
+  }
+  return undefined;
+}
+
+function defaultMtime(path: string): number | undefined {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return undefined;
   }
 }
 

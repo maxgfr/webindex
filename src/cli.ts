@@ -54,6 +54,7 @@ import {
   firecrawlAutostartState,
   firecrawlLocalAutoStarted,
   firecrawlLocalPid,
+  firecrawlLocalUpdateState,
   STACK_SERVICES,
   stackControl,
 } from "./stack.js";
@@ -328,6 +329,11 @@ COMMANDS
              the default base the first page that needs it starts the same
              server (cloud off, ~28 MB), and it keeps running until
              'firecrawl down'. WEBINDEX_FIRECRAWL_AUTOSTART=0 turns that off.
+             An older cargo-installed firecrawl-local is updated to the
+             version this release was validated with, in the background, and
+             a server webindex started is restarted onto it
+             (WEBINDEX_FIRECRAWL_AUTOUPDATE=0 turns that off); 'status' and
+             doctor show the running, installed and validated versions.
   semantic   Qdrant and Ollama, and the embedding model pulled once they answer.
              The engine starts them; what to embed is the caller's business.
   stack      Everything at once; 'path' prints where the compose file was
@@ -440,6 +446,11 @@ ENVIRONMENT
                          reader could not read, a PDF/office rung, a zero-delay crawl)
                          when nothing answers on the default base (default on;
                          0/off/false disables; off with WEBINDEX_FIRECRAWL_ENGINE=docker)
+  WEBINDEX_FIRECRAWL_AUTOUPDATE  keep firecrawl-local at the version this release was
+                         validated with: an older cargo-installed binary is reinstalled
+                         at that version by cargo, in the background, and a server
+                         webindex started is restarted onto it (default on;
+                         0/off/false disables; off whenever auto-start is)
   WEBINDEX_PAGE_DELAY_MS pause between two result pages of one engine (default 350)
   WEBINDEX_PDF_ENGINE    the PDF rungs to run, in order: a comma list of
                          pdf-inspector|anydoc|firecrawl|pdftotext|native|ocr, or "none"
@@ -3324,6 +3335,13 @@ async function dispatch(argv: string[]): Promise<void> {
         : autostart.binary
           ? "on — firecrawl-local starts on first need when nothing answers, cloud off"
           : "on, but firecrawl-local is not on PATH (`cargo install firecrawl-local`)";
+    // Installed vs running vs validated, once there is a Firecrawl Local to
+    // speak of: one on PATH, or one answering. Local reads only — the PATH,
+    // `--version`, the update files — never the network.
+    const localState = base
+      ? firecrawlLocalUpdateState({ running: engine?.kind === "firecrawl-local" ? engine.version : undefined, ours: ownLocal })
+      : undefined;
+    const localVersions = localState && (localState.binary || localState.running) ? localState : undefined;
     // yt-dlp breaks when YouTube changes and is fixed within days, so its age
     // is the first thing to check when videos stop reading.
     const ytdlpStale = (ytdlp?.ageDays ?? 0) > YTDLP_STALE_DAYS;
@@ -3402,6 +3420,22 @@ async function dispatch(argv: string[]): Promise<void> {
                     : {},
               ),
               ...(autostart ? { autostart: { enabled: !autostartWhy, binary: autostart.binary, ...(autostartWhy ? { why: autostartWhy } : {}) } } : {}),
+              ...(localVersions
+                ? {
+                    local: {
+                      ...(localVersions.running ? { running: localVersions.running } : {}),
+                      ...(localVersions.installed ? { installed: localVersions.installed } : {}),
+                      validated: localVersions.validated,
+                      state: localVersions.state,
+                      restartPending: localVersions.restartPending,
+                      autoUpdate: localVersions.autoUpdate,
+                      ...(localVersions.manual ? { manual: localVersions.manual } : {}),
+                      ...(localVersions.state === "current" || localVersions.state === "ahead"
+                        ? {}
+                        : { command: localVersions.command, log: localVersions.log }),
+                    },
+                  }
+                : {}),
             },
             ollama: service(off(ol) ? undefined : ol, olUp, { model: embedModel() }),
             qdrant: service(off(qd) ? undefined : qd, qdUp),
@@ -3439,6 +3473,7 @@ async function dispatch(argv: string[]): Promise<void> {
       `  searxng     ${sx ? (sxUp ? `answering at ${sx}` : `not reachable at ${sx} — \`webindex searxng up\` starts it`) : "disabled"}`,
       `  firecrawl   ${base ? (fc ? `answering at ${base} — ${engineWords}` : `not reachable at ${base} — the built-in extractor is used instead`) : "disabled"}`,
       ...(autostartWords ? [`              auto-start ${autostartWords}`] : []),
+      ...(localVersions ? [`              versions ${localVersions.summary}`] : []),
       `  ollama      ${off(ol) ? "disabled" : olUp ? `answering at ${ol} (model ${embedModel()})` : `not reachable at ${ol} — \`webindex semantic up\` starts it`}`,
       `  qdrant      ${off(qd) ? "disabled" : qdUp ? `answering at ${qd}` : `not reachable at ${qd} — \`webindex semantic up\` starts it`}`,
       ...rungLines("pdf rungs", pdf),

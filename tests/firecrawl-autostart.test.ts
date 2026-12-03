@@ -86,7 +86,7 @@ describe("autostartFirecrawlLocal", () => {
     // The shared pid file: `firecrawl down|status` and doctor see it as theirs.
     expect(firecrawlLocalPid({ commandOf: h.deps.commandOf })).toBe(4242);
     expect(firecrawlLocalAutoStarted({ commandOf: h.deps.commandOf })).toBe(true);
-    const status = stackControl("firecrawl", "status", { has: () => true, probe: () => json(LOCAL), commandOf: h.deps.commandOf });
+    const status = stackControl("firecrawl", "status", { has: () => true, probe: () => json(LOCAL), commandOf: h.deps.commandOf, which: () => undefined });
     expect(status.message).toContain("started by webindex-tests on first use (pid 4242), cloud off");
   });
 

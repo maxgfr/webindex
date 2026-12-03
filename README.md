@@ -19,7 +19,7 @@ npx skills add maxgfr/webindex             # add -a <agent> to target one agent 
 
 ## Everything it does
 
-Three surfaces over one engine: **434 library exports**, **29 CLI commands**, **20 MCP
+Three surfaces over one engine: **444 library exports**, **29 CLI commands**, **20 MCP
 tools**. Nothing below needs an API key, and every optional helper degrades to a note
 rather than an error.
 
@@ -63,7 +63,7 @@ Flags are long (`--limit`, never `-l`) and belong to their command: one that doe
 | `webindex mcp` | Serve the tools below to an agent. `--transport stdio` (default) or `http` with `--port`, `--bind`, `--allow-remote` (`--port` and `--bind` need `--transport http`: on stdio they are refused, not ignored). Over either transport at most four tool calls run at once, the rest waiting their turn (the browser tools, which run one at a time behind their own lock, take none of those four); `webindex_crawl` walks at most 100 pages. `--public-only`, `--allow-private` and `--extract-root <dir>` set the walls an exposed server needs — see [Exposing it](#exposing-it). `--browser` adds the [browser tools](#the-browser-tools), for this machine only. |
 | `webindex searxng up\|down\|status` | Drive the keyless SearXNG container. |
 | `webindex semantic up\|down\|status` | Drive Qdrant and Ollama, and pull the embedding model once they answer. |
-| `webindex firecrawl up\|down\|status` | Drive Firecrawl, which cleans a page with a real headless browser. It delegates its own search to SearXNG, so this starts both. With `firecrawl-local` on PATH it starts **Firecrawl Local** instead — one Rust binary serving the same v2 API on the same port, no Docker — with `FIRECRAWL_CLOUD=off`, so nothing is passed on to Firecrawl Cloud; its pid and log sit under the cache dir, `down` stops only the process it started, and a port held by the other engine is named rather than fought over. `WEBINDEX_FIRECRAWL_ENGINE` chooses. Local has no search of its own, so the search cascade skips it rather than ask. Once `firecrawl-local` is installed, `up` is optional: on the default base the first page that needs it — one the built-in reader could not read, a PDF or office rung, a crawl handed over at zero delay — starts the same server (cloud off, ~28 MB resident), and it keeps running until `firecrawl down` (`WEBINDEX_FIRECRAWL_AUTOSTART=0` turns that off). Local rescues pages; a self-hosted Docker Firecrawl reads every page first, as before. |
+| `webindex firecrawl up\|down\|status` | Drive Firecrawl, which cleans a page with a real headless browser. It delegates its own search to SearXNG, so this starts both. With `firecrawl-local` on PATH it starts **Firecrawl Local** instead — one Rust binary serving the same v2 API on the same port, no Docker — with `FIRECRAWL_CLOUD=off`, so nothing is passed on to Firecrawl Cloud; its pid and log sit under the cache dir, `down` stops only the process it started, and a port held by the other engine is named rather than fought over. `WEBINDEX_FIRECRAWL_ENGINE` chooses. Local has no search of its own, so the search cascade skips it rather than ask. Once `firecrawl-local` is installed, `up` is optional: on the default base the first page that needs it — one the built-in reader could not read, a PDF or office rung, a crawl handed over at zero delay — starts the same server (cloud off, ~28 MB resident), and it keeps running until `firecrawl down` (`WEBINDEX_FIRECRAWL_AUTOSTART=0` turns that off). Local rescues pages; a self-hosted Docker Firecrawl reads every page first, as before. An older cargo-installed `firecrawl-local` is brought to the version this release was validated with, in the background, and a server webindex started is restarted onto it (`WEBINDEX_FIRECRAWL_AUTOUPDATE=0` turns that off; see [Staying current with Firecrawl](#staying-current-with-firecrawl)); `status` shows the running, installed and validated versions. |
 | `webindex stack up\|down\|status\|path` | Everything at once. `path` prints where the compose file was written. |
 | `webindex cache status\|clean` | What the on-disk fetch cache holds — entries, size, how many are still fresh. `clean` drops the stale ones, `--all` drops every one, and either sweeps the cache's own orphaned bodies and temp files. Both count and remove only files the cache wrote, never anything else in the directory. The directory is `WEBINDEX_CACHE_DIR`, else per user under the temp dir (`webindex-<uid>/cache`, created private to you; one another user created first, or may write, is not used, and `status` says why); `WEBINDEX_CACHE_TTL_HOURS` (fractions allowed) sets how long an entry stays fresh. |
 | `webindex crawl <url> --max <n>` | Walk a site from a seed, breadth-first, consulting robots.txt at **every hop** (and per origin with `--cross-origin`). `--max` is required: following one citation needs no permission, enumerating a site does, and an unbounded walk is the one thing here that can inconvenience somebody else's server. `--max` counts pages returned: a failed fetch costs none, but a crawl makes at most **3 × `--max` page requests**, so a sitemap full of dead links cannot run it on. The walk stays on the origin the seed lands on — its own `http`→`https` or `www` redirect included — and seeds itself from the sitemap (`--no-sitemap` skips it; a seed below the root, `/docs/`, takes only its own section's entries, after its own links). `--prefix /docs/` keeps links and sitemap entries under a path; `--depth`, `--cross-origin`. Links to images, media, fonts and archives are not fetched, and a page reached through two redirects is read once. A robots.txt that answers 5xx or not at all stops the crawl (RFC 9309), as does a `Crawl-delay` over `WEBINDEX_MAX_CRAWL_DELAY_MS` (default 60 s). Each depth is fetched as one wave, `WEBINDEX_CRAWL_CONCURRENCY` pages in flight (default 4), while one host still departs single-file, and a `Retry-After` holds the whole host. When the Firecrawl answering is **Firecrawl Local** and the per-host delay is 0 (`WEBINDEX_POLITE_DELAY_MS=0` on a site you own, or a robots.txt `Crawl-delay: 0`), it walks the site instead (`extractor: firecrawl-local`, main-content Markdown, `WEBINDEX_CRAWL_CONCURRENCY` requests in flight): our robots.txt still decides the seed and judges every page it returns. At any other delay the built-in walk runs, because it is faster: given a delay, Local fetches one page at a time and waits latency + delay for each, while the built-in walk spaces departures and overlaps the responses — measured on 20 pages of docs.python.org at the default 400 ms, 9.3 s handed to Local against 7.4 s built in, the same 18 URLs. Local refuses private addresses (127.0.0.1, a LAN host) by default, so such a walk falls back to the built-in one with its reason as a note. `--firecrawl <base>` names the instance to hand it to, `--firecrawl off` never hands it over. What differs when Local walks: it does not keep the 3 × request ceiling, pages arrive in the order they finished, `depth` is the shortest link path among the pages returned, it skips PDFs and office documents, and a seed below the root without `--prefix` goes without its sitemap. `--cross-origin`, a caller's URL policy (`mcp --public-only`) or a finite `maxRequests` keep the walk built in; a job Local refuses or that yields no page falls back to it with a note. |
@@ -102,6 +102,7 @@ default, and one out of range is clamped to it.
 | `WEBINDEX_FIRECRAWL_KEY` | a bearer key, only for a hosted Firecrawl — the local one is keyless |
 | `WEBINDEX_FIRECRAWL_ENGINE` | what `firecrawl up\|down\|status` drives: `local` (Firecrawl Local, started with the cloud off), `docker` (the self-hosted stack), or `auto` (default: `local` when `firecrawl-local` is on PATH or one it started still runs) |
 | `WEBINDEX_FIRECRAWL_AUTOSTART` | start `firecrawl-local` on first need — a page the built-in reader could not read, a PDF or office Firecrawl rung, a zero-delay crawl hand-off — when nothing answers on the default Firecrawl base (default on; `0`, `off`, `false` disable it, and so does `WEBINDEX_FIRECRAWL_ENGINE=docker`). One attempt per 30 s, a failure included; never with a base you named |
+| `WEBINDEX_FIRECRAWL_AUTOUPDATE` | keep Firecrawl Local at the version this release was validated with: an older `firecrawl-local` that cargo installed is reinstalled at that version in the background (`cargo install firecrawl-local --version <pin> --locked`, at most one attempt a day), and a server webindex started is restarted onto the newer binary on its next use (default on; `0`, `off`, `false` disable both, and so does anything that disables the auto-start). See [Staying current with Firecrawl](#staying-current-with-firecrawl) |
 | `WEBINDEX_PAGE_DELAY_MS` | pause between two result pages of one engine (default 350) |
 | `WEBINDEX_TIMEOUT_MS` | how long a request may take, connection and body download included, before it is abandoned, not retried (default 20000; `--timeout` overrides it) |
 | `WEBINDEX_MAX_ATTEMPTS`, `WEBINDEX_RETRY_MS` | attempts per request (default 2, at most 5) and the back-off before a retry (default 600 ms) |
@@ -209,6 +210,50 @@ webindex firecrawl up      # firecrawl-local when installed (optional: it also s
 webindex stack status
 webindex stack path        # where the compose file landed, if you want to read it
 ```
+
+### Staying current with Firecrawl
+
+Firecrawl ships as two products with two version lines, and webindex pins both:
+the **self-hosted image** (`ghcr.io/firecrawl/firecrawl`, a new `X.Y.Z` tag on
+almost every upstream build, run with its `playwright-service` and `nuq-postgres`
+sidecars) and **Firecrawl Local** (the `firecrawl-local` crate, released on its
+own schedule). The versions this release was validated against live in one file,
+[`src/firecrawl-pins.ts`](src/firecrawl-pins.ts) — the image by tag and digest,
+the sidecars by digest, the crate by version — and the embedded compose file
+takes its image lines from it. They are exported from the engine too
+(`FIRECRAWL_IMAGE_TAG`, `FIRECRAWL_LOCAL_VERSION`, …).
+
+In CI, [`.github/workflows/firecrawl-update.yml`](.github/workflows/firecrawl-update.yml)
+runs daily: [`scripts/firecrawl-update.mjs`](scripts/firecrawl-update.mjs) asks
+ghcr.io and crates.io for the latest stable releases (the image only on Mondays,
+or when an update PR is already open — it moves too often to bump daily). When
+one moved, it rewrites the pins, rebuilds the bundle and opens a PR on
+`bot/firecrawl-update`; the same workflow runs the full gate on that exact commit,
+then [`scripts/firecrawl-smoke.mjs`](scripts/firecrawl-smoke.mjs) against the real
+thing — the pinned `firecrawl-local` serving `/health`, a scrape and a zero-delay
+crawl hand-off, and, when the image changed, the Docker stack brought up, checked
+to run the pinned image and asked for a scrape. Green, the PR is squash-merged
+and a release cut; red, it stays open with a comment linking the run, and the
+next run updates the same branch.
+
+On your machine, Firecrawl Local keeps itself at the pinned version, on the
+auto-start path only (the default base, auto-start on): when a page next needs
+Firecrawl, an installed `firecrawl-local` older than the pin — one cargo put in
+`$CARGO_HOME/bin` (or `~/.cargo/bin`), with `cargo` on PATH — is reinstalled in
+the background with `cargo install firecrawl-local --version <pin> --locked`
+(logged to `firecrawl-local/update.log` under the cache dir; one install at a
+time, at most one attempt per pinned version a day, failures included), while
+the running server keeps serving. Once the newer binary is in place, a server
+webindex started (on first use or with `firecrawl up`) that answers an older
+version is stopped and started again from it, at most one check per process
+every 30 s; a server webindex did not start is never touched. It never installs
+past the pin, never downgrades a newer binary, never touches one a package
+manager installed, and needs no network of its own: the pin ships with the
+release. `doctor` and `firecrawl status` show where things stand —
+`firecrawl-local 0.1.1 running, 0.1.1 installed, 0.1.1 validated`, or what is
+being done or what to run when they differ — and `firecrawlLocalUpdateState()`
+gives a consumer's own doctor the same line. `WEBINDEX_FIRECRAWL_AUTOUPDATE=0`
+turns both moves off.
 
 ## Combine with the host agent's own search
 

@@ -2324,6 +2324,10 @@ interface StackDeps {
     kill?: (pid: number) => boolean;
     /** Firecrawl Local only. The command line `pid` runs, or undefined when no process has it. */
     commandOf?: (pid: number) => string | undefined;
+    /** Firecrawl Local only. The absolute path `cmd` resolves to on PATH, or undefined. Read by `status` for the installed version. */
+    which?: (cmd: string) => string | undefined;
+    /** Firecrawl Local only. A file's mtime in ms, or undefined when it cannot be read. */
+    mtimeOf?: (path: string) => number | undefined;
 }
 /** What answered one HTTP probe of the Firecrawl port. */
 interface LocalProbe {
@@ -2391,6 +2395,14 @@ interface AutostartDeps {
     waitMs?: number;
     /** How often /health is asked while waiting (default 100 ms). */
     pollMs?: number;
+    /** The absolute path `cmd` resolves to on PATH, or undefined. For the installed binary, and cargo. */
+    which?: (cmd: string) => string | undefined;
+    /** A file's mtime in ms, or undefined. What invalidates the memoised installed version. */
+    mtimeOf?: (path: string) => number | undefined;
+    /** Run a command and capture its output. For `firecrawl-local --version`. */
+    run?: StackDeps["run"];
+    /** Ask `pid` to stop (SIGTERM). Only a restart of a server this engine started uses it. */
+    kill?: StackDeps["kill"];
 }
 /** What an auto-start attempt left behind. */
 interface AutostartResult {
@@ -2401,7 +2413,7 @@ interface AutostartResult {
     /** Why nothing answers, when nothing does. Never printed by the engine. */
     why?: string;
 }
-/** Test seam: forget the last auto-start attempt. */
+/** Test seam: forget the last auto-start attempt, the last upkeep and the memoised installed version. */
 declare function resetFirecrawlAutostart(): void;
 /**
  * Whether Firecrawl Local may be started on first use: `<PREFIX>_FIRECRAWL_AUTOSTART`
@@ -2443,6 +2455,117 @@ declare function firecrawlAutostartState(deps?: Pick<AutostartDeps, "has">): {
  * prints nothing — `why` is for the caller, which surfaces nothing on success.
  */
 declare function autostartFirecrawlLocal(deps?: AutostartDeps): Promise<AutostartResult>;
+/**
+ * PURE. Compare two versions by their numeric `x.y.z`: negative when `a` is
+ * older than `b`, 0 when they are the same release, positive when newer —
+ * undefined when either holds no `x.y.z`. A pre-release is older than its
+ * release (`0.2.0-rc.1` < `0.2.0`); two pre-releases of one release compare
+ * equal, since neither is ever a pin and so neither is a reason to install or
+ * restart anything. A leading name or `v` and build metadata are ignored.
+ */
+declare function compareVersions(a: string, b: string): number | undefined;
+/** Whether `<PREFIX>_FIRECRAWL_AUTOUPDATE` (default on) and the auto-start allow the engine to keep Firecrawl Local current. */
+declare function firecrawlAutoupdateSetting(): {
+    enabled: true;
+} | {
+    enabled: false;
+    why: string;
+};
+type VersionDeps = Pick<AutostartDeps, "which" | "mtimeOf" | "run">;
+/**
+ * The `firecrawl-local` on PATH — its path, and the version its `--version`
+ * prints — or undefined when there is none. Memoised per process and path,
+ * and read again when the binary's mtime changes, which is what `cargo
+ * install` replacing it looks like: after the first, a check costs one stat.
+ */
+declare function firecrawlLocalInstalled(deps?: VersionDeps): {
+    path: string;
+    version?: string;
+} | undefined;
+/** The last install attempt: which version, when, and — once it finished — whether it worked. */
+interface UpdateAttempt {
+    version: string;
+    at: number;
+    ok?: boolean;
+}
+/** What one upkeep of Firecrawl Local did. Never printed by the engine. */
+interface UpkeepResult {
+    /** An install of the validated version was started in the background. */
+    updating?: boolean;
+    /** The server on the default base was stopped and started again from the newer binary. */
+    restarted?: boolean;
+    /** After a restart: whether the new server answers. */
+    answered?: boolean;
+    /** The pid of the server the restart started. */
+    pid?: number;
+    /** What was done or not, for the caller. */
+    why?: string;
+}
+/**
+ * Keep Firecrawl Local current: install the validated release in the
+ * background when the binary is older, and restart a server this engine
+ * started when it answers an older version than the binary now installed (see
+ * "Keeping Firecrawl Local current" above). Called by `firecrawlReady` when a
+ * page is about to use Firecrawl on the default base and it already answers.
+ *
+ * The restart is awaited — it is short: a SIGTERM, at most 5 s for the old
+ * server to go, at most 3 s for the new one's /health — so the page that
+ * triggered it uses the new server. Another process's request in flight
+ * during the swap may fail; it falls back to the built-in reader as for any
+ * Firecrawl failure. Memoised: one upkeep per 30 s window. Never throws,
+ * never prints.
+ */
+declare function keepFirecrawlLocalCurrent(deps?: AutostartDeps): Promise<UpkeepResult>;
+/** Where Firecrawl Local stands against the version this engine was validated with. */
+interface FirecrawlLocalUpdateState {
+    /** The release CI validated (FIRECRAWL_LOCAL_VERSION). */
+    validated: string;
+    /** The binary on PATH, when there is one. */
+    binary?: string;
+    /** Its version, when it says one. */
+    installed?: string;
+    /** The version answering on the Firecrawl port, as the caller read it from /health. */
+    running?: string;
+    /** Whether the server answering was started by this engine. */
+    ours: boolean;
+    /** Whether the engine keeps it current, and if not, which variable says so. */
+    autoUpdate: {
+        enabled: boolean;
+        why?: string;
+    };
+    /**
+     * `current` (installed = validated), `ahead` (newer: left alone),
+     * `update-available` (older; installed on the next page that needs Firecrawl,
+     * or by hand — see `manual`), `updating` (an install runs now),
+     * `update-failed` (today's attempt failed; tried again a day later),
+     * `unknown` (no version could be read), `not-installed`.
+     */
+    state: "not-installed" | "unknown" | "current" | "ahead" | "update-available" | "updating" | "update-failed";
+    /** The server answers an older version than the binary installed: a restart picks the new one up. */
+    restartPending: boolean;
+    /** Why the engine will not install the validated version itself, when it is behind. */
+    manual?: string;
+    /** The command that installs the validated version. */
+    command: string;
+    /** The background install's log. */
+    log: string;
+    /** The last install attempt of the validated version, if any. */
+    lastAttempt?: UpdateAttempt;
+    /** All of the above in one line, as doctor and `firecrawl status` print it. */
+    summary: string;
+}
+/**
+ * Installed vs running vs validated, for `doctor` and `firecrawl status` — and
+ * for a consumer's own doctor, which shows the same line. Read-only and local:
+ * the PATH, one `--version` (memoised), the update files under the cache dir.
+ * No network — the running version is the caller's, read from the /health it
+ * already asked; `ours` defaults to whether this engine's pid file names a
+ * live firecrawl-local.
+ */
+declare function firecrawlLocalUpdateState(opts?: {
+    running?: string;
+    ours?: boolean;
+}, deps?: VersionDeps & Pick<AutostartDeps, "commandOf">): FirecrawlLocalUpdateState;
 
 declare const FIRECRAWL_DEFAULT_BASE = "http://localhost:3002";
 interface FirecrawlOptions {
@@ -2611,7 +2734,10 @@ interface FirecrawlReadyOptions extends FirecrawlOptions {
  * probed again. `<PREFIX>_FIRECRAWL_AUTOSTART=0` or
  * `<PREFIX>_FIRECRAWL_ENGINE=docker` turns the start off (see
  * autostartFirecrawlLocal in stack.ts, which also memoises the attempt: one
- * per 30 s, a failure included).
+ * per 30 s, a failure included). When something already answers there, it
+ * is kept current first (`upkeep`: keepFirecrawlLocalCurrent in stack.ts) —
+ * an older binary updated in the background, a server this engine started
+ * restarted when the installed binary is newer than what it answers.
  *
  * Asked by the places that are about to USE Firecrawl: a page scrape — which
  * for Firecrawl Local means a page the built-in reader could not read (see
@@ -2621,7 +2747,7 @@ interface FirecrawlReadyOptions extends FirecrawlOptions {
  * nor by `doctor` (read-only): those call `probeFirecrawl`. Never throws,
  * never prints; a start that fails is the same as no Firecrawl.
  */
-declare function firecrawlReady(base: string, opts?: FirecrawlReadyOptions, start?: () => Promise<AutostartResult>): Promise<boolean>;
+declare function firecrawlReady(base: string, opts?: FirecrawlReadyOptions, start?: () => Promise<AutostartResult>, upkeep?: () => Promise<UpkeepResult>): Promise<boolean>;
 /**
  * What Firecrawl is to a web page read now:
  *
@@ -4153,6 +4279,17 @@ declare function searchViaSearxng(query: string, opts?: SearchOptions): Promise<
  * reports the wrong one. `rungs` and `searched` carry the same facts as data.
  */
 declare function search(query: string, opts?: SearchOptions): Promise<SearchResult>;
+
+/** The self-hosted Firecrawl image tag (`ghcr.io/firecrawl/firecrawl`). */
+declare const FIRECRAWL_IMAGE_TAG = "2.10.5";
+/** The digest that tag resolved to when it was validated. */
+declare const FIRECRAWL_IMAGE_DIGEST = "sha256:8ce1af201332e1de046d70d5d516fbfe7f0f6229820d271d880873eeca531ea6";
+/** `ghcr.io/firecrawl/playwright-service:latest`, as validated. */
+declare const FIRECRAWL_PLAYWRIGHT_DIGEST = "sha256:8c50add7293201e575110e6c7489fa383a9dfc46f168936526a458e06ffc5c28";
+/** `ghcr.io/firecrawl/nuq-postgres:latest`, as validated. */
+declare const FIRECRAWL_POSTGRES_DIGEST = "sha256:aed86f62858f29bd971abddcdeb301c12888098d2cf5d33c1ba42b053bc460f6";
+/** The `firecrawl-local` crate version validated against this engine. */
+declare const FIRECRAWL_LOCAL_VERSION = "0.1.1";
 
 /**
  * Map `items` through `fn` with at most `limit` in flight, preserving order.
@@ -5711,4 +5848,4 @@ declare function readResource(uri: string, moduleDir?: string): ResourceContents
 declare class ResourceError extends Error {
 }
 
-export { ALL_HARNESSES, ANNOTATIONS_SINCE, ANYDOC_SPEC, ASSUMED_HTTP_PROTOCOL, type Artifact, type AutostartDeps, type AutostartResult, BATCHES_REMOVED_IN, BATCH_SIZE, type Bm25Doc, type Bm25Index, type Brand, type AXNode as BrowserAXNode, type ActionResult as BrowserActionResult, type BrowserBinary, type Challenge as BrowserChallenge, type ChallengeSignature as BrowserChallengeSignature, type CloseReadsOptions as BrowserCloseReadsOptions, type DetectOptions as BrowserDetectOptions, type HumanHandoff as BrowserHumanHandoff, type HumanOutcome as BrowserHumanOutcome, type BrowserKind, type NetworkEntry as BrowserNetworkEntry, type OpenOptions as BrowserOpenOptions, type ReadPageOptions as BrowserReadOptions, type RenderOptions as BrowserRenderOptions, type RenderResult as BrowserRenderResult, BrowserSession, type SnapshotOptions as BrowserSnapshotOptions, type SnapshotResult as BrowserSnapshotResult, COMPOSE_YAML, CP1252_C1, type CacheEntry, type CacheMode, type CacheStats, type CapAdvice, type ChangeVerdict, type ClaimUnit, type ClaimUnitOptions, type CliSpec, type CommandArgs, type CorpusResult, type CorpusVideo, type CrawlOptions, type CrawlResult, type CrawledPage, DEAD_LINK_STATUS, DEFAULT_MAX_RESPONSE_BYTES, DOC_EXTENSIONS, DOC_EXTRACTORS, type DocExtraction, type DocExtractorId, type DocFormat, type DocLadderOptions, ENGINE_VERSION, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, EVIDENCE_TOKEN, EXIT_FAILURE, EXIT_HUMAN, EXIT_OK, EXIT_USAGE, type EmbedResult, type EngineHit, type EngineResult, type ExcerptWindow, type ExpandedKeyword, type ExtractResult, type ExtractorId, FILE_LINE_TOKEN, FIRECRAWL_DEFAULT_BASE, FIRECRAWL_ENV, FRAME_EFFORT, type Feed, type FeedItem, type Fingerprint, type FirecrawlCrawlDoc, type FirecrawlCrawlRun, type FirecrawlEngine, type FirecrawlHit, type FirecrawlOptions, type FirecrawlReadyOptions, type FirecrawlRole, type FirecrawlScrape, type FirecrawlSearchOptions, type ForgeItem, type ForgeKind, type ForgeOptions, type ForgeResult, type FrameEffort, type FrameKind, type FramesResult, type Fusable, HUMAN_ASK_TIMEOUT_MS, type HandleOptions, type HarnessHit, type HarnessName, type HarnessRead, type HarnessRescue, type HarnessRunner, type HarnessSearch, type HttpOptions, type HttpResult, type HumanAnswer, type HumanAskMode, type HumanAskOptions, type HumanAskPage, type HumanAskRunner, type HumanAskText, type HumanLang, type HybridDoc, type HybridHit, InvalidParamsError, type JsonRpcMessage, type JsonSchema, type JsonSchemaProp, KEYLESS_ENGINES, type KeylessEngine, type KeywordMatcher, type KeywordVariant, LATEST_PROTOCOL, LOCAL_FILE_DOMAIN, type ListedVideo, type LocalProbe, MIN_USEFUL_CHARS, type MarkdownOptions, type McpAdapter, type McpServer, type OrchestrateOptions, type OrchestrateResult, PDF_EXTRACTORS, PDF_INSPECTOR_SPEC, PDF_URL_RE, PROGRESS_MESSAGE_SINCE, PROTOCOL_VERSIONS, type PackageFacts, type PackageLookup, type PackageResolution, type PageMetadata, type ParsedArgs, type PdfExtraction, type PdfExtractorId, type PdfLadderOptions, type PdfVerdict, type PhaseDefinition, type PhaseEmission, type PhaseInfo, type PromptDecl, PromptError, type PromptResult, type ProtocolVersion, RICH_TOOLS_SINCE, type Ranked, type RegistryKind, type RepoFacts, type RepoFactsResult, type RepoRef, type ResolvedHarnesses, type ResolvedProvider, type ResourceContents, type ResourceDecl, ResourceError, type Robots, type RobotsRule, type RungOutcome, type RungReport, type RunningHttpServer, SEARXNG_DEFAULT_BASE, SEARXNG_SETTINGS_YAML, SERVICE_PROFILES, SMALL_WORKLIST, SOURCE_TOKEN, STACK_SERVICES, type ScrapeAttempt, type SearchHit, type SearchOptions, type SearchResult, type SearchRung, type ServerOptions, type ShResult, type Sitemap, type StackAction, type StackDeps, type StackResult, type StackRun, type StdioOptions, TOKEN_RE, type Table, type ToolAnnotations, type ToolCallContext, type ToolDecl, ToolError, type ToolOutcome, UNDER_COVERED_MIN, UsageError, VIDEO_TRANSCRIBERS, type VectorHit, type VectorPoint, type VideoChapter, type VideoCorpus, type VideoDeps, type VideoFrame, type VideoHit, type VideoLadderOptions, type VideoMeta, type VideoProbe, type VideoRunMeta, type VideoRunResult, type VideoRunner, type VideoSegment, type VideoSource, type VideoTranscriberId, type VideoTranscript, WORKFLOW_FORBIDDEN, accentPattern, acceptLanguageHeader, addressedIdCount, apiBase, apiPrefix, appendixMask, applyRelevanceFloor, argBool, argInt, argList, argOneOf, argValue, arxivIdFromUrl, askHuman, assessExtractedText, assessPdfText, assessTranscript, autostartFirecrawlLocal, awaitHostSlot, backOffHost, baseLang, batchRefusal, bestExcerpt, bm25MatchedTerms, bm25Score, bm25Tokenize, bracketedTokensIn, brand, browserHome, browserUa, buildBm25Index, buildMatcher, cacheClean, cacheDir, cacheMode, cachePath, cacheStats, cachedFetchAndExtract, canShowWindow as canShowBrowserWindow, canonicalRepo, canonicalRepoRef, canonicalizeUrl, capExtract, capResponse, challengePage, challengeUrl, charsetFromContentType, charsetFromHtml, citationTokensIn, classifyChallenge as classifyBrowserChallenge, classifyYtdlpError, cleanInline, closeBrowserReads, codeMask, collectCitations, configure, contactUa, contentCoverage, contentHash, corpusLabels, corpusMarkdown, cosine, coverageWindow, crawlConcurrency, crawlSite, createServer, danglingTokens, ddgRedirectTarget, ddgRegion, deaccent, decodeBody, decodeEntities, decodeLocal, dedupeByUrl, dedupeNearDuplicates, defaultUa, deleteCollection, deriveCitableUrl, detectBrowserBinary, detectHarness, detectRateLimited, discoverFeeds, diversify, docFlagRegex, docFormatForContentType, docFormatForUrl, documentedFlags, doiFromUrl, domainOf, downloadSubtitle, dropSkipChrome, embed, embedModel, embedOne, embedPrefixes, embeddingsDisabled, emitWorkflowScript, enabledDocExtractors, enabledExtractors, enabledTranscribers, engineFromHealth, ensureClone, ensureCollection, ensureComposeMaterialized, ensureDir, ensureHistoryDepth, env, envFlag, envInt, envName, escapeRegExp, excerptWindows, expandTokens, externalHosts, extractClaimUnits, extractDocument, extractFrames, extractFromHtml, extractJsonLd, extractLocalFrames, extractMainHtml, extractMetaTags, extractNumerals, extractPdf, extractTables, fetchAndExtract, fetchFeed, fetchLocalRun, fetchRobots, fetchSitemap, fetchVideoCorpus, fetchVideoRun, fingerprint, firecrawlAutostartSetting, firecrawlAutostartState, firecrawlBase, firecrawlEngine, firecrawlIsExplicit, firecrawlLocalAutoStarted, firecrawlLocalPid, firecrawlReady, firecrawlRole, firecrawlStackEngine, firecrawlText, firstJsonObject, fnv1a64, fnv1a64Words, focusedSnippet, foldTerm, forgeAuthHeaders, forgeKind, forgeRef, formatStamp, fuse, hammingDistance, harnessMaxReads, harnessTextUsable, harnessTimeoutMs, harnessVersion, harnessWorthReading, hasChanged, have, headCommit, helpCoversFlag, hostDelayMs, htmlCanonicalUrl, htmlTitle, htmlToMarkdown, htmlToText, httpGet, httpJson, humanAskMode, humanAskText, humanAskTimeoutMs, humanCheckLabel, humanLang, hybridSearch, isAllowed, isApiEndpoint, isCacheFresh, isCitableUrl, isInvokedDirectly, isKeylessEngine, isLocalVideo, isNoWrite, isOriginAllowed, isProtocolVersion, isStopword, isWordedWall, jsonLine, keylessEngines, keywords, knownVideo, linksFrom, listPhases, listReleases, listResources, listTags, listVideoRuns, listVideos, localFileOf, localIdentity, looksLikeChallenge, looksLikeFirecrawl, looksLikeJunkExtraction, looksLikePdfUrl, looksLikeWall, lookupPackage, lookupPackageResult, mapGithubIssues, mapLimit, mapScrapeResponse, mapSearchResponse, markFirecrawlDown, markdownToText, markedQuoteMask, matcherFromTokens, maxCrawlDelayMs, mergeSegments, metaDescriptionOf, missingFromHelp, nearestHeading, negotiateProtocol, normalize, normalizeDoi, normalizeNumeralText, normalizeRepoUrl, notifyHuman, notifyHumanDone, ocrBudgetLeft, ocrPdf, ocrTools, officeToText, ollamaBase, oneWriterFooter, openBrowserSession, orMasks, orchestrateRun, originUrl, pageDelayMs, pageMetadata, parseArgs, parseDdgHtml, parseDdgLite, parseFeed, parseFileLine, parseMojeek, parseRetryAfter, parseRobots, parseSitemap, parseVtt, pdfToText, pipedEnum, politeDelayMs, positionalText, probeFirecrawl, probeOllama, probeQdrant, probeSearxng, probeVideo, proseOutweighsWall, pubmedAbstractUrl, qdrantBase, rankedKeywords, readCapped, readCappedBytes, readFellShort, readJsonSafe, readManifest, readOpencodeEvents, readRenderedPage, readResource, readVia, readVideoRun, recencyScore, renderAsset, renderSnapshot as renderBrowserSnapshot, repoCacheRoot, repoFacts, repoFactsResult, rescueViaHarnesses, rescueViaWayback, resetBrand, resetCacheMode, resetCanonicalRepoCache, resetDocLadderCache, resetFirecrawlAutostart, resetFirecrawlProbeCache, resetHaveCache, resetHistoryDepthCache, resetHostSchedule, resetNoWrite, resetOcrBudget, resetOcrTools, resetOllamaProbe, resetPdfLadderCache, resetQdrantProbe, resetRobotsCache, resetRunLocks, resetSearxngProbeCache, resetVideoLadderCache, resolveHarnesses, resolvePackage, resolvePackageResult, resolveProvider, resolveRegion, resolveRepo, resolveSkillRoot, revalidationHeaders, rrf, runFirecrawlCrawl, runId, runStdioServer, runWithInput, runbookMd, sameCommit, scrapeViaFirecrawl, search, searchIssues, searchVectors, searchVia, searchViaFirecrawl, searchViaKeyless, searchViaSearxng, searchVideoRuns, searxngBase, searxngIsExplicit, searxngLanguage, setCacheMode, setHarnessRunner, setNoWrite, setVideoDeps, sh, shAsync, shq, simhash, siteOf, skillName, sleep, slugify, sniffDocument, splitRegistryPrefix, stackControl, stampSeconds, startHttpServer, stripConsentBoilerplate, stripHtmlComments, stripInlineCode, stripTags, structuredContentFor, subtokens, tableToMarkdown, takeArtifacts, termCoverage, throttleReason, toBatches, transcribeVideo, transcriptMarkdown, uncitedIds, underCovered, unitTexts, unknownEngines, upsert, urlDeclaresIdentity, usefulChars, validateArgs, videoMetaFromInfo, videoRoot, videoRunKey, videoSource, videoUrlAt, wallPattern, whisperBudgetLeft, whisperModel, withRunLock, worthAHarness, writeArtifact, writeFileAtomic, writeManifest, youtubeListKind, youtubeVideoId, ytdlpVersionAge };
+export { ALL_HARNESSES, ANNOTATIONS_SINCE, ANYDOC_SPEC, ASSUMED_HTTP_PROTOCOL, type Artifact, type AutostartDeps, type AutostartResult, BATCHES_REMOVED_IN, BATCH_SIZE, type Bm25Doc, type Bm25Index, type Brand, type AXNode as BrowserAXNode, type ActionResult as BrowserActionResult, type BrowserBinary, type Challenge as BrowserChallenge, type ChallengeSignature as BrowserChallengeSignature, type CloseReadsOptions as BrowserCloseReadsOptions, type DetectOptions as BrowserDetectOptions, type HumanHandoff as BrowserHumanHandoff, type HumanOutcome as BrowserHumanOutcome, type BrowserKind, type NetworkEntry as BrowserNetworkEntry, type OpenOptions as BrowserOpenOptions, type ReadPageOptions as BrowserReadOptions, type RenderOptions as BrowserRenderOptions, type RenderResult as BrowserRenderResult, BrowserSession, type SnapshotOptions as BrowserSnapshotOptions, type SnapshotResult as BrowserSnapshotResult, COMPOSE_YAML, CP1252_C1, type CacheEntry, type CacheMode, type CacheStats, type CapAdvice, type ChangeVerdict, type ClaimUnit, type ClaimUnitOptions, type CliSpec, type CommandArgs, type CorpusResult, type CorpusVideo, type CrawlOptions, type CrawlResult, type CrawledPage, DEAD_LINK_STATUS, DEFAULT_MAX_RESPONSE_BYTES, DOC_EXTENSIONS, DOC_EXTRACTORS, type DocExtraction, type DocExtractorId, type DocFormat, type DocLadderOptions, ENGINE_VERSION, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, EVIDENCE_TOKEN, EXIT_FAILURE, EXIT_HUMAN, EXIT_OK, EXIT_USAGE, type EmbedResult, type EngineHit, type EngineResult, type ExcerptWindow, type ExpandedKeyword, type ExtractResult, type ExtractorId, FILE_LINE_TOKEN, FIRECRAWL_DEFAULT_BASE, FIRECRAWL_ENV, FIRECRAWL_IMAGE_DIGEST, FIRECRAWL_IMAGE_TAG, FIRECRAWL_LOCAL_VERSION, FIRECRAWL_PLAYWRIGHT_DIGEST, FIRECRAWL_POSTGRES_DIGEST, FRAME_EFFORT, type Feed, type FeedItem, type Fingerprint, type FirecrawlCrawlDoc, type FirecrawlCrawlRun, type FirecrawlEngine, type FirecrawlHit, type FirecrawlLocalUpdateState, type FirecrawlOptions, type FirecrawlReadyOptions, type FirecrawlRole, type FirecrawlScrape, type FirecrawlSearchOptions, type ForgeItem, type ForgeKind, type ForgeOptions, type ForgeResult, type FrameEffort, type FrameKind, type FramesResult, type Fusable, HUMAN_ASK_TIMEOUT_MS, type HandleOptions, type HarnessHit, type HarnessName, type HarnessRead, type HarnessRescue, type HarnessRunner, type HarnessSearch, type HttpOptions, type HttpResult, type HumanAnswer, type HumanAskMode, type HumanAskOptions, type HumanAskPage, type HumanAskRunner, type HumanAskText, type HumanLang, type HybridDoc, type HybridHit, InvalidParamsError, type JsonRpcMessage, type JsonSchema, type JsonSchemaProp, KEYLESS_ENGINES, type KeylessEngine, type KeywordMatcher, type KeywordVariant, LATEST_PROTOCOL, LOCAL_FILE_DOMAIN, type ListedVideo, type LocalProbe, MIN_USEFUL_CHARS, type MarkdownOptions, type McpAdapter, type McpServer, type OrchestrateOptions, type OrchestrateResult, PDF_EXTRACTORS, PDF_INSPECTOR_SPEC, PDF_URL_RE, PROGRESS_MESSAGE_SINCE, PROTOCOL_VERSIONS, type PackageFacts, type PackageLookup, type PackageResolution, type PageMetadata, type ParsedArgs, type PdfExtraction, type PdfExtractorId, type PdfLadderOptions, type PdfVerdict, type PhaseDefinition, type PhaseEmission, type PhaseInfo, type PromptDecl, PromptError, type PromptResult, type ProtocolVersion, RICH_TOOLS_SINCE, type Ranked, type RegistryKind, type RepoFacts, type RepoFactsResult, type RepoRef, type ResolvedHarnesses, type ResolvedProvider, type ResourceContents, type ResourceDecl, ResourceError, type Robots, type RobotsRule, type RungOutcome, type RungReport, type RunningHttpServer, SEARXNG_DEFAULT_BASE, SEARXNG_SETTINGS_YAML, SERVICE_PROFILES, SMALL_WORKLIST, SOURCE_TOKEN, STACK_SERVICES, type ScrapeAttempt, type SearchHit, type SearchOptions, type SearchResult, type SearchRung, type ServerOptions, type ShResult, type Sitemap, type StackAction, type StackDeps, type StackResult, type StackRun, type StdioOptions, TOKEN_RE, type Table, type ToolAnnotations, type ToolCallContext, type ToolDecl, ToolError, type ToolOutcome, UNDER_COVERED_MIN, type UpkeepResult, UsageError, VIDEO_TRANSCRIBERS, type VectorHit, type VectorPoint, type VideoChapter, type VideoCorpus, type VideoDeps, type VideoFrame, type VideoHit, type VideoLadderOptions, type VideoMeta, type VideoProbe, type VideoRunMeta, type VideoRunResult, type VideoRunner, type VideoSegment, type VideoSource, type VideoTranscriberId, type VideoTranscript, WORKFLOW_FORBIDDEN, accentPattern, acceptLanguageHeader, addressedIdCount, apiBase, apiPrefix, appendixMask, applyRelevanceFloor, argBool, argInt, argList, argOneOf, argValue, arxivIdFromUrl, askHuman, assessExtractedText, assessPdfText, assessTranscript, autostartFirecrawlLocal, awaitHostSlot, backOffHost, baseLang, batchRefusal, bestExcerpt, bm25MatchedTerms, bm25Score, bm25Tokenize, bracketedTokensIn, brand, browserHome, browserUa, buildBm25Index, buildMatcher, cacheClean, cacheDir, cacheMode, cachePath, cacheStats, cachedFetchAndExtract, canShowWindow as canShowBrowserWindow, canonicalRepo, canonicalRepoRef, canonicalizeUrl, capExtract, capResponse, challengePage, challengeUrl, charsetFromContentType, charsetFromHtml, citationTokensIn, classifyChallenge as classifyBrowserChallenge, classifyYtdlpError, cleanInline, closeBrowserReads, codeMask, collectCitations, compareVersions, configure, contactUa, contentCoverage, contentHash, corpusLabels, corpusMarkdown, cosine, coverageWindow, crawlConcurrency, crawlSite, createServer, danglingTokens, ddgRedirectTarget, ddgRegion, deaccent, decodeBody, decodeEntities, decodeLocal, dedupeByUrl, dedupeNearDuplicates, defaultUa, deleteCollection, deriveCitableUrl, detectBrowserBinary, detectHarness, detectRateLimited, discoverFeeds, diversify, docFlagRegex, docFormatForContentType, docFormatForUrl, documentedFlags, doiFromUrl, domainOf, downloadSubtitle, dropSkipChrome, embed, embedModel, embedOne, embedPrefixes, embeddingsDisabled, emitWorkflowScript, enabledDocExtractors, enabledExtractors, enabledTranscribers, engineFromHealth, ensureClone, ensureCollection, ensureComposeMaterialized, ensureDir, ensureHistoryDepth, env, envFlag, envInt, envName, escapeRegExp, excerptWindows, expandTokens, externalHosts, extractClaimUnits, extractDocument, extractFrames, extractFromHtml, extractJsonLd, extractLocalFrames, extractMainHtml, extractMetaTags, extractNumerals, extractPdf, extractTables, fetchAndExtract, fetchFeed, fetchLocalRun, fetchRobots, fetchSitemap, fetchVideoCorpus, fetchVideoRun, fingerprint, firecrawlAutostartSetting, firecrawlAutostartState, firecrawlAutoupdateSetting, firecrawlBase, firecrawlEngine, firecrawlIsExplicit, firecrawlLocalAutoStarted, firecrawlLocalInstalled, firecrawlLocalPid, firecrawlLocalUpdateState, firecrawlReady, firecrawlRole, firecrawlStackEngine, firecrawlText, firstJsonObject, fnv1a64, fnv1a64Words, focusedSnippet, foldTerm, forgeAuthHeaders, forgeKind, forgeRef, formatStamp, fuse, hammingDistance, harnessMaxReads, harnessTextUsable, harnessTimeoutMs, harnessVersion, harnessWorthReading, hasChanged, have, headCommit, helpCoversFlag, hostDelayMs, htmlCanonicalUrl, htmlTitle, htmlToMarkdown, htmlToText, httpGet, httpJson, humanAskMode, humanAskText, humanAskTimeoutMs, humanCheckLabel, humanLang, hybridSearch, isAllowed, isApiEndpoint, isCacheFresh, isCitableUrl, isInvokedDirectly, isKeylessEngine, isLocalVideo, isNoWrite, isOriginAllowed, isProtocolVersion, isStopword, isWordedWall, jsonLine, keepFirecrawlLocalCurrent, keylessEngines, keywords, knownVideo, linksFrom, listPhases, listReleases, listResources, listTags, listVideoRuns, listVideos, localFileOf, localIdentity, looksLikeChallenge, looksLikeFirecrawl, looksLikeJunkExtraction, looksLikePdfUrl, looksLikeWall, lookupPackage, lookupPackageResult, mapGithubIssues, mapLimit, mapScrapeResponse, mapSearchResponse, markFirecrawlDown, markdownToText, markedQuoteMask, matcherFromTokens, maxCrawlDelayMs, mergeSegments, metaDescriptionOf, missingFromHelp, nearestHeading, negotiateProtocol, normalize, normalizeDoi, normalizeNumeralText, normalizeRepoUrl, notifyHuman, notifyHumanDone, ocrBudgetLeft, ocrPdf, ocrTools, officeToText, ollamaBase, oneWriterFooter, openBrowserSession, orMasks, orchestrateRun, originUrl, pageDelayMs, pageMetadata, parseArgs, parseDdgHtml, parseDdgLite, parseFeed, parseFileLine, parseMojeek, parseRetryAfter, parseRobots, parseSitemap, parseVtt, pdfToText, pipedEnum, politeDelayMs, positionalText, probeFirecrawl, probeOllama, probeQdrant, probeSearxng, probeVideo, proseOutweighsWall, pubmedAbstractUrl, qdrantBase, rankedKeywords, readCapped, readCappedBytes, readFellShort, readJsonSafe, readManifest, readOpencodeEvents, readRenderedPage, readResource, readVia, readVideoRun, recencyScore, renderAsset, renderSnapshot as renderBrowserSnapshot, repoCacheRoot, repoFacts, repoFactsResult, rescueViaHarnesses, rescueViaWayback, resetBrand, resetCacheMode, resetCanonicalRepoCache, resetDocLadderCache, resetFirecrawlAutostart, resetFirecrawlProbeCache, resetHaveCache, resetHistoryDepthCache, resetHostSchedule, resetNoWrite, resetOcrBudget, resetOcrTools, resetOllamaProbe, resetPdfLadderCache, resetQdrantProbe, resetRobotsCache, resetRunLocks, resetSearxngProbeCache, resetVideoLadderCache, resolveHarnesses, resolvePackage, resolvePackageResult, resolveProvider, resolveRegion, resolveRepo, resolveSkillRoot, revalidationHeaders, rrf, runFirecrawlCrawl, runId, runStdioServer, runWithInput, runbookMd, sameCommit, scrapeViaFirecrawl, search, searchIssues, searchVectors, searchVia, searchViaFirecrawl, searchViaKeyless, searchViaSearxng, searchVideoRuns, searxngBase, searxngIsExplicit, searxngLanguage, setCacheMode, setHarnessRunner, setNoWrite, setVideoDeps, sh, shAsync, shq, simhash, siteOf, skillName, sleep, slugify, sniffDocument, splitRegistryPrefix, stackControl, stampSeconds, startHttpServer, stripConsentBoilerplate, stripHtmlComments, stripInlineCode, stripTags, structuredContentFor, subtokens, tableToMarkdown, takeArtifacts, termCoverage, throttleReason, toBatches, transcribeVideo, transcriptMarkdown, uncitedIds, underCovered, unitTexts, unknownEngines, upsert, urlDeclaresIdentity, usefulChars, validateArgs, videoMetaFromInfo, videoRoot, videoRunKey, videoSource, videoUrlAt, wallPattern, whisperBudgetLeft, whisperModel, withRunLock, worthAHarness, writeArtifact, writeFileAtomic, writeManifest, youtubeListKind, youtubeVideoId, ytdlpVersionAge };

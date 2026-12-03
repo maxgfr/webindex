@@ -76,6 +76,10 @@ beforeEach(() => {
   // Never from a suite: tests/firecrawl-autostart.test.ts turns it on with
   // every host effect faked.
   process.env[`${TEST_PREFIX}_FIRECRAWL_AUTOSTART`] = "0";
+  // Keeping Firecrawl Local current runs `cargo install` and restarts a
+  // server — never from a suite, even one that turns the auto-start on:
+  // tests/firecrawl-update.test.ts turns it on with every host effect faked.
+  process.env[`${TEST_PREFIX}_FIRECRAWL_AUTOUPDATE`] = "0";
 
   // The browser rung of fetchAndExtract would launch a real browser on a thin
   // page. Off for the whole suite; tests/fetch-browser.test.ts turns it on with

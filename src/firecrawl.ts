@@ -1,7 +1,7 @@
 import { brand, env, envName } from "./brand.js";
 import { cleanInline, httpJson, readCappedBytes, sleep } from "./fetch.js";
 import { baseLang, resolveRegion } from "./locale.js";
-import { type AutostartResult, autostartFirecrawlLocal, resetFirecrawlAutostart } from "./stack.js";
+import { type AutostartResult, autostartFirecrawlLocal, keepFirecrawlLocalCurrent, resetFirecrawlAutostart, type UpkeepResult } from "./stack.js";
 import { trimTrailing } from "./trim.js";
 
 // Self-hosted Firecrawl client — a content-CLEANING layer in front of the
@@ -450,7 +450,10 @@ export interface FirecrawlReadyOptions extends FirecrawlOptions {
  * probed again. `<PREFIX>_FIRECRAWL_AUTOSTART=0` or
  * `<PREFIX>_FIRECRAWL_ENGINE=docker` turns the start off (see
  * autostartFirecrawlLocal in stack.ts, which also memoises the attempt: one
- * per 30 s, a failure included).
+ * per 30 s, a failure included). When something already answers there, it
+ * is kept current first (`upkeep`: keepFirecrawlLocalCurrent in stack.ts) —
+ * an older binary updated in the background, a server this engine started
+ * restarted when the installed binary is newer than what it answers.
  *
  * Asked by the places that are about to USE Firecrawl: a page scrape — which
  * for Firecrawl Local means a page the built-in reader could not read (see
@@ -464,10 +467,28 @@ export async function firecrawlReady(
   base: string,
   opts: FirecrawlReadyOptions = {},
   start: () => Promise<AutostartResult> = () => autostartFirecrawlLocal(),
+  upkeep: () => Promise<UpkeepResult> = () => keepFirecrawlLocalCurrent(),
 ): Promise<boolean> {
   const explicit = firecrawlIsExplicit(opts);
-  if (await probeFirecrawl(base, explicit)) return true;
-  if (explicit || opts.autostart === false || base !== FIRECRAWL_DEFAULT_BASE) return false;
+  const mayStart = !explicit && opts.autostart !== false && base === FIRECRAWL_DEFAULT_BASE;
+  if (await probeFirecrawl(base, explicit)) {
+    if (!mayStart) return true;
+    // Something answers on the default base: the moment to keep Firecrawl
+    // Local current (keepFirecrawlLocalCurrent in stack.ts — off with the
+    // auto-start or <PREFIX>_FIRECRAWL_AUTOUPDATE=0, once per 30 s, and it only
+    // ever restarts a server this engine started).
+    const kept = await upkeep();
+    if (kept.restarted) {
+      // Another server, another version: /health is asked again.
+      engineCache.delete(base);
+      if (!kept.answered) {
+        markFirecrawlDown(base);
+        return false;
+      }
+    }
+    return true;
+  }
+  if (!mayStart) return false;
   const started = await start();
   if (!started.answered) return false;
   // The 30 s "down" was about the world before the start.
@@ -507,7 +528,8 @@ export async function firecrawlRole(opts: FirecrawlOptions = {}): Promise<Firecr
   return explicit || base !== FIRECRAWL_DEFAULT_BASE ? "unreachable" : "rescue";
 }
 
-// Resolved API prefix per base. Firecrawl 2.10.5 serves `/v2`; older images only
+// Resolved API prefix per base. Current Firecrawl images (the pinned one in
+// firecrawl-pins.ts included) and Firecrawl Local serve `/v2`; older images only
 // `/v1`. Rather than spend a discovery round-trip we stay optimistic on `/v2`
 // and remember the downgrade the first time a POST 404s (see postJson).
 const prefixCache = new Map<string, string>();

@@ -17,6 +17,7 @@ import { resetCacheMode } from "../src/cache.js";
 import { resetHaveCache } from "../src/exec.js";
 import { resetSearxngProbeCache } from "../src/search.js";
 import { resetFirecrawlProbeCache } from "../src/firecrawl.js";
+import { FIRECRAWL_LOCAL_VERSION } from "../src/firecrawl-pins.js";
 import { resetVideoLadderCache, setVideoDeps } from "../src/video.js";
 
 // Every stack service the engine knows, except `all` — the CLI spells that one
@@ -853,6 +854,48 @@ describe("doctor", () => {
         expect.arrayContaining(["http://localhost:3002/"]),
       );
       expect(spy.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/health"))).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      resetFirecrawlProbeCache();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("says which firecrawl-local runs, which is installed, and which this release was validated with", async () => {
+    delete process.env[envName("FIRECRAWL")];
+    process.env[envName("SEARXNG")] = "off";
+    process.env[envName("OLLAMA")] = "off";
+    process.env[envName("QDRANT")] = "off";
+    installFetchMock((url) => {
+      if (url.startsWith("http://localhost:3002")) throw new TypeError("fetch failed: connect ECONNREFUSED");
+      return undefined;
+    });
+    // A stand-in binary on PATH, older than any pin, that a package manager
+    // (not cargo) put there. tests/setup.ts turns the auto-update off.
+    const bin = join(dir, "fake-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "firecrawl-local"), '#!/bin/sh\necho "firecrawl-local 0.0.0"\n');
+    chmodSync(join(bin, "firecrawl-local"), 0o755);
+    vi.stubEnv("PATH", bin);
+    try {
+      expect(await run(["doctor"])).toBe(0);
+      expect(stdout()).toMatch(
+        new RegExp(
+          `^ {14}versions firecrawl-local not running, 0\\.0\\.0 installed, ${FIRECRAWL_LOCAL_VERSION.replaceAll(".", "\\.")} validated — update: cargo install firecrawl-local --version ${FIRECRAWL_LOCAL_VERSION.replaceAll(".", "\\.")} --locked \\(auto-update off: ${envName("FIRECRAWL_AUTOUPDATE")}=0\\)$`,
+          "m",
+        ),
+      );
+      resetFirecrawlProbeCache();
+      out = [];
+      expect(await run(["doctor", "--json"])).toBe(0);
+      expect(JSON.parse(stdout()).services.firecrawl.local).toMatchObject({
+        installed: "0.0.0",
+        validated: FIRECRAWL_LOCAL_VERSION,
+        state: "update-available",
+        restartPending: false,
+        autoUpdate: { enabled: false, why: `${envName("FIRECRAWL_AUTOUPDATE")}=0` },
+        command: `cargo install firecrawl-local --version ${FIRECRAWL_LOCAL_VERSION} --locked`,
+      });
     } finally {
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();

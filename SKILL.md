@@ -256,6 +256,14 @@ took 9.3 s against the built-in walk's 7.4 s. Handed over, robots.txt is still
 read first and applied to every page it returns, but not the 3 × request
 ceiling, and pages come in the order they finished. `--cross-origin`, a URL
 policy (`mcp --public-only`) and `--firecrawl off` keep the walk built in.
+On that same auto-start path the engine keeps Firecrawl Local at the version
+this release was validated with: an older `firecrawl-local` that cargo installed
+is reinstalled at that version in the background (`cargo install`, at most one
+attempt a day; this is the one thing here that runs cargo and reaches crates.io),
+and a server webindex started is restarted onto the newer binary — never one it
+did not start, never past the pin, never a downgrade.
+`WEBINDEX_FIRECRAWL_AUTOUPDATE=0` turns both off; `doctor` shows the running,
+installed and validated versions.
 
 **Packages downloaded on first use.** Two extraction rungs run npm packages
 through `npx`, pinned to exact versions: `@firecrawl/pdf-inspector@1.27.1`
