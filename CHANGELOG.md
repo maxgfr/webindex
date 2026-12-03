@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+# [1.42.0](https://github.com/maxgfr/webindex/compare/v1.41.1...v1.42.0) (2026-12-03)
+
+
+### Features
+
+* **firecrawl:** keep Firecrawl current — validated pins, machine-side update and restart, and auto-merged CI update PRs ([f6e941d](https://github.com/maxgfr/webindex/commit/f6e941de7e5cda66a44a368f25fea538551d98c1))
+
 ## [1.41.1](https://github.com/maxgfr/webindex/compare/v1.41.0...v1.41.1) (2026-12-03)
 
 
