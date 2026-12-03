@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.42.2](https://github.com/maxgfr/webindex/compare/v1.42.1...v1.42.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **firecrawl:** update Firecrawl image to 2.11.892 ([#67](https://github.com/maxgfr/webindex/issues/67)) ([f1c6128](https://github.com/maxgfr/webindex/commit/f1c612861988038fef132a2c2ee50869cf7c0b37))
+
 ## [1.42.1](https://github.com/maxgfr/webindex/compare/v1.42.0...v1.42.1) (2026-12-03)
 
 
