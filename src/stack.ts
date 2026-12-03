@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { brand, env, envInt, envName } from "./brand.js";
 import { cacheDir } from "./cache.js";
+import { engineFromHealth, looksLikeFirecrawl } from "./firecrawl.js";
 
 // The optional local Docker stack, embedded so `webindex semantic up|down|status`
 // and `webindex firecrawl up|down|status` work from ANY install location (npx
@@ -423,6 +424,28 @@ export interface StackRun {
 export interface StackDeps {
   run?: (cmd: string, args: string[], opts: { timeoutMs: number; capture?: boolean }) => StackRun;
   has?: (cmd: string) => boolean;
+  /**
+   * Firecrawl Local only. Start `cmd args` detached, in its own process group,
+   * with stdout and stderr appended to `logPath`: its pid, or why it did not start.
+   */
+  spawnDetached?: (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; logPath: string }) => { pid?: number; error?: string };
+  /**
+   * Firecrawl Local only. `GET url` until something answers or `waitMs` has
+   * passed (0: one attempt): what answered, or undefined when nothing did.
+   * Synchronous, because stackControl is.
+   */
+  probe?: (url: string, waitMs: number) => LocalProbe | undefined;
+  /** Firecrawl Local only. Ask `pid` to stop (SIGTERM); false when there is no such process. */
+  kill?: (pid: number) => boolean;
+  /** Firecrawl Local only. The command line `pid` runs, or undefined when no process has it. */
+  commandOf?: (pid: number) => string | undefined;
+}
+
+/** What answered one HTTP probe of the Firecrawl port. */
+export interface LocalProbe {
+  status: number;
+  contentType?: string | null;
+  body: string;
 }
 
 export interface StackResult {
@@ -594,6 +617,14 @@ export function stackControl(service: string | string[], action: string, deps: S
   if (action !== "up" && action !== "down" && action !== "status") {
     return { message: `${tag}: unknown action "${action}" (use: up | down | status)`, code: 1 };
   }
+
+  // Firecrawl alone may be the one binary rather than the five containers.
+  // Only alone: `stack` and combinations are one compose call by design.
+  if (names.length === 1 && names[0] === "firecrawl") {
+    const engine = firecrawlStackEngine({ ...deps, has });
+    if (typeof engine !== "string") return { message: `${tag}: ${engine.error}`, code: 1 };
+    if (engine === "local") return localControl(action, tag, { ...deps, has });
+  }
   if (!has("docker")) {
     return { message: `${tag}: docker not found on PATH. The stack is optional — everything it provides degrades to a note.`, code: 1 };
   }
@@ -664,4 +695,277 @@ export function stackControl(service: string | string[], action: string, deps: S
   }
 
   return { message: [`${tag}: ${spec.summary}`, ...(spec.postUp?.(file, run) ?? [])].join("\n"), code: 0 };
+}
+
+// ── Firecrawl Local: one binary instead of five containers ──────────────────
+//
+// `firecrawl-local serve` (crate firecrawl-local, AGPL-3.0) serves the same v2
+// API as the Docker stack — scrape, map, crawl, batch scrape — from one Rust
+// binary on the same port, without the ~3 GB of images. It is started here
+// with FIRECRAWL_CLOUD=off: by default it passes every route it does not serve
+// itself (search first) and every page it cannot load on to Firecrawl Cloud,
+// with an install id, and this engine's promise is that nothing needs a key
+// and nothing leaves the machine unasked.
+//
+// It is a plain process, not a container, so there is no daemon to ask what
+// runs: a pid file under the cache dir says which process this engine started,
+// and `down` stops that one only — and only while it still runs firecrawl-local,
+// so a pid the system has since handed to another program is never signalled.
+
+const LOCAL_BIN = "firecrawl-local";
+const LOCAL_PORT = 3002;
+// 127.0.0.1 rather than localhost: it binds IPv4 loopback, and `localhost` may
+// resolve to ::1 first.
+const LOCAL_BASE = `http://127.0.0.1:${LOCAL_PORT}`;
+// It answers in well under a second; the rest is for a cold disk.
+const LOCAL_UP_TIMEOUT_MS = 20_000;
+const LOCAL_STOP_WAIT_MS = 5_000;
+
+/** Where `firecrawl up` keeps the pid and the log of the Firecrawl Local it started. */
+function localFiles(): { dir: string; pid: string; log: string } {
+  const dir = join(cacheDir(), "firecrawl-local");
+  return { dir, pid: join(dir, "serve.pid"), log: join(dir, "serve.log") };
+}
+
+/**
+ * Which Firecrawl `firecrawl up|down|status` drives: `<PREFIX>_FIRECRAWL_ENGINE`
+ * = `local` (Firecrawl Local), `docker` (the self-hosted stack), or `auto` —
+ * the default — which is local while a Firecrawl Local this engine started
+ * still runs, or when `firecrawl-local` is on PATH, and docker otherwise.
+ */
+export function firecrawlStackEngine(deps: StackDeps = {}): "local" | "docker" | { error: string } {
+  const raw = (env("FIRECRAWL_ENGINE") ?? "auto").trim().toLowerCase();
+  if (raw === "local" || raw === "docker") return raw;
+  if (raw !== "auto" && raw !== "") return { error: `${envName("FIRECRAWL_ENGINE")}=${raw} is not one of auto, local, docker.` };
+  if (firecrawlLocalPid(deps) !== undefined) return "local";
+  return (deps.has ?? defaultHas)(LOCAL_BIN) ? "local" : "docker";
+}
+
+/**
+ * The pid of the Firecrawl Local this engine started, while it still runs —
+ * or undefined: no pid file, or its process is gone or is something else now.
+ * What `doctor` reads to say the instance it sees runs with the cloud off.
+ */
+export function firecrawlLocalPid(deps: StackDeps = {}): number | undefined {
+  let pid: number;
+  try {
+    pid = Number.parseInt(readFileSync(localFiles().pid, "utf8").trim(), 10);
+  } catch {
+    return undefined;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  const cmd = (deps.commandOf ?? defaultCommandOf)(pid);
+  return cmd?.includes(LOCAL_BIN) ? pid : undefined;
+}
+
+type Holder = { kind: "firecrawl-local"; version?: string } | { kind: "self-hosted" } | { kind: "other" };
+
+/** What holds the Firecrawl port: its /health answer, and failing that, its root. */
+function describeHolder(health: LocalProbe, probe: NonNullable<StackDeps["probe"]>): Holder {
+  const engine = engineFromHealth(health.body);
+  if (engine.kind === "firecrawl-local") return engine;
+  const root = probe(`${LOCAL_BASE}/`, 0);
+  // The availability probe's own rule (looksLikeFirecrawl): the self-hosted
+  // root answers in plain text, a dev server squatting the port in HTML.
+  return root && looksLikeFirecrawl(root.contentType ?? null, root.body) ? { kind: "self-hosted" } : { kind: "other" };
+}
+
+function localControl(action: "up" | "down" | "status", tag: string, deps: StackDeps & { has: (cmd: string) => boolean }): StackResult {
+  const probe = deps.probe ?? defaultProbe;
+  const kill = deps.kill ?? defaultKill;
+  const commandOf = deps.commandOf ?? defaultCommandOf;
+  const files = localFiles();
+  const ours = firecrawlLocalPid(deps);
+  const cli = brand().cli;
+  const docker = `${envName("FIRECRAWL_ENGINE")}=docker ${cli} firecrawl`;
+  const versionOf = (h: LocalProbe): string | undefined => {
+    const engine = engineFromHealth(h.body);
+    return engine.kind === "firecrawl-local" ? engine.version : undefined;
+  };
+  const localLine = (version: string | undefined) =>
+    `firecrawl-local${version ? ` ${version}` : ""} answering at ${LOCAL_BASE}` +
+    (ours !== undefined
+      ? ` — started by ${cli} (pid ${ours}), cloud off`
+      : ` — not started by ${cli}: its own FIRECRAWL_CLOUD decides what it passes on to Firecrawl Cloud`);
+  // Something other than Firecrawl Local on the port: say which, and what drives it.
+  const heldBy = (h: LocalProbe): StackResult | undefined => {
+    const who = describeHolder(h, probe);
+    if (who.kind === "firecrawl-local") return undefined;
+    return {
+      message:
+        who.kind === "self-hosted"
+          ? `${tag}: :${LOCAL_PORT} is held by the self-hosted Firecrawl (Docker), not firecrawl-local — \`${docker} ${action === "status" ? "status" : "down"}\` drives that one.`
+          : `${tag}: :${LOCAL_PORT} is held by another program, not Firecrawl — stop it, or point ${envName("FIRECRAWL")} at a Firecrawl elsewhere.`,
+      // A status is an answer either way; up and down did not do what was asked.
+      code: action === "status" ? 0 : 1,
+    };
+  };
+
+  if (action === "status") {
+    const h = probe(`${LOCAL_BASE}/health`, 0);
+    if (!h) return { message: `${tag}: firecrawl-local is not running${deps.has(LOCAL_BIN) ? "" : " (and not on PATH)"}.`, code: 0 };
+    return heldBy(h) ?? { message: `${tag}: ${localLine(versionOf(h))}.`, code: 0 };
+  }
+
+  if (action === "down") {
+    if (ours !== undefined) {
+      kill(ours);
+      // Waited out, briefly, so an `up` right after finds the port free.
+      for (const end = Date.now() + LOCAL_STOP_WAIT_MS; Date.now() < end && commandOf(ours)?.includes(LOCAL_BIN); ) sleepSync(100);
+      rmSync(files.pid, { force: true });
+      return { message: `${tag}: stopped firecrawl-local (pid ${ours}).`, code: 0 };
+    }
+    // A pid file whose process is gone, or is another program now, is stale.
+    rmSync(files.pid, { force: true });
+    const h = probe(`${LOCAL_BASE}/health`, 0);
+    if (!h) return { message: `${tag}: firecrawl-local is not running.`, code: 0 };
+    return heldBy(h) ?? { message: `${tag}: firecrawl-local answers at ${LOCAL_BASE} but was not started by ${cli} — stop it where it was started.`, code: 1 };
+  }
+
+  // up
+  if (!deps.has(LOCAL_BIN)) {
+    return {
+      message: `${tag}: firecrawl-local not found on PATH — install it (\`cargo install firecrawl-local\`), or set ${envName("FIRECRAWL_ENGINE")}=docker for the Docker stack.`,
+      code: 1,
+    };
+  }
+  const before = probe(`${LOCAL_BASE}/health`, 0);
+  if (before) return heldBy(before) ?? { message: `${tag}: already up — ${localLine(versionOf(before))}.`, code: 0 };
+  try {
+    mkdirSync(files.dir, { recursive: true, mode: 0o700 });
+  } catch {
+    /* reported by the spawn below, which cannot open its log */
+  }
+  const started = (deps.spawnDetached ?? defaultSpawnDetached)(LOCAL_BIN, ["serve", "--port", String(LOCAL_PORT)], {
+    env: { ...process.env, FIRECRAWL_CLOUD: "off" },
+    logPath: files.log,
+  });
+  if (!started.pid) return { message: `${tag}: could not start firecrawl-local${started.error ? ` — ${started.error}` : ""}.`, code: 1 };
+  try {
+    writeFileSync(files.pid, `${started.pid}\n`, { mode: 0o600 });
+  } catch {
+    /* without it `down` cannot stop this one, and status says it was not started here */
+  }
+  const h = probe(`${LOCAL_BASE}/health`, LOCAL_UP_TIMEOUT_MS);
+  const version = h ? engineFromHealth(h.body) : undefined;
+  if (version?.kind !== "firecrawl-local") {
+    // Never left half-started: a server that did not answer in time is stopped.
+    kill(started.pid);
+    rmSync(files.pid, { force: true });
+    const tail = logTail(files.log);
+    return {
+      message: `${tag}: firecrawl-local did not answer ${LOCAL_BASE}/health within ${LOCAL_UP_TIMEOUT_MS / 1000} s — stopped it. Its log: ${files.log}${tail ? `\n${tail}` : ""}`,
+      code: 1,
+    };
+  }
+  return {
+    message: [
+      `${tag}: firecrawl-local${version.version ? ` ${version.version}` : ""} is up (:${LOCAL_PORT}, pid ${started.pid}) — one binary, no Docker.`,
+      "  cloud:   off (FIRECRAWL_CLOUD=off) — nothing is passed on to Firecrawl Cloud; search skips it rather than ask.",
+      `  effect:  pages are cleaned by it, and \`${cli} crawl\` hands it the walk, politeness kept; --firecrawl off opts out.`,
+      `  log:     ${files.log}`,
+    ].join("\n"),
+    code: 0,
+  };
+}
+
+/** The last few lines of a log, for a start that failed. */
+function logTail(path: string, lines = 5): string {
+  try {
+    return readFileSync(path, "utf8")
+      .trimEnd()
+      .split("\n")
+      .slice(-lines)
+      .map((l) => `  ${l}`)
+      .join("\n");
+  } catch {
+    return "";
+  }
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function defaultSpawnDetached(cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; logPath: string }): { pid?: number; error?: string } {
+  let fd: number | undefined;
+  try {
+    fd = openSync(opts.logPath, "a", 0o600);
+    // Detached and unreferenced: the server outlives this command, which is
+    // the point of `up`. Its output goes to the log, not to a terminal it
+    // would hold open.
+    const child = spawn(cmd, args, { detached: true, stdio: ["ignore", fd, fd], env: opts.env, windowsHide: true });
+    // A spawn that fails (ENOENT) says so in an event which, unheard, would
+    // crash this process. The missing pid already reports it.
+    child.on("error", () => {});
+    child.unref();
+    return child.pid ? { pid: child.pid } : { error: `${cmd} did not start` };
+  } catch (e) {
+    return { error: (e as Error).message };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+// The probe runs in a child node, because stackControl is synchronous — its
+// callers, a downstream wrapper scoping an env override to the call among
+// them, depend on that — and Node has no synchronous HTTP client. One GET
+// every 250 ms until something answers or the wait is over, each bounded to
+// 2 s. A configured bearer travels in the child's environment, not its argv,
+// where any user on the machine could read it.
+const PROBE_SCRIPT = `
+const url = process.argv[1];
+const end = Date.now() + Number(process.argv[2]);
+const bearer = process.env.STACK_PROBE_BEARER;
+(async () => {
+  for (;;) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2000);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, headers: bearer ? { authorization: "Bearer " + bearer } : {} });
+      const body = (await res.text()).slice(0, 4096);
+      process.stdout.write(JSON.stringify({ status: res.status, contentType: res.headers.get("content-type"), body }));
+      return;
+    } catch {
+    } finally {
+      clearTimeout(t);
+    }
+    if (Date.now() >= end) return;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+})();
+`;
+
+function defaultProbe(url: string, waitMs: number): LocalProbe | undefined {
+  const key = env("FIRECRAWL_KEY");
+  const res = spawnSync(process.execPath, ["-e", PROBE_SCRIPT, url, String(waitMs)], {
+    encoding: "utf8",
+    timeout: waitMs + 10_000,
+    env: { ...process.env, ...(key ? { STACK_PROBE_BEARER: key } : {}) },
+  });
+  try {
+    const out = JSON.parse(res.stdout || "null") as LocalProbe | null;
+    return out && typeof out.status === "number" ? { status: out.status, contentType: out.contentType ?? null, body: String(out.body ?? "") } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function defaultKill(pid: number): boolean {
+  try {
+    process.kill(pid, "SIGTERM");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function defaultCommandOf(pid: number): string | undefined {
+  const r =
+    process.platform === "win32"
+      ? defaultRun("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { timeoutMs: 10_000, capture: true })
+      : defaultRun("ps", ["-p", String(pid), "-o", "command="], { timeoutMs: 10_000, capture: true });
+  const out = r.ok ? r.stdout.trim() : "";
+  // tasklist answers "INFO: No tasks are running…" with a zero exit.
+  return out && !/^INFO:/i.test(out) ? out : undefined;
 }

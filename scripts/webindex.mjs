@@ -5630,6 +5630,119 @@ function authHeaders() {
 }
 function markFirecrawlDown(base2) {
   for (const explicit of [true, false]) probeCache.markDown(`${base2}|${explicit}`);
+  engineCache.delete(base2);
+}
+function engineFromHealth(body) {
+  let json2 = body;
+  if (typeof body === "string") {
+    try {
+      json2 = JSON.parse(body);
+    } catch {
+      return { kind: "self-hosted" };
+    }
+  }
+  const o = json2 && typeof json2 === "object" && !Array.isArray(json2) ? json2 : {};
+  if (o.engine !== "firecrawl-local") return { kind: "self-hosted" };
+  return { kind: "firecrawl-local", ...typeof o.version === "string" && o.version ? { version: o.version } : {} };
+}
+function firecrawlEngine(base2) {
+  const hit = engineCache.get(base2);
+  if (hit && (hit.failedAt === void 0 || Date.now() - hit.failedAt < PROBE_DOWN_TTL_MS)) return hit.verdict;
+  const entry = {};
+  engineCache.set(base2, entry);
+  entry.verdict = (async () => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS2);
+    try {
+      const res = await fetch(`${base2}/health`, { signal: ctrl.signal, headers: authHeaders() });
+      const body = await readCappedBytes(res, PROBE_BODY_BYTES).then(
+        (b) => b.toString("utf8"),
+        () => ""
+      );
+      return engineFromHealth(body);
+    } catch {
+      entry.failedAt = Date.now();
+      return { kind: "self-hosted" };
+    } finally {
+      clearTimeout(t);
+    }
+  })();
+  return entry.verdict;
+}
+async function runFirecrawlCrawl(base2, body, opts) {
+  const headers = authHeaders();
+  const errors = [];
+  const started = await httpJson("POST", `${base2}/v2/crawl`, body, { timeoutMs: CRAWL_START_TIMEOUT_MS, retries: 0, headers, signal: opts.signal });
+  const id = typeof started.data?.id === "string" ? started.data.id : "";
+  if (!started.ok || !id || started.data?.success === false) {
+    if (!started.status && started.error !== "cancelled") markFirecrawlDown(base2);
+    const reason = serverReason(started.data) ?? started.error;
+    return { started: false, status: started.status, docs: 0, errors, ...reason ? { why: reason } : {} };
+  }
+  const job = `${base2}/v2/crawl/${encodeURIComponent(id)}`;
+  const cancel = async () => {
+    await httpJson("DELETE", job, void 0, { timeoutMs: CRAWL_CANCEL_TIMEOUT_MS, retries: 0, headers });
+  };
+  const t0 = Date.now();
+  let lastNew = t0;
+  let handed = 0;
+  const readErrors = (raw) => {
+    errors.length = 0;
+    if (!Array.isArray(raw)) return;
+    for (const e of raw) {
+      if (!e || typeof e !== "object") continue;
+      const msg = cleanInline(String(e.error ?? e.code ?? "failed")).slice(0, 200);
+      const url = e.url;
+      errors.push({ ...typeof url === "string" && url ? { url } : {}, error: msg });
+    }
+  };
+  const done = (end, why) => ({
+    started: true,
+    end,
+    docs: handed,
+    errors,
+    ...why ? { why } : {}
+  });
+  for (; ; ) {
+    if (opts.signal?.aborted) {
+      await cancel();
+      return done("aborted");
+    }
+    const r = await httpJson("GET", job, void 0, {
+      timeoutMs: CRAWL_START_TIMEOUT_MS,
+      retries: 1,
+      headers,
+      signal: opts.signal,
+      maxBytes: CRAWL_STATUS_MAX_BYTES
+    });
+    if (opts.signal?.aborted) {
+      await cancel();
+      return done("aborted");
+    }
+    if (!r.ok || !r.data || typeof r.data !== "object") {
+      if (!r.status) markFirecrawlDown(base2);
+      else await cancel();
+      return done("lost", r.status ? `HTTP ${r.status}${serverReason(r.data) ? `: ${serverReason(r.data)}` : ""}` : r.error ?? "no response");
+    }
+    const data = Array.isArray(r.data.data) ? r.data.data : [];
+    for (; handed < data.length; handed++) {
+      const raw = data[handed];
+      const links = Array.isArray(raw?.links) ? raw.links.filter((l) => typeof l === "string") : [];
+      const asked = typeof raw?.metadata?.sourceURL === "string" ? raw.metadata.sourceURL : void 0;
+      await opts.onDoc({ page: mapScrapeResponse({ success: true, data: raw }), ...asked ? { asked } : {}, links });
+      lastNew = Date.now();
+    }
+    readErrors(r.data.errors);
+    const status = String(r.data.status ?? "");
+    if (status === "completed" || status === "failed" || status === "cancelled") return done(status);
+    const now = Date.now();
+    if (now - lastNew > opts.stallMs || now - t0 > opts.timeoutMs) {
+      await cancel();
+      const stalled = now - lastNew > opts.stallMs;
+      return done("stalled", stalled ? `no new page for ${Math.round(opts.stallMs / 1e3)} s` : `still running after ${Math.round(opts.timeoutMs / 1e3)} s`);
+    }
+    await sleep(opts.pollMs ?? CRAWL_POLL_MS, opts.signal);
+  }
 }
 function looksLikeFirecrawl(contentType, body) {
   if (/firecrawl/i.test(body.slice(0, 4096))) return true;
@@ -5746,6 +5859,9 @@ async function searchViaFirecrawl(query, limit, opts = {}) {
   if (!await probeFirecrawl(base2, firecrawlIsExplicit(opts))) {
     return { why: `Firecrawl not reachable at ${base2} (bring it up with \`${brand().cli} firecrawl up\`). Skipping.`, status: 0 };
   }
+  if ((await firecrawlEngine(base2)).kind === "firecrawl-local") {
+    return { why: `Firecrawl Local at ${base2} has no local search (it would pass the query on to Firecrawl Cloud). Skipping.` };
+  }
   const n = Number.isFinite(limit) ? Math.min(100, Math.max(1, Math.trunc(limit))) : 10;
   const locale = {};
   if (opts.lang || opts.region) {
@@ -5787,7 +5903,7 @@ async function searchViaFirecrawl(query, limit, opts = {}) {
   }
   return { hits: mapSearchResponse(r.data) };
 }
-var FIRECRAWL_DEFAULT_BASE, PROBE_TIMEOUT_MS2, PROBE_BODY_BYTES, SCRAPE_TIMEOUT_MS, SEARCH_TIMEOUT_MS, SERVER_MARGIN_MS, SCRAPE_MAX_AGE_MS, PROBE_DOWN_TTL_MS, ProbeMemo, probeCache, prefixCache;
+var FIRECRAWL_DEFAULT_BASE, PROBE_TIMEOUT_MS2, PROBE_BODY_BYTES, SCRAPE_TIMEOUT_MS, SEARCH_TIMEOUT_MS, SERVER_MARGIN_MS, SCRAPE_MAX_AGE_MS, PROBE_DOWN_TTL_MS, ProbeMemo, probeCache, engineCache, CRAWL_POLL_MS, CRAWL_STATUS_MAX_BYTES, CRAWL_START_TIMEOUT_MS, CRAWL_CANCEL_TIMEOUT_MS, prefixCache;
 var init_firecrawl = __esm({
   "src/firecrawl.ts"() {
     "use strict";
@@ -5824,6 +5940,11 @@ var init_firecrawl = __esm({
       }
     };
     probeCache = new ProbeMemo();
+    engineCache = /* @__PURE__ */ new Map();
+    CRAWL_POLL_MS = 250;
+    CRAWL_STATUS_MAX_BYTES = 256 * 1024 * 1024;
+    CRAWL_START_TIMEOUT_MS = 15e3;
+    CRAWL_CANCEL_TIMEOUT_MS = 5e3;
     prefixCache = /* @__PURE__ */ new Map();
   }
 });
@@ -13516,8 +13637,8 @@ init_firecrawl();
 
 // src/stack.ts
 init_brand();
-import { spawnSync as spawnSync3 } from "child_process";
-import { existsSync as existsSync11, lstatSync as lstatSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync16, statSync as statSync8, writeFileSync as writeFileSync7 } from "fs";
+import { spawn as spawn4, spawnSync as spawnSync3 } from "child_process";
+import { closeSync as closeSync2, existsSync as existsSync11, lstatSync as lstatSync3, mkdirSync as mkdirSync6, openSync as openSync2, readFileSync as readFileSync16, rmSync as rmSync7, statSync as statSync8, writeFileSync as writeFileSync7 } from "fs";
 import { dirname as dirname3, join as join21, resolve as resolve5 } from "path";
 
 // src/cache.ts
@@ -13869,6 +13990,7 @@ function cacheClean(all = false, now = Date.now()) {
 }
 
 // src/stack.ts
+init_firecrawl();
 var COMPOSE_YAML = `# Optional, fully-local, no-API-key stack for a semantic mode, web
 # search and content extraction. Start it with \`{{CLI}} semantic up\` (or
 # \`docker compose --profile all up -d\`). The published bundle stays
@@ -14282,6 +14404,11 @@ function stackControl(service, action, deps = {}) {
   if (action !== "up" && action !== "down" && action !== "status") {
     return { message: `${tag}: unknown action "${action}" (use: up | down | status)`, code: 1 };
   }
+  if (names.length === 1 && names[0] === "firecrawl") {
+    const engine = firecrawlStackEngine({ ...deps, has });
+    if (typeof engine !== "string") return { message: `${tag}: ${engine.error}`, code: 1 };
+    if (engine === "local") return localControl(action, tag, { ...deps, has });
+  }
   if (!has("docker")) {
     return { message: `${tag}: docker not found on PATH. The stack is optional \u2014 everything it provides degrades to a note.`, code: 1 };
   }
@@ -14328,6 +14455,196 @@ ${pulled.stderr}` : ""}`, code: 1 };
 ${up.stderr}` : ""}`, code: 1 };
   }
   return { message: [`${tag}: ${spec.summary}`, ...spec.postUp?.(file, run) ?? []].join("\n"), code: 0 };
+}
+var LOCAL_BIN = "firecrawl-local";
+var LOCAL_PORT = 3002;
+var LOCAL_BASE = `http://127.0.0.1:${LOCAL_PORT}`;
+var LOCAL_UP_TIMEOUT_MS = 2e4;
+var LOCAL_STOP_WAIT_MS = 5e3;
+function localFiles() {
+  const dir = join21(cacheDir(), "firecrawl-local");
+  return { dir, pid: join21(dir, "serve.pid"), log: join21(dir, "serve.log") };
+}
+function firecrawlStackEngine(deps = {}) {
+  const raw = (env("FIRECRAWL_ENGINE") ?? "auto").trim().toLowerCase();
+  if (raw === "local" || raw === "docker") return raw;
+  if (raw !== "auto" && raw !== "") return { error: `${envName("FIRECRAWL_ENGINE")}=${raw} is not one of auto, local, docker.` };
+  if (firecrawlLocalPid(deps) !== void 0) return "local";
+  return (deps.has ?? defaultHas)(LOCAL_BIN) ? "local" : "docker";
+}
+function firecrawlLocalPid(deps = {}) {
+  let pid;
+  try {
+    pid = Number.parseInt(readFileSync16(localFiles().pid, "utf8").trim(), 10);
+  } catch {
+    return void 0;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return void 0;
+  const cmd = (deps.commandOf ?? defaultCommandOf)(pid);
+  return cmd?.includes(LOCAL_BIN) ? pid : void 0;
+}
+function describeHolder(health, probe) {
+  const engine = engineFromHealth(health.body);
+  if (engine.kind === "firecrawl-local") return engine;
+  const root = probe(`${LOCAL_BASE}/`, 0);
+  return root && looksLikeFirecrawl(root.contentType ?? null, root.body) ? { kind: "self-hosted" } : { kind: "other" };
+}
+function localControl(action, tag, deps) {
+  const probe = deps.probe ?? defaultProbe;
+  const kill = deps.kill ?? defaultKill;
+  const commandOf = deps.commandOf ?? defaultCommandOf;
+  const files = localFiles();
+  const ours = firecrawlLocalPid(deps);
+  const cli = brand().cli;
+  const docker = `${envName("FIRECRAWL_ENGINE")}=docker ${cli} firecrawl`;
+  const versionOf = (h2) => {
+    const engine = engineFromHealth(h2.body);
+    return engine.kind === "firecrawl-local" ? engine.version : void 0;
+  };
+  const localLine = (version2) => `firecrawl-local${version2 ? ` ${version2}` : ""} answering at ${LOCAL_BASE}` + (ours !== void 0 ? ` \u2014 started by ${cli} (pid ${ours}), cloud off` : ` \u2014 not started by ${cli}: its own FIRECRAWL_CLOUD decides what it passes on to Firecrawl Cloud`);
+  const heldBy = (h2) => {
+    const who = describeHolder(h2, probe);
+    if (who.kind === "firecrawl-local") return void 0;
+    return {
+      message: who.kind === "self-hosted" ? `${tag}: :${LOCAL_PORT} is held by the self-hosted Firecrawl (Docker), not firecrawl-local \u2014 \`${docker} ${action === "status" ? "status" : "down"}\` drives that one.` : `${tag}: :${LOCAL_PORT} is held by another program, not Firecrawl \u2014 stop it, or point ${envName("FIRECRAWL")} at a Firecrawl elsewhere.`,
+      // A status is an answer either way; up and down did not do what was asked.
+      code: action === "status" ? 0 : 1
+    };
+  };
+  if (action === "status") {
+    const h2 = probe(`${LOCAL_BASE}/health`, 0);
+    if (!h2) return { message: `${tag}: firecrawl-local is not running${deps.has(LOCAL_BIN) ? "" : " (and not on PATH)"}.`, code: 0 };
+    return heldBy(h2) ?? { message: `${tag}: ${localLine(versionOf(h2))}.`, code: 0 };
+  }
+  if (action === "down") {
+    if (ours !== void 0) {
+      kill(ours);
+      for (const end = Date.now() + LOCAL_STOP_WAIT_MS; Date.now() < end && commandOf(ours)?.includes(LOCAL_BIN); ) sleepSync(100);
+      rmSync7(files.pid, { force: true });
+      return { message: `${tag}: stopped firecrawl-local (pid ${ours}).`, code: 0 };
+    }
+    rmSync7(files.pid, { force: true });
+    const h2 = probe(`${LOCAL_BASE}/health`, 0);
+    if (!h2) return { message: `${tag}: firecrawl-local is not running.`, code: 0 };
+    return heldBy(h2) ?? { message: `${tag}: firecrawl-local answers at ${LOCAL_BASE} but was not started by ${cli} \u2014 stop it where it was started.`, code: 1 };
+  }
+  if (!deps.has(LOCAL_BIN)) {
+    return {
+      message: `${tag}: firecrawl-local not found on PATH \u2014 install it (\`cargo install firecrawl-local\`), or set ${envName("FIRECRAWL_ENGINE")}=docker for the Docker stack.`,
+      code: 1
+    };
+  }
+  const before = probe(`${LOCAL_BASE}/health`, 0);
+  if (before) return heldBy(before) ?? { message: `${tag}: already up \u2014 ${localLine(versionOf(before))}.`, code: 0 };
+  try {
+    mkdirSync6(files.dir, { recursive: true, mode: 448 });
+  } catch {
+  }
+  const started = (deps.spawnDetached ?? defaultSpawnDetached)(LOCAL_BIN, ["serve", "--port", String(LOCAL_PORT)], {
+    env: { ...process.env, FIRECRAWL_CLOUD: "off" },
+    logPath: files.log
+  });
+  if (!started.pid) return { message: `${tag}: could not start firecrawl-local${started.error ? ` \u2014 ${started.error}` : ""}.`, code: 1 };
+  try {
+    writeFileSync7(files.pid, `${started.pid}
+`, { mode: 384 });
+  } catch {
+  }
+  const h = probe(`${LOCAL_BASE}/health`, LOCAL_UP_TIMEOUT_MS);
+  const version = h ? engineFromHealth(h.body) : void 0;
+  if (version?.kind !== "firecrawl-local") {
+    kill(started.pid);
+    rmSync7(files.pid, { force: true });
+    const tail = logTail(files.log);
+    return {
+      message: `${tag}: firecrawl-local did not answer ${LOCAL_BASE}/health within ${LOCAL_UP_TIMEOUT_MS / 1e3} s \u2014 stopped it. Its log: ${files.log}${tail ? `
+${tail}` : ""}`,
+      code: 1
+    };
+  }
+  return {
+    message: [
+      `${tag}: firecrawl-local${version.version ? ` ${version.version}` : ""} is up (:${LOCAL_PORT}, pid ${started.pid}) \u2014 one binary, no Docker.`,
+      "  cloud:   off (FIRECRAWL_CLOUD=off) \u2014 nothing is passed on to Firecrawl Cloud; search skips it rather than ask.",
+      `  effect:  pages are cleaned by it, and \`${cli} crawl\` hands it the walk, politeness kept; --firecrawl off opts out.`,
+      `  log:     ${files.log}`
+    ].join("\n"),
+    code: 0
+  };
+}
+function logTail(path, lines = 5) {
+  try {
+    return readFileSync16(path, "utf8").trimEnd().split("\n").slice(-lines).map((l) => `  ${l}`).join("\n");
+  } catch {
+    return "";
+  }
+}
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function defaultSpawnDetached(cmd, args, opts) {
+  let fd;
+  try {
+    fd = openSync2(opts.logPath, "a", 384);
+    const child = spawn4(cmd, args, { detached: true, stdio: ["ignore", fd, fd], env: opts.env, windowsHide: true });
+    child.on("error", () => {
+    });
+    child.unref();
+    return child.pid ? { pid: child.pid } : { error: `${cmd} did not start` };
+  } catch (e) {
+    return { error: e.message };
+  } finally {
+    if (fd !== void 0) closeSync2(fd);
+  }
+}
+var PROBE_SCRIPT = `
+const url = process.argv[1];
+const end = Date.now() + Number(process.argv[2]);
+const bearer = process.env.STACK_PROBE_BEARER;
+(async () => {
+  for (;;) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2000);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, headers: bearer ? { authorization: "Bearer " + bearer } : {} });
+      const body = (await res.text()).slice(0, 4096);
+      process.stdout.write(JSON.stringify({ status: res.status, contentType: res.headers.get("content-type"), body }));
+      return;
+    } catch {
+    } finally {
+      clearTimeout(t);
+    }
+    if (Date.now() >= end) return;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+})();
+`;
+function defaultProbe(url, waitMs) {
+  const key = env("FIRECRAWL_KEY");
+  const res = spawnSync3(process.execPath, ["-e", PROBE_SCRIPT, url, String(waitMs)], {
+    encoding: "utf8",
+    timeout: waitMs + 1e4,
+    env: { ...process.env, ...key ? { STACK_PROBE_BEARER: key } : {} }
+  });
+  try {
+    const out = JSON.parse(res.stdout || "null");
+    return out && typeof out.status === "number" ? { status: out.status, contentType: out.contentType ?? null, body: String(out.body ?? "") } : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function defaultKill(pid) {
+  try {
+    process.kill(pid, "SIGTERM");
+    return true;
+  } catch {
+    return false;
+  }
+}
+function defaultCommandOf(pid) {
+  const r = process.platform === "win32" ? defaultRun("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { timeoutMs: 1e4, capture: true }) : defaultRun("ps", ["-p", String(pid), "-o", "command="], { timeoutMs: 1e4, capture: true });
+  const out = r.ok ? r.stdout.trim() : "";
+  return out && !/^INFO:/i.test(out) ? out : void 0;
 }
 
 // src/embed.ts
@@ -15049,7 +15366,9 @@ async function fetchRobots(url, opts = {}) {
 }
 
 // src/crawl.ts
+init_text();
 init_url();
+init_firecrawl();
 var nextFree = /* @__PURE__ */ new Map();
 var holdUntil = /* @__PURE__ */ new Map();
 async function sleepFor(ms, signal) {
@@ -15176,6 +15495,183 @@ function whole(n, fallback, min) {
   return typeof n === "number" && !Number.isNaN(n) ? Math.max(min, Math.floor(n)) : fallback;
 }
 var seconds2 = (ms) => `${ms / 1e3} s`;
+async function localCrawlTarget(opts, maxPages) {
+  if (opts.crossOrigin || opts.authorizeUrl || opts.signal?.aborted || !Number.isFinite(maxPages)) return void 0;
+  if (typeof opts.maxRequests === "number" && Number.isFinite(opts.maxRequests)) return void 0;
+  const base2 = firecrawlBase(opts);
+  if (!base2 || !await probeFirecrawl(base2, firecrawlIsExplicit(opts))) return void 0;
+  const engine = await firecrawlEngine(base2);
+  if (engine.kind !== "firecrawl-local") return void 0;
+  return { base: base2, ...engine.version ? { version: engine.version } : {} };
+}
+function robotsExcludes(robots) {
+  if (robots.rules.some((r) => r.allow)) return [];
+  return robots.rules.filter((r) => r.path !== "").map((r) => {
+    const anchored = r.path.endsWith("$");
+    const body = (anchored ? r.path.slice(0, -1) : r.path).split("*").map(escapeRegExp).join(".*");
+    return `^${body}${anchored ? "$" : ""}`;
+  });
+}
+function cleanLinks(raw) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const href of raw) {
+    try {
+      const u = new URL(href);
+      if (u.protocol !== "http:" && u.protocol !== "https:") continue;
+      u.hash = "";
+      const canon = canonicalizeUrl(u.href);
+      if (seen.has(canon)) continue;
+      seen.add(canon);
+      out.push(u.href);
+    } catch {
+    }
+  }
+  return out;
+}
+async function handOffToLocal(seed, h) {
+  const { opts, maxPages, maxDepth, prefix } = h;
+  const ignoreRobots = opts.ignoreRobots === true || envFlag("NO_ROBOTS");
+  const wantSitemap = opts.useSitemap !== false && maxDepth > 0 && maxPages > 1 && (prefix !== void 0 || h.section === "/");
+  const excludes = ignoreRobots ? [] : robotsExcludes(h.robots);
+  const body = {
+    url: seed,
+    limit: maxPages,
+    ...Number.isFinite(maxDepth) ? { maxDiscoveryDepth: maxDepth } : {},
+    ...prefix ? { includePaths: [`^${escapeRegExp(prefix)}`] } : {},
+    ...excludes.length ? { excludePaths: excludes } : {},
+    // Local's own scope keeps a walk under the seed's directory; ours does not
+    // (only `prefix` narrows it), so its scope is the whole origin and the
+    // prefix goes in `includePaths`, which it does not apply to the seed.
+    crawlEntireDomain: true,
+    sitemap: wantSitemap ? "include" : "skip",
+    ignoreRobotsTxt: ignoreRobots,
+    // Any `delay` at all, 0 included, makes Local fetch one page at a time, so
+    // none is sent when there is none to wait.
+    ...h.delayMs > 0 ? { delay: h.delayMs } : {},
+    maxConcurrency: crawlConcurrency(),
+    scrapeOptions: { formats: ["markdown", "links"], onlyMainContent: true }
+  };
+  const pages = [];
+  const notes = [];
+  const disallowed = [];
+  const refused = /* @__PURE__ */ new Set();
+  const disallow = (url) => {
+    if (refused.has(url)) return;
+    refused.add(url);
+    disallowed.push(url);
+  };
+  const seedCanon = canonicalizeUrl(seed);
+  let origin = h.seedOrigin;
+  let settled = false;
+  const held = [];
+  const read3 = /* @__PURE__ */ new Set();
+  const linkDepth = /* @__PURE__ */ new Map();
+  const queued = /* @__PURE__ */ new Map();
+  const inScope = (url) => {
+    if (!sameOrigin(url, origin)) return false;
+    const path = pathOf(url);
+    return (!prefix || path.startsWith(prefix)) && !NOT_A_PAGE_RE.test(path);
+  };
+  const take = async (doc, isSeed) => {
+    const asked = doc.asked;
+    if (!doc.page) {
+      notes.push(`${asked ?? "a page"}: Firecrawl Local returned no readable text.`);
+      return;
+    }
+    const url = doc.page.finalUrl ?? doc.page.sourceURL ?? asked;
+    if (!url) return;
+    if (!isSeed && !sameOrigin(url, origin)) {
+      notes.push(`${url}: destination is outside the crawl origin.`);
+      return;
+    }
+    if (!ignoreRobots && !isAllowed(await h.robotsFor(url), url)) {
+      disallow(url);
+      return;
+    }
+    const canon = canonicalizeUrl(url);
+    if (read3.has(canon)) {
+      notes.push(`${asked ?? url} redirected to ${url}, already read.`);
+      return;
+    }
+    if (pages.length >= maxPages) return;
+    read3.add(canon);
+    queued.delete(canon);
+    if (asked) queued.delete(canonicalizeUrl(asked));
+    const known = [linkDepth.get(canon), asked ? linkDepth.get(canonicalizeUrl(asked)) : void 0].filter((d) => d !== void 0);
+    const depth = isSeed ? 0 : known.length ? Math.min(...known) : 1;
+    const links = cleanLinks(doc.links);
+    for (const link of links) {
+      const c = canonicalizeUrl(link);
+      if (depth + 1 < (linkDepth.get(c) ?? Number.POSITIVE_INFINITY)) linkDepth.set(c, depth + 1);
+      if (depth < maxDepth && !read3.has(c) && inScope(link)) queued.set(c, link);
+    }
+    const page = {
+      url,
+      depth,
+      ...doc.page.title ? { title: doc.page.title } : {},
+      text: doc.page.markdown,
+      extractor: "firecrawl-local",
+      links
+    };
+    pages.push(page);
+    opts.onPage?.(page);
+  };
+  const settle2 = async () => {
+    settled = true;
+    for (const doc of held.splice(0)) await take(doc, false);
+  };
+  const run = await runFirecrawlCrawl(h.base, body, {
+    signal: opts.signal,
+    // A real site at one request per `delayMs` takes that long per page; a
+    // minute and a half with nothing new is a job that is not coming back.
+    stallMs: Math.max(9e4, 3 * h.delayMs + 6e4),
+    timeoutMs: 6e4 + maxPages * (h.delayMs + 3e4),
+    onDoc: async (doc) => {
+      const isSeed = !settled && doc.asked !== void 0 && canonicalizeUrl(doc.asked) === seedCanon;
+      if (isSeed) {
+        const landed = doc.page?.finalUrl;
+        const moved = landed ? originOf(landed) : void 0;
+        if (moved && moved !== origin) {
+          origin = moved;
+          notes.push(`the seed redirected to ${landed}, so the walk stays on ${moved}.`);
+        }
+        await take(doc, true);
+        await settle2();
+        return;
+      }
+      if (!settled) held.push(doc);
+      else await take(doc, false);
+    }
+  });
+  if (!settled) await settle2();
+  if (!run.started) {
+    if (opts.signal?.aborted || !run.status) return {};
+    return { fallback: `Firecrawl Local at ${h.base} refused the crawl (HTTP ${run.status}${run.why ? `: ${run.why}` : ""}) \u2014 walked the site without it.` };
+  }
+  const failures = run.errors.map((e) => e.url ? `${e.url}: ${e.error}` : `Firecrawl Local: ${e.error}`);
+  if (!pages.length && run.end !== "aborted") {
+    const why = run.why ?? (failures.length ? failures.slice(0, 3).join("; ") : `the job ended ${run.end} with no page`);
+    return { fallback: `Firecrawl Local at ${h.base} produced no page (${why}) \u2014 walked the site without it.` };
+  }
+  const lead = `walked by Firecrawl Local${h.version ? ` ${h.version}` : ""} at ${h.base}, ${h.delayMs > 0 ? `one request at a time, ${h.delayMs} ms apart` : `${crawlConcurrency()} requests in flight`}.`;
+  notes.unshift(lead);
+  notes.push(...failures);
+  const ranOut = pages.length >= maxPages || run.end !== "completed";
+  const home = ignoreRobots ? void 0 : await h.robotsFor(origin);
+  const pending = [];
+  for (const url of queued.values()) {
+    if (!ranOut && home && !isAllowed(home, url)) disallow(url);
+    else pending.push(url);
+  }
+  const left = pending.length ? ` with ${pending.length} URL(s) still queued` : "";
+  if (run.end === "aborted") notes.push(`cancelled after ${pages.length} page(s) from Firecrawl Local.`);
+  else if (run.end === "stalled") notes.push(`Firecrawl Local's crawl was cancelled: ${run.why ?? "it ran too long"}${left}.`);
+  else if (run.end === "lost") notes.push(`Firecrawl Local stopped answering (${run.why ?? "no response"}) after ${pages.length} page(s)${left}.`);
+  else if (run.end === "cancelled") notes.push(`Firecrawl Local's crawl was cancelled by someone else after ${pages.length} page(s)${left}.`);
+  else if (pages.length >= maxPages && pending.length) notes.push(`stopped at the ${maxPages}-page budget${left}.`);
+  return { pages, pending, disallowed, notes, origin };
+}
 async function crawlSite(seed, opts = {}) {
   const maxPages = whole(opts.maxPages, 20, 1);
   const maxDepth = whole(opts.maxDepth, 2, 0);
@@ -15237,6 +15733,40 @@ async function crawlSite(seed, opts = {}) {
   const robots = await robotsFor(seed);
   if (!opts.ignoreRobots && robots.unreachable) return { pages, pending: [seed], disallowed, notes: [...notes, unreachable(seedOrigin, robots)] };
   if (refusesDelay(seed, robots)) return { pages, pending: [seed], disallowed, notes };
+  const policyNotes = async () => {
+    const policy = [];
+    if (opts.ignoreRobots) policy.push("robots.txt was not consulted (ignoreRobots) \u2014 only correct on a site you own.");
+    else if (envFlag("NO_ROBOTS")) policy.push(`robots.txt was not consulted (${envName("NO_ROBOTS")}) \u2014 only correct on a site you own.`);
+    else {
+      const home = await robotsFor(origin);
+      if (home.unreachable) policy.push(unreachable(origin, home));
+      else if (home.absent) policy.push(`no robots.txt${home.status ? ` (HTTP ${home.status})` : ""} \u2014 nothing was refused, but nothing was granted either.`);
+      if (home.crawlDelayMs && delayOverride === void 0 && home.crawlDelayMs <= ceiling)
+        policy.push(`honouring the declared Crawl-delay of ${home.crawlDelayMs}ms.`);
+    }
+    return policy;
+  };
+  const local2 = await localCrawlTarget(opts, maxPages);
+  if (local2 && (opts.ignoreRobots || isAllowed(robots, seed))) {
+    const handed = await handOffToLocal(seed, {
+      ...local2,
+      opts,
+      maxPages,
+      maxDepth,
+      prefix,
+      section,
+      seedOrigin,
+      robots,
+      delayMs: delayFor(robots),
+      robotsFor
+    });
+    if ("pages" in handed) {
+      origin = handed.origin;
+      for (const url of handed.disallowed) disallow(url);
+      return { pages: handed.pages, pending: handed.pending, disallowed, notes: [...await policyNotes(), ...notes, ...handed.notes] };
+    }
+    if (handed.fallback) notes.push(handed.fallback);
+  }
   const authorizeHop = async (url, seedHop) => {
     if (opts.signal?.aborted) return false;
     if (!await permitted(url)) return false;
@@ -15427,17 +15957,7 @@ async function crawlSite(seed, opts = {}) {
     notes.push(`stopped after ${requests} page requests, ${failed2} of them failed \u2014 the ceiling for a ${maxPages}-page budget${queued}.`);
   else if (budgetStopped && pending.length) notes.push(`stopped at the ${maxPages}-page budget${queued}.`);
   if (skippedFiles) notes.push(`skipped ${skippedFiles} link(s) to images, media, fonts or archives without fetching them.`);
-  const policy = [];
-  if (opts.ignoreRobots) policy.push("robots.txt was not consulted (ignoreRobots) \u2014 only correct on a site you own.");
-  else if (envFlag("NO_ROBOTS")) policy.push(`robots.txt was not consulted (${envName("NO_ROBOTS")}) \u2014 only correct on a site you own.`);
-  else {
-    const home = await robotsFor(origin);
-    if (home.unreachable) policy.push(unreachable(origin, home));
-    else if (home.absent) policy.push(`no robots.txt${home.status ? ` (HTTP ${home.status})` : ""} \u2014 nothing was refused, but nothing was granted either.`);
-    if (home.crawlDelayMs && delayOverride === void 0 && home.crawlDelayMs <= ceiling)
-      policy.push(`honouring the declared Crawl-delay of ${home.crawlDelayMs}ms.`);
-  }
-  return { pages, pending, disallowed, notes: [...policy, ...notes] };
+  return { pages, pending, disallowed, notes: [...await policyNotes(), ...notes] };
 }
 
 // src/cli.ts
@@ -16563,7 +17083,7 @@ init_private_dir();
 init_text();
 init_shared();
 import { createHash as createHash6, randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync14, mkdirSync as mkdirSync7, readdirSync as readdirSync10, renameSync as renameSync4, rmSync as rmSync7, statSync as statSync10 } from "fs";
+import { existsSync as existsSync14, mkdirSync as mkdirSync7, readdirSync as readdirSync10, renameSync as renameSync4, rmSync as rmSync8, statSync as statSync10 } from "fs";
 import { basename as basename4, join as join25, resolve as resolve7 } from "path";
 function resolveRepo(raw, opts = {}) {
   const trimmed = raw.trim();
@@ -19014,7 +19534,7 @@ init_brand();
 init_fetch();
 init_exec();
 init_walls();
-import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync20, rmSync as rmSync8, writeFileSync as writeFileSync8 } from "fs";
+import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync20, rmSync as rmSync9, writeFileSync as writeFileSync8 } from "fs";
 import { tmpdir as tmpdir4 } from "os";
 import { join as join29 } from "path";
 var ALL_HARNESSES = ["claude", "codex", "opencode"];
@@ -19182,7 +19702,7 @@ async function call(h, prompt, schema, timeoutMs) {
     if (!ev.answer.trim() && !ev.fetched.size && ev.error) return { ok: false, answer: "", fetched, error: `opencode: ${ev.error}` };
     return { ok: true, answer: ev.answer, fetched: ev.fetched };
   } finally {
-    rmSync8(work, { recursive: true, force: true });
+    rmSync9(work, { recursive: true, force: true });
   }
 }
 var READ_SCHEMA = {
@@ -19445,7 +19965,11 @@ COMMANDS
              this machine only: never with --allow-remote or --public-only.
   searxng    Bring the keyless SearXNG container up or down, or show it.
   firecrawl  Same for Firecrawl, which cleans a page with a real browser. It
-             delegates its own search to SearXNG, so this starts both.
+             delegates its own search to SearXNG, so this starts both. With
+             firecrawl-local on PATH it starts Firecrawl Local instead \u2014 one
+             binary on the same port, no Docker \u2014 with FIRECRAWL_CLOUD=off, so
+             nothing is passed on to Firecrawl Cloud (search skips it); its pid
+             and log sit in the cache dir. WEBINDEX_FIRECRAWL_ENGINE chooses.
   semantic   Qdrant and Ollama, and the embedding model pulled once they answer.
              The engine starts them; what to embed is the caller's business.
   stack      Everything at once; 'path' prints where the compose file was
@@ -19465,6 +19989,11 @@ COMMANDS
              its own section's entries), and --prefix /docs/ keeps it under a
              path. Links to images, media and archives are not fetched. A
              robots.txt that errors, or a Crawl-delay over 60 s, stops it.
+             When Firecrawl Local answers, it walks the site instead (extractor
+             firecrawl-local), with the same delay between requests and every
+             page judged against robots.txt again; it does not keep the 3 x
+             request ceiling, and pages come in the order they finished.
+             --cross-origin keeps the walk built in.
   tables     The tables on a page as headers and rows, with colspan and rowspan
              resolved. Plain extraction flattens a table into prose in which
              every figure has lost its row and column. A saved page on disk (-
@@ -19543,6 +20072,9 @@ ENVIRONMENT
   WEBINDEX_ENGINES       keyless engines to try: a comma list, or "off"  (default all)
   WEBINDEX_FIRECRAWL     Firecrawl base URL, or "off"  (default http://localhost:3002)
   WEBINDEX_FIRECRAWL_KEY a bearer key, only for a hosted Firecrawl
+  WEBINDEX_FIRECRAWL_ENGINE  what \`firecrawl up|down|status\` drives: local (Firecrawl Local),
+                         docker (the self-hosted stack), or auto (default: local when
+                         firecrawl-local is on PATH)
   WEBINDEX_PAGE_DELAY_MS pause between two result pages of one engine (default 350)
   WEBINDEX_PDF_ENGINE    the PDF rungs to run, in order: a comma list of
                          pdf-inspector|anydoc|firecrawl|pdftotext|native|ocr, or "none"
@@ -20152,9 +20684,9 @@ function webindexAdapter(policy = {}) {
     throw new ToolError(`Refused ${url}: ${host ? `${host} is not a public address, or did not resolve` : why} \u2014 this server fetches public addresses only.`);
   };
   const root = policy.extractRoot;
-  const localFiles = root !== void 0 || !policy.noLocalFiles;
+  const localFiles2 = root !== void 0 || !policy.noLocalFiles;
   const localPath = (requested) => {
-    if (!localFiles) throw new ToolError(`${requested} is a path on this machine, and this server reads no local files.`);
+    if (!localFiles2) throw new ToolError(`${requested} is a path on this machine, and this server reads no local files.`);
     if (root === void 0) return requested;
     try {
       return confinePath(root, requested);
@@ -20163,7 +20695,7 @@ function webindexAdapter(policy = {}) {
     }
   };
   const repoRef = (raw, kind) => {
-    if (root === void 0 && localFiles) return resolveRepo(raw, kind);
+    if (root === void 0 && localFiles2) return resolveRepo(raw, kind);
     const named = raw.trim();
     if (isAbsolute6(named) || /^(?:\.{1,2}|~)(?:[\\/]|$)/.test(named)) return resolveRepo(localPath(named), kind);
     if (named && root !== void 0) {
@@ -21871,6 +22403,9 @@ webindex: ${bad} problem(s) \u2014 the published skill would not install correct
       ytdlpVersionAge(videoDeps().run)
     ]);
     const off = (s) => s.toLowerCase() === "off";
+    const engine = base2 && fc ? await firecrawlEngine(base2) : void 0;
+    const ownLocal = engine?.kind === "firecrawl-local" && /^https?:\/\/(localhost|127\.0\.0\.1):3002$/.test(base2 ?? "") && firecrawlLocalPid() !== void 0;
+    const engineWords = engine?.kind === "firecrawl-local" ? `firecrawl-local${engine.version ? ` ${engine.version}` : ""} (${ownLocal ? "cloud off, started by `webindex firecrawl up`" : "not started by webindex: its own FIRECRAWL_CLOUD decides what it passes on to Firecrawl Cloud"})` : engine ? "self-hosted" : "";
     const ytdlpStale = (ytdlp?.ageDays ?? 0) > YTDLP_STALE_DAYS;
     const ytdlpState = ytdlp ? `yt-dlp ${ytdlp.version}${ytdlp.ageDays !== void 0 ? ` (${ytdlp.ageDays} days old${ytdlpStale ? " \u2014 update it: `yt-dlp -U`, or your package manager" : ""})` : ""}` : "";
     const npxRung = (state) => state === "cached" ? "installed (npx cache)" : state === "not cached" ? "downloads on first use (npx)" : state === "no npx" ? "npx not found" : "runs through npx";
@@ -21912,7 +22447,11 @@ webindex: ${bad} problem(s) \u2014 the published skill would not install correct
           version: ENGINE_VERSION,
           services: {
             searxng: service(sx, sxUp),
-            firecrawl: service(base2, fc),
+            firecrawl: service(
+              base2,
+              fc,
+              engine?.kind === "firecrawl-local" ? { engine: "firecrawl-local", ...engine.version ? { version: engine.version } : {}, cloud: ownLocal ? "off" : "unknown" } : engine ? { engine: "self-hosted" } : {}
+            ),
             ollama: service(off(ol) ? void 0 : ol, olUp, { model: embedModel() }),
             qdrant: service(off(qd) ? void 0 : qd, qdUp)
           },
@@ -21942,7 +22481,7 @@ webindex: ${bad} problem(s) \u2014 the published skill would not install correct
     const lines = [
       `webindex ${ENGINE_VERSION}`,
       `  searxng     ${sx ? sxUp ? `answering at ${sx}` : `not reachable at ${sx} \u2014 \`webindex searxng up\` starts it` : "disabled"}`,
-      `  firecrawl   ${base2 ? fc ? `answering at ${base2}` : `not reachable at ${base2} \u2014 the built-in extractor is used instead` : "disabled"}`,
+      `  firecrawl   ${base2 ? fc ? `answering at ${base2} \u2014 ${engineWords}` : `not reachable at ${base2} \u2014 the built-in extractor is used instead` : "disabled"}`,
       `  ollama      ${off(ol) ? "disabled" : olUp ? `answering at ${ol} (model ${embedModel()})` : `not reachable at ${ol} \u2014 \`webindex semantic up\` starts it`}`,
       `  qdrant      ${off(qd) ? "disabled" : qdUp ? `answering at ${qd}` : `not reachable at ${qd} \u2014 \`webindex semantic up\` starts it`}`,
       ...rungLines("pdf rungs", pdf),

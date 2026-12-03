@@ -13,7 +13,7 @@ parts.
 | **DuckDuckGo** (`ddg`) | nothing | Keyless HTML. Broad, and the markup moves. |
 | **DuckDuckGo Lite** (`ddglite`) | nothing | A flat table with far simpler markup — it tends to survive layout changes the main endpoint does not. |
 | **Mojeek** (`mojeek`) | nothing | Its **own crawler and index**, not a Bing/Google reseller. It answers when the DDG family has nothing. |
-| **Firecrawl** | the local container | Last, because its keyless `/search` delegates to SearXNG anyway — reaching for it early pays for a browser stack to arrive at the same index. |
+| **Firecrawl** | the local container | Last, because its keyless `/search` delegates to SearXNG anyway — reaching for it early pays for a browser stack to arrive at the same index. Skipped, with a note, when the instance is **Firecrawl Local**: it has no search of its own and would pass the query on to Firecrawl Cloud. |
 
 `--engine <name>` restricts the keyless rung to that one engine; SearXNG and
 Firecrawl still run before and after it. `--engine off` (or
@@ -32,7 +32,10 @@ so a notebook server on 8888 is not taken for it; a base you name with
 `--searxng`/`--firecrawl` only has to answer. A "down" verdict is remembered for
 30 seconds and an "up" one for the process, so a long-running `webindex mcp`
 finds a stack started after its first search. A SearXNG that answers `/search`
-with a 403 has `format: json` switched off, and the note says so.
+with a 403 has `format: json` switched off, and the note says so. A Firecrawl
+that answers is asked its `/health` once, which is how Firecrawl Local
+(`{"engine":"firecrawl-local"}`) is told from the self-hosted stack: it scrapes
+and crawls here, and is never sent a search.
 
 ## What "no results" means
 

@@ -5,11 +5,14 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  engineFromHealth,
   firecrawlBase,
+  firecrawlEngine,
   mapScrapeResponse,
   mapSearchResponse,
   markFirecrawlDown,
   probeFirecrawl,
+  runFirecrawlCrawl,
   scrapeViaFirecrawl,
   searchViaFirecrawl,
 } from "../src/firecrawl.js";
@@ -572,5 +575,135 @@ describe("searchViaFirecrawl", () => {
     expect((await searchViaFirecrawl("x", 5, { firecrawl: base })).why).toMatch(/socket hang up/);
     expect((await searchViaFirecrawl("x", 5, { firecrawl: base })).why).toMatch(/not reachable/);
     expect(searches).toBe(1);
+  });
+});
+
+// Firecrawl Local (`firecrawl-local serve`) answers the same v2 scrape and
+// crawl routes as the self-hosted stack, and passes every other one — search
+// first — on to Firecrawl Cloud. Told apart by its /health.
+describe("firecrawlEngine", () => {
+  const LOCAL_HEALTH = JSON.stringify({ status: "ok", engine: "firecrawl-local", version: "0.1.1" });
+
+  it("reads Firecrawl Local's /health, and anything else as the self-hosted stack", () => {
+    expect(engineFromHealth(LOCAL_HEALTH)).toEqual({ kind: "firecrawl-local", version: "0.1.1" });
+    expect(engineFromHealth({ engine: "firecrawl-local" })).toEqual({ kind: "firecrawl-local" });
+    expect(engineFromHealth("Cannot GET /health")).toEqual({ kind: "self-hosted" });
+    expect(engineFromHealth(JSON.stringify({ status: "ok" }))).toEqual({ kind: "self-hosted" });
+    expect(engineFromHealth(JSON.stringify([1]))).toEqual({ kind: "self-hosted" });
+    expect(engineFromHealth(undefined)).toEqual({ kind: "self-hosted" });
+  });
+
+  it("asks /health once per base, and keeps the answer", async () => {
+    const local = nextBase();
+    const hosted = nextBase();
+    const spy = installFetchMock((url) =>
+      url === `${local}/health` ? { body: LOCAL_HEALTH, contentType: "application/json" } : { status: 404, body: "Cannot GET", contentType: "text/html" },
+    );
+    expect(await firecrawlEngine(local)).toEqual({ kind: "firecrawl-local", version: "0.1.1" });
+    expect(await firecrawlEngine(local)).toEqual({ kind: "firecrawl-local", version: "0.1.1" });
+    expect(await firecrawlEngine(hosted)).toEqual({ kind: "self-hosted" });
+    expect(spy.mock.calls.map((c) => String(c[0]))).toEqual([`${local}/health`, `${hosted}/health`]);
+  });
+
+  it("asks again after a /health that did not answer, and after the instance went down", async () => {
+    const base = nextBase();
+    let up = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        if (!up) throw new Error("ECONNREFUSED");
+        return new Response(LOCAL_HEALTH, { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      expect(await firecrawlEngine(base)).toEqual({ kind: "self-hosted" });
+      up = true;
+      expect(await firecrawlEngine(base)).toEqual({ kind: "self-hosted" }); // still remembered
+      vi.setSystemTime(Date.now() + 31_000);
+      expect((await firecrawlEngine(base)).kind).toBe("firecrawl-local");
+    } finally {
+      vi.useRealTimers();
+    }
+    // The other engine may be what comes back on the port.
+    markFirecrawlDown(base);
+    up = false;
+    expect(await firecrawlEngine(base)).toEqual({ kind: "self-hosted" });
+  });
+
+  it("never sends Firecrawl Local a search, and leaves it up for scraping", async () => {
+    const base = nextBase();
+    const spy = installFetchMock((url) => {
+      if (url.endsWith("/health")) return { body: LOCAL_HEALTH, contentType: "application/json" };
+      if (url.includes("/scrape")) return { body: JSON.stringify(SCRAPE_FIXTURE), contentType: "application/json" };
+      return { status: 404, body: '{"error":"Firecrawl Local serves the Firecrawl v2 API."}', contentType: "application/json" };
+    });
+    const r = await searchViaFirecrawl("rate limiting", 5, { firecrawl: base });
+    expect(r.hits).toBeUndefined();
+    expect(r.why).toMatch(/Firecrawl Local .* has no local search/);
+    // No status: nothing failed, and the instance must not be marked down.
+    expect(r.status).toBeUndefined();
+    expect(spy.mock.calls.some((c) => String(c[0]).includes("/search"))).toBe(false);
+    expect((await scrapeViaFirecrawl("https://x.test/a", { firecrawl: base })).data).toBeTruthy();
+  });
+});
+
+describe("runFirecrawlCrawl", () => {
+  const job = (base: string, answer: (method: string, path: string) => { status?: number; body: unknown } | undefined) => {
+    const calls: string[] = [];
+    installFetchMock((url, init) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const path = url.slice(base.length);
+      calls.push(`${method} ${path}`);
+      const a = answer(method, path);
+      return a ? { status: a.status ?? 200, body: JSON.stringify(a.body), contentType: "application/json" } : undefined;
+    });
+    return calls;
+  };
+
+  it("cancels a job that stops producing pages, and keeps what it had", async () => {
+    const base = nextBase();
+    const calls = job(base, (method, path) =>
+      path === "/v2/crawl"
+        ? { body: { success: true, id: "j1" } }
+        : method === "DELETE"
+          ? { body: { success: true } }
+          : { body: { status: "scraping", data: [] } },
+    );
+    const r = await runFirecrawlCrawl(base, { url: "https://s.test/" }, { onDoc: () => {}, stallMs: 30, timeoutMs: 10_000, pollMs: 5 });
+    expect(r).toMatchObject({ started: true, end: "stalled", docs: 0 });
+    expect(r.why).toMatch(/no new page/);
+    expect(calls.at(-1)).toBe("DELETE /v2/crawl/j1");
+  });
+
+  it("reports a refused job with its status and reason, and an absent instance as status 0", async () => {
+    const base = nextBase();
+    job(base, () => ({ status: 400, body: { success: false, error: "Invalid path pattern '['" } }));
+    expect(await runFirecrawlCrawl(base, {}, { onDoc: () => {}, stallMs: 1000, timeoutMs: 1000 })).toMatchObject({
+      started: false,
+      status: 400,
+      why: "Invalid path pattern '['",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("ECONNREFUSED");
+      }),
+    );
+    expect(await runFirecrawlCrawl(nextBase(), {}, { onDoc: () => {}, stallMs: 1000, timeoutMs: 1000 })).toMatchObject({ started: false, status: 0 });
+  });
+
+  it("says the job was lost when its status stops answering", async () => {
+    const base = nextBase();
+    const calls = job(base, (method, path) =>
+      path === "/v2/crawl"
+        ? { body: { success: true, id: "j2" } }
+        : method === "DELETE"
+          ? { body: {} }
+          : { status: 404, body: { success: false, error: "Job not found." } },
+    );
+    const r = await runFirecrawlCrawl(base, {}, { onDoc: () => {}, stallMs: 1000, timeoutMs: 1000, pollMs: 5 });
+    expect(r).toMatchObject({ started: true, end: "lost", why: "HTTP 404: Job not found." });
+    expect(calls).toContain("DELETE /v2/crawl/j2");
   });
 });

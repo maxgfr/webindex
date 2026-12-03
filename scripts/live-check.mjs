@@ -15,6 +15,9 @@
 //                                                   (`webindex stack up` first)
 //   node scripts/live-check.mjs --with-browser      the Chrome and Brave sequences too
 //   node scripts/live-check.mjs --id wiki --jobs 2  cases whose id contains "wiki", two at a time
+//   node scripts/live-check.mjs --crawl-bench       only this: a 100-page localhost site walked by the
+//                                                   built-in crawl and by Firecrawl Local, side by side
+//                                                   (needs `firecrawl-local` on PATH; skipped without it)
 //
 // Each run writes report.md and report.json to .ultraeval/live/<date>/ (or
 // --out) and exits non-zero when a case failed.
@@ -1347,6 +1350,96 @@ function browserCases(kind) {
   ];
 }
 const BROWSER_CASES = [...browserCases("chrome"), ...browserCases("brave")];
+
+// ── Crawl, side by side ─────────────────────────────────────────────────────
+// The built-in walk and Firecrawl Local over the same 100-page site, served
+// from this process, with no delay between requests: the setup Firecrawl
+// Local's own benchmark uses. Not a case, because it judges nothing — it
+// prints two times. On a real site both are paced by the same politeness
+// delay, and Local, given one, fetches one page at a time.
+async function crawlBench() {
+  const which = await run(process.platform === "win32" ? "where" : "which", ["firecrawl-local"], { timeout: 10_000 });
+  if (which.code !== 0 || !which.stdout.trim()) {
+    process.stderr.write("crawl-bench: firecrawl-local is not on PATH (cargo install firecrawl-local) — skipped.\n");
+    return 0;
+  }
+  const engine = await import(join(root, "scripts", "engine.mjs"));
+  const { createServer: createHttpServer } = await import("node:http");
+  const PAGES = 100;
+  const para = (i) => `<p>Page ${i} explains how a token bucket refills at a fixed rate and caps at its burst size; each request removes one token.</p>`;
+  const page = (i) =>
+    `<!doctype html><html><head><title>Page ${i}</title></head><body><nav><a href="/">home</a></nav><main><h1>Page ${i}</h1>${para(i).repeat(8)}` +
+    [1, 2, 3].map((k) => `<a href="/p/${(i + k) % PAGES}">next ${k}</a>`).join(" ") +
+    "</main></body></html>";
+  const site = createHttpServer((req, res) => {
+    const path = (req.url ?? "/").split("?")[0];
+    const send = (status, type, body) => res.writeHead(status, { "content-type": type }).end(body);
+    if (path === "/robots.txt") return send(200, "text/plain", `User-agent: *\nAllow: /\nSitemap: http://${req.headers.host}/sitemap.xml\n`);
+    if (path === "/sitemap.xml")
+      return send(
+        200,
+        "application/xml",
+        `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${Array.from({ length: PAGES }, (_, i) => `<url><loc>http://${req.headers.host}/p/${i}</loc></url>`).join("")}</urlset>`,
+      );
+    const m = /^\/p\/(\d+)$/.exec(path);
+    if (path === "/" || (m && Number(m[1]) < PAGES)) return send(200, "text/html", page(m ? Number(m[1]) : 0));
+    send(404, "text/plain", "not found");
+  });
+  await new Promise((r) => site.listen(0, "127.0.0.1", r));
+  const seed = `http://127.0.0.1:${site.address().port}/`;
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const local = spawn("firecrawl-local", ["serve", "--port", String(port)], { env: { ...process.env, FIRECRAWL_CLOUD: "off" }, stdio: "ignore" });
+  const stop = () => local.kill("SIGTERM");
+  try {
+    let version;
+    for (const end = Date.now() + 20_000; Date.now() < end && !version; ) {
+      try {
+        const h = await (await fetch(`${base}/health`)).json();
+        if (h.engine === "firecrawl-local") version = h.version;
+      } catch {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    if (!version) {
+      process.stderr.write(`crawl-bench: firecrawl-local did not answer ${base}/health within 20 s.\n`);
+      return 1;
+    }
+    process.env.WEBINDEX_POLITE_DELAY_MS = "0";
+    const RUNS = 5;
+    const measure = async (label, firecrawl) => {
+      const times = [];
+      let last;
+      for (let i = 0; i < RUNS; i++) {
+        engine.resetRobotsCache();
+        engine.resetHostSchedule();
+        engine.resetFirecrawlProbeCache();
+        const t = performance.now();
+        last = await engine.crawlSite(seed, { maxPages: PAGES, maxDepth: 3, firecrawl });
+        times.push(performance.now() - t);
+      }
+      times.sort((a, b) => a - b);
+      const extractors = [...new Set(last.pages.map((p) => p.extractor))].join(",");
+      process.stdout.write(
+        `${label.padEnd(24)} median ${times[Math.floor(RUNS / 2)].toFixed(0).padStart(6)} ms  min ${times[0].toFixed(0).padStart(6)} ms  ${last.pages.length} pages (${extractors})\n`,
+      );
+      if (last.pages.length < PAGES) process.stdout.write(`  notes: ${last.notes.join(" | ").slice(0, 600)}\n`);
+    };
+    process.stdout.write(`crawl-bench: ${PAGES} pages on ${seed}, no delay, ${RUNS} runs each; firecrawl-local ${version}, cloud off\n`);
+    await measure("built-in walk", "off");
+    await measure("firecrawl-local hand-off", base);
+    return 0;
+  } finally {
+    stop();
+    site.close();
+  }
+}
+if (flag("crawl-bench")) {
+  const code = await crawlBench();
+  if (!KEEP) rmSync(tmp, { recursive: true, force: true });
+  process.exit(code);
+}
 
 // ── The run ─────────────────────────────────────────────────────────────────
 let cases = [...CASES, ...(WITH_DOCKER ? DOCKER_CASES : []), ...(WITH_BROWSER ? BROWSER_CASES : [])];

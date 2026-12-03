@@ -66,6 +66,12 @@ beforeEach(() => {
   process.env[`${TEST_PREFIX}_FIRECRAWL`] = "off";
   process.env[`${TEST_PREFIX}_SEARXNG`] = "off";
 
+  // `firecrawl up|down|status` picks Firecrawl Local when `firecrawl-local`
+  // is on PATH — the developer's PATH, which no suite may depend on, and a
+  // fake `has` that answers yes to everything would pick it too. Pinned to the
+  // Docker stack; tests/stack.test.ts sets local or auto where it means to.
+  process.env[`${TEST_PREFIX}_FIRECRAWL_ENGINE`] = "docker";
+
   // The browser rung of fetchAndExtract would launch a real browser on a thin
   // page. Off for the whole suite; tests/fetch-browser.test.ts turns it on with
   // the browser read stubbed.

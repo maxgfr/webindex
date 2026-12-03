@@ -224,6 +224,27 @@ OCR. This verifies representative fixtures, not every advertised office format
 or arbitrary scanned document. Firecrawl's PDF-specific path was not exercised
 live.
 
+## Crawl: the built-in walk and Firecrawl Local — 2026-12-03
+
+`bench/crawl.bench.ts` walks a 100-page site served from the same process
+(linked pages, a sitemap, a robots.txt), with `WEBINDEX_POLITE_DELAY_MS=0` and
+Firecrawl off — the setup of Firecrawl Local's own "100 pages in 550 ms". The
+built-in walk took **11.9 ms mean** (10.5–14.3 ms over 5 runs) on an Apple
+Silicon laptop. On localhost the walk was never the slow part; on a real site
+the 400 ms politeness floor is, and the hand-off keeps it (Local, given a
+delay, fetches one page at a time).
+
+The hand-off itself was exercised end to end against a stand-in
+`firecrawl-local` (a Node script serving `/health` and the v2 crawl job routes):
+`firecrawl up|status|down` started it detached with `FIRECRAWL_CLOUD=off`, kept
+and honoured its pid file, and freed `:3002`; `doctor` reported
+`firecrawl-local … (cloud off, started by webindex firecrawl up)`; `crawlSite`
+returned `extractor: firecrawl-local` pages with depths rebuilt from their
+links and a robots-refused page in `disallowed`; `searchViaFirecrawl` sent no
+`/v2/search`. The real binary was not installed, so
+`node scripts/live-check.mjs --crawl-bench` (built-in walk vs hand-off, side by
+side) has not been run against it yet.
+
 ## Does combining host search and webindex help?
 
 The session's actual ChatGPT web-search tool discovered primary sources for

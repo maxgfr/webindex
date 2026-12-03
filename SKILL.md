@@ -88,13 +88,13 @@ webindex rank --query <q> --docs <f> # BM25F + near-dup collapse + MMR; --dense 
 webindex repo|issues|prs|releases|tags <ref> [--forge github|gitlab|gitea]  # a browser URL or a local checkout works
 webindex package <name> [--registry npm|pypi|crates]  # or npm:vitest, pypi:requests, crates:serde
 webindex meta|robots|sitemap|feed <url> # meta also reads a saved page: <file|->
-webindex crawl <url> --max <n>       # bounded site walk, robots at every hop; --prefix /docs/, --no-sitemap
+webindex crawl <url> --max <n>       # bounded site walk, robots at every hop; --prefix /docs/, --no-sitemap; handed to Firecrawl Local when it answers
 webindex tables <url|file|->         # tables as data, not flattened prose
 webindex embed <text> | --docs <f>   # local vectors, no key; a JSON array of texts in one run
 webindex hybrid --query <q>          # BM25F + dense, fused by RRF
 webindex changed <url> [--etag <v>] [--last-modified <d>]  # a 304 costs one round trip
 webindex cache status|clean [--all]
-webindex searxng|firecrawl|semantic|stack up|down|status
+webindex searxng|firecrawl|semantic|stack up|down|status  # firecrawl: the firecrawl-local binary (cloud off) when on PATH, else Docker
 webindex skill check|bundle|vendor|copy|doctor|init|repin|finish|recall
 webindex mcp [--transport http]       # the webindex_* tools over MCP; --public-only, --extract-root <dir> wall it in; --browser adds the browser tools
 webindex doctor [--json]
@@ -232,6 +232,16 @@ a site is, and a caller that enumerates should ask first.
 The keyless engines are the only rung that reaches the public internet without
 being asked to — the rest is localhost by default. `WEBINDEX_ENGINES=off` turns
 them off for sandboxes, test suites and air-gapped runs.
+
+**Firecrawl Local.** `firecrawl up` starts the `firecrawl-local` binary instead
+of the Docker stack when it is on PATH (`WEBINDEX_FIRECRAWL_ENGINE=local|docker|auto`
+chooses), with `FIRECRAWL_CLOUD=off`: left to its default, it passes search and
+pages it cannot load on to Firecrawl Cloud. Search never asks it. `crawl` hands
+it the walk, keeping this engine's rules — robots.txt read first and applied to
+every page it returns, the same delay between requests (so one page at a time on
+a real site: its speed is a localhost number) — but not the 3 × request ceiling,
+and pages come in the order they finished. `--cross-origin` and a URL policy
+(`mcp --public-only`) keep the walk built in.
 
 **Packages downloaded on first use.** Two extraction rungs run npm packages
 through `npx`, pinned to exact versions: `@firecrawl/pdf-inspector@1.27.1`

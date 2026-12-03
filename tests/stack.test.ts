@@ -1,4 +1,4 @@
-import { chmodSync, lchownSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lchownSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,10 +8,13 @@ import {
   SEARXNG_SETTINGS_YAML,
   SERVICE_PROFILES,
   STACK_SERVICES,
+  type LocalProbe,
   type StackDeps,
   type StackRun,
   ensureComposeMaterialized,
   embedModel,
+  firecrawlLocalPid,
+  firecrawlStackEngine,
   renderAsset,
   stackControl,
 } from "../src/stack.js";
@@ -486,5 +489,184 @@ describe("stackControl", () => {
   it("names the consumer's command, not the engine's", () => {
     const { deps } = fake({ missingDocker: true });
     expect(stackControl("searxng", "up", deps).message.startsWith("webindex-tests searxng:")).toBe(true);
+  });
+});
+
+// `firecrawl up|down|status` drives Firecrawl Local — one binary, no Docker —
+// when it is installed or chosen. Every host effect is faked: the spawn, the
+// HTTP probe of :3002, the signal and the process table.
+describe("stackControl with Firecrawl Local", () => {
+  const LOCAL = JSON.stringify({ status: "ok", engine: "firecrawl-local", version: "0.1.1" });
+  const pidFile = () => join(cacheDir(), "firecrawl-local", "serve.pid");
+
+  function local(
+    over: {
+      onPath?: boolean;
+      /** What /health answers before a start (one attempt), and after (the wait). */
+      before?: LocalProbe;
+      after?: LocalProbe;
+      root?: LocalProbe;
+      /** pid → command line of the running processes. */
+      procs?: Record<number, string>;
+    } = {},
+  ) {
+    const spawned: { cmd: string; args: string[]; env: NodeJS.ProcessEnv; logPath: string }[] = [];
+    const killed: number[] = [];
+    const probes: { url: string; waitMs: number }[] = [];
+    const docker: string[][] = [];
+    const procs: Record<number, string> = { ...over.procs };
+    const deps: StackDeps = {
+      has: (cmd) => (cmd === "firecrawl-local" ? over.onPath !== false : true),
+      run: (cmd, args) => {
+        docker.push([cmd, ...args]);
+        return { ok: true, stdout: "", stderr: "" };
+      },
+      spawnDetached: (cmd, args, opts) => {
+        spawned.push({ cmd, args, ...opts });
+        procs[4242] = "firecrawl-local serve --port 3002";
+        return { pid: 4242 };
+      },
+      probe: (url, waitMs) => {
+        probes.push({ url, waitMs });
+        if (url.endsWith("/")) return over.root;
+        return waitMs > 0 ? over.after : over.before;
+      },
+      kill: (pid) => {
+        killed.push(pid);
+        delete procs[pid];
+        return true;
+      },
+      commandOf: (pid) => procs[pid],
+    };
+    return { deps, spawned, killed, probes, docker };
+  }
+  const json = (body: string): LocalProbe => ({ status: 200, contentType: "application/json", body });
+
+  it("picks Firecrawl Local in auto when it is on PATH, and Docker when it is not", () => {
+    process.env[envName("FIRECRAWL_ENGINE")] = "auto";
+    expect(firecrawlStackEngine(local().deps)).toBe("local");
+    expect(firecrawlStackEngine(local({ onPath: false }).deps)).toBe("docker");
+    const viaDocker = local({ onPath: false });
+    stackControl("firecrawl", "status", viaDocker.deps);
+    expect(viaDocker.docker.some((c) => c.includes("ps"))).toBe(true);
+    process.env[envName("FIRECRAWL_ENGINE")] = "podman";
+    const bad = stackControl("firecrawl", "up", local().deps);
+    expect(bad.code).toBe(1);
+    expect(bad.message).toContain(`${envName("FIRECRAWL_ENGINE")}=podman is not one of auto, local, docker`);
+  });
+
+  it("starts it detached with the cloud off, keeps its pid, and waits for /health", () => {
+    process.env[envName("FIRECRAWL_ENGINE")] = "local";
+    const f = local({ after: json(LOCAL) });
+    const r = stackControl("firecrawl", "up", f.deps);
+    expect(r.code).toBe(0);
+    expect(f.spawned).toHaveLength(1);
+    expect(f.spawned[0]).toMatchObject({ cmd: "firecrawl-local", args: ["serve", "--port", "3002"] });
+    expect(f.spawned[0]!.env.FIRECRAWL_CLOUD).toBe("off");
+    expect(f.spawned[0]!.logPath).toBe(join(cacheDir(), "firecrawl-local", "serve.log"));
+    expect(readFileSync(pidFile(), "utf8").trim()).toBe("4242");
+    expect(f.probes.find((p) => p.waitMs > 0)?.url).toBe("http://127.0.0.1:3002/health");
+    expect(r.message).toContain("firecrawl-local 0.1.1 is up (:3002, pid 4242)");
+    expect(r.message).toContain("cloud:   off");
+    // No Docker anywhere near it.
+    expect(f.docker).toEqual([]);
+    rmSync(pidFile(), { force: true });
+  });
+
+  it("stops a start that never answered, and points at its log", () => {
+    process.env[envName("FIRECRAWL_ENGINE")] = "local";
+    const f = local({ after: undefined });
+    const r = stackControl("firecrawl", "up", f.deps);
+    expect(r.code).toBe(1);
+    expect(f.killed).toEqual([4242]);
+    expect(existsSync(pidFile())).toBe(false);
+    expect(r.message).toContain("serve.log");
+  });
+
+  it("says it is not installed rather than falling back to something else", () => {
+    process.env[envName("FIRECRAWL_ENGINE")] = "local";
+    const f = local({ onPath: false });
+    const r = stackControl("firecrawl", "up", f.deps);
+    expect(r.code).toBe(1);
+    expect(r.message).toContain("cargo install firecrawl-local");
+    expect(r.message).toContain(`${envName("FIRECRAWL_ENGINE")}=docker`);
+    expect(f.spawned).toEqual([]);
+  });
+
+  it("does not start a second one, and names the other engine when it holds the port", () => {
+    process.env[envName("FIRECRAWL_ENGINE")] = "local";
+    const running = local({ before: json(LOCAL) });
+    const again = stackControl("firecrawl", "up", running.deps);
+    expect(again.code).toBe(0);
+    expect(again.message).toContain("already up");
+    expect(again.message).toContain("not started by webindex-tests");
+    expect(running.spawned).toEqual([]);
+
+    const docker = local({
+      before: { status: 404, body: "Cannot GET /health", contentType: "text/html" },
+      root: { status: 200, body: "SCRAPERS-JS: Hello, world!", contentType: "text/plain" },
+    });
+    const held = stackControl("firecrawl", "up", docker.deps);
+    expect(held.code).toBe(1);
+    expect(held.message).toContain("held by the self-hosted Firecrawl (Docker)");
+    expect(held.message).toContain(`${envName("FIRECRAWL_ENGINE")}=docker webindex-tests firecrawl down`);
+    expect(docker.spawned).toEqual([]);
+
+    const app = local({
+      before: { status: 200, body: "<html>vite</html>", contentType: "text/html" },
+      root: { status: 200, body: "<html>vite</html>", contentType: "text/html" },
+    });
+    expect(stackControl("firecrawl", "up", app.deps).message).toContain("held by another program, not Firecrawl");
+  });
+
+  it("stops only the process it started, and only while that is still firecrawl-local", () => {
+    process.env[envName("FIRECRAWL_ENGINE")] = "local";
+    mkdirSync(dirname(pidFile()), { recursive: true });
+    writeFileSync(pidFile(), "777\n");
+    const ours = local({ procs: { 777: "/usr/local/bin/firecrawl-local serve --port 3002" } });
+    const r = stackControl("firecrawl", "down", ours.deps);
+    expect(r).toEqual({ message: "webindex-tests firecrawl: stopped firecrawl-local (pid 777).", code: 0 });
+    expect(ours.killed).toEqual([777]);
+    expect(existsSync(pidFile())).toBe(false);
+
+    // The pid now belongs to another program: never signalled, file dropped.
+    writeFileSync(pidFile(), "778\n");
+    const reused = local({ procs: { 778: "/usr/bin/vim" } });
+    expect(stackControl("firecrawl", "down", reused.deps).message).toContain("not running");
+    expect(reused.killed).toEqual([]);
+    expect(existsSync(pidFile())).toBe(false);
+
+    // One somebody else started is theirs to stop.
+    const theirs = local({ before: json(LOCAL) });
+    const t = stackControl("firecrawl", "down", theirs.deps);
+    expect(t.code).toBe(1);
+    expect(t.message).toContain("was not started by webindex-tests");
+    expect(theirs.killed).toEqual([]);
+  });
+
+  it("reports what answers on the port, and whether its cloud is known to be off", () => {
+    process.env[envName("FIRECRAWL_ENGINE")] = "local";
+    expect(stackControl("firecrawl", "status", local().deps)).toEqual({ message: "webindex-tests firecrawl: firecrawl-local is not running.", code: 0 });
+    mkdirSync(dirname(pidFile()), { recursive: true });
+    writeFileSync(pidFile(), "900\n");
+    const ours = local({ before: json(LOCAL), procs: { 900: "firecrawl-local serve --port 3002" } });
+    expect(firecrawlLocalPid(ours.deps)).toBe(900);
+    const s = stackControl("firecrawl", "status", ours.deps);
+    expect(s.code).toBe(0);
+    expect(s.message).toContain("firecrawl-local 0.1.1 answering at http://127.0.0.1:3002 — started by webindex-tests (pid 900), cloud off");
+    // A Local this engine started is still the one `down` must reach, even
+    // with the binary gone from PATH.
+    process.env[envName("FIRECRAWL_ENGINE")] = "auto";
+    expect(firecrawlStackEngine(local({ onPath: false, procs: { 900: "firecrawl-local serve" } }).deps)).toBe("local");
+    rmSync(pidFile(), { force: true });
+  });
+
+  it("leaves `stack` and combinations on Docker", () => {
+    process.env[envName("FIRECRAWL_ENGINE")] = "local";
+    const f = local({ after: json(LOCAL) });
+    expect(stackControl("all", "status", f.deps).code).toBe(0);
+    expect(f.spawned).toEqual([]);
+    expect(f.probes).toEqual([]);
+    expect(f.docker.some((c) => c.includes("ps"))).toBe(true);
   });
 });

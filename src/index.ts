@@ -71,12 +71,16 @@ export * from "./fetch.js";
 // `format: "markdown"` fetch has one shape whichever extractor ran.
 export { htmlToMarkdown, type MarkdownOptions } from "./markdown.js";
 
-// The Firecrawl CLIENT — probe, scrape, search. The discovery *backend* built
-// on top of it stays with the consumer until the discovery layer moves.
+// The Firecrawl CLIENT — probe, scrape, search, and which engine answers
+// (self-hosted or Firecrawl Local, whose crawl jobs `crawlSite` hands a walk
+// to). The discovery *backend* built on top of it stays with the consumer
+// until the discovery layer moves.
 export {
   apiPrefix,
+  engineFromHealth,
   FIRECRAWL_DEFAULT_BASE,
   firecrawlBase,
+  firecrawlEngine,
   firecrawlIsExplicit,
   looksLikeFirecrawl,
   mapScrapeResponse,
@@ -84,8 +88,12 @@ export {
   mapSearchResponse,
   probeFirecrawl,
   resetFirecrawlProbeCache,
+  runFirecrawlCrawl,
   scrapeViaFirecrawl,
   searchViaFirecrawl,
+  type FirecrawlCrawlDoc,
+  type FirecrawlCrawlRun,
+  type FirecrawlEngine,
   type FirecrawlHit,
   type FirecrawlOptions,
   type FirecrawlScrape,

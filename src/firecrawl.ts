@@ -1,5 +1,5 @@
 import { brand, env, envName } from "./brand.js";
-import { cleanInline, httpJson, readCappedBytes } from "./fetch.js";
+import { cleanInline, httpJson, readCappedBytes, sleep } from "./fetch.js";
 import { baseLang, resolveRegion } from "./locale.js";
 import { trimTrailing } from "./trim.js";
 
@@ -124,6 +124,7 @@ const probeCache = new ProbeMemo();
  */
 export function resetFirecrawlProbeCache(): void {
   probeCache.clear();
+  engineCache.clear();
 }
 
 /**
@@ -139,6 +140,229 @@ export function resetFirecrawlProbeCache(): void {
  */
 export function markFirecrawlDown(base: string): void {
   for (const explicit of [true, false]) probeCache.markDown(`${base}|${explicit}`);
+  // What comes back on that port may be the other engine: `firecrawl down`
+  // with one, `firecrawl up` with the other.
+  engineCache.delete(base);
+}
+
+// ── Which Firecrawl answers: self-hosted, or Firecrawl Local ────────────────
+
+/**
+ * Which server answers at a Firecrawl base.
+ *
+ * Firecrawl Local (`firecrawl-local serve`, one Rust binary) speaks the same v2
+ * API as the self-hosted Docker stack for scrape, map and crawl, and differs
+ * where it matters to us: every other `/v2/*` route — `/v2/search` first —
+ * is passed on to Firecrawl Cloud unless it was started with
+ * `FIRECRAWL_CLOUD=off`, and its crawl is fast enough to be worth handing a
+ * whole site walk to.
+ */
+export type FirecrawlEngine = { kind: "firecrawl-local"; version?: string } | { kind: "self-hosted" };
+
+/**
+ * PURE: read a `GET /health` answer. Firecrawl Local says
+ * `{"status":"ok","engine":"firecrawl-local","version":"0.1.1"}`; anything
+ * else — the self-hosted stack's own answer, a 404, a proxy page — is not it.
+ * Exported for unit tests and for the stack, which asks the same question of
+ * whatever holds the port before starting a server on it.
+ */
+export function engineFromHealth(body: unknown): FirecrawlEngine {
+  let json: unknown = body;
+  if (typeof body === "string") {
+    try {
+      json = JSON.parse(body);
+    } catch {
+      return { kind: "self-hosted" };
+    }
+  }
+  const o = json && typeof json === "object" && !Array.isArray(json) ? (json as Record<string, unknown>) : {};
+  if (o.engine !== "firecrawl-local") return { kind: "self-hosted" };
+  return { kind: "firecrawl-local", ...(typeof o.version === "string" && o.version ? { version: o.version } : {}) };
+}
+
+// One verdict per base. A real answer is kept for the process, like an "up"
+// probe; a /health that did not answer at all is kept only as long as a
+// "down" probe, so a Local started a moment later is recognised as itself.
+const engineCache = new Map<string, { verdict: Promise<FirecrawlEngine>; failedAt?: number }>();
+
+/**
+ * Which Firecrawl answers at `base`: `GET {base}/health`, one attempt, the
+ * probe's 2 s ceiling, memoised per base and forgotten by
+ * `resetFirecrawlProbeCache` and `markFirecrawlDown`. Never throws.
+ *
+ * Asked only of a base the availability probe already found up, so "it did
+ * not answer /health" reads as the self-hosted stack — the engine whose
+ * behaviour is the default everywhere else.
+ */
+export function firecrawlEngine(base: string): Promise<FirecrawlEngine> {
+  const hit = engineCache.get(base);
+  if (hit && (hit.failedAt === undefined || Date.now() - hit.failedAt < PROBE_DOWN_TTL_MS)) return hit.verdict;
+  const entry: { verdict?: Promise<FirecrawlEngine>; failedAt?: number } = {};
+  // Registered before the request leaves, so a fetch that fails at once still
+  // finds its own entry to mark.
+  engineCache.set(base, entry as { verdict: Promise<FirecrawlEngine> });
+  entry.verdict = (async (): Promise<FirecrawlEngine> => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${base}/health`, { signal: ctrl.signal, headers: authHeaders() });
+      const body = await readCappedBytes(res, PROBE_BODY_BYTES).then(
+        (b) => b.toString("utf8"),
+        () => "",
+      );
+      return engineFromHealth(body);
+    } catch {
+      entry.failedAt = Date.now();
+      return { kind: "self-hosted" };
+    } finally {
+      clearTimeout(t);
+    }
+  })();
+  return entry.verdict;
+}
+
+// ── Handing a crawl to Firecrawl Local ──────────────────────────────────────
+
+/** One finished page of a Firecrawl Local crawl, as `runFirecrawlCrawl` hands it over. */
+export interface FirecrawlCrawlDoc {
+  /** The page, or null when Local returned no markdown for it. */
+  page: FirecrawlScrape | null;
+  /** The URL Local was asked for, whatever came back. */
+  asked?: string;
+  /** Absolute links Local found on the page (`formats: ["links"]`). */
+  links: string[];
+}
+
+/** How a Firecrawl Local crawl job ended. */
+export interface FirecrawlCrawlRun {
+  /**
+   * Whether a job was created. False: nothing was crawled — `status` is the
+   * HTTP status of the refusal (0 when nothing answered) and `why` the reason.
+   */
+  started: boolean;
+  /** HTTP status of the POST that was refused. Only when `started` is false. */
+  status?: number;
+  /**
+   * The job's own end (`completed`, `failed`, `cancelled`), or ours: `aborted`
+   * by the caller's signal, `stalled` past the time budget, `lost` when the
+   * server stopped answering. The last three cancel the job before returning.
+   */
+  end?: "completed" | "failed" | "cancelled" | "aborted" | "stalled" | "lost";
+  /** Pages handed to `onDoc`. */
+  docs: number;
+  /** The job's `errors`: one per page that failed, or the job's own failure. */
+  errors: { url?: string; error: string }[];
+  why?: string;
+}
+
+// The status of a running job is polled this often. Local finishes a 100-page
+// localhost site in about half a second, so a slower beat would be most of the
+// wait; a faster one buys nothing on a real site, where politeness sets the pace.
+const CRAWL_POLL_MS = 250;
+// A job's status carries every page it has produced so far, markdown included,
+// on every poll. Far above httpJson's 4 MB default, which a few hundred pages
+// would cross; below what a process should hold for one crawl.
+const CRAWL_STATUS_MAX_BYTES = 256 * 1024 * 1024;
+const CRAWL_START_TIMEOUT_MS = 15_000;
+const CRAWL_CANCEL_TIMEOUT_MS = 5_000;
+
+/**
+ * Run one crawl job on Firecrawl Local: `POST {base}/v2/crawl` with `body`, then
+ * `GET {base}/v2/crawl/{id}` every 250 ms, handing each new page to `onDoc` in
+ * the order Local finished them. The job's `data` only grows, so a page is new
+ * when its index is past the last one handed over.
+ *
+ * Bounded twice: `stallMs` without a new page, and `timeoutMs` in all. Either,
+ * the caller's `signal`, or a server that stops answering cancels the job with
+ * `DELETE {base}/v2/crawl/{id}` — Local keeps crawling a job nobody polls
+ * until it ends, and a caller that gave up must not leave a site being walked
+ * for it. Never throws.
+ *
+ * Talks to `/v2` only: Local has no `/v1`, and a crawl is never sent to a base
+ * `firecrawlEngine` has not recognised as Local.
+ */
+export async function runFirecrawlCrawl(
+  base: string,
+  body: Record<string, unknown>,
+  opts: { onDoc: (doc: FirecrawlCrawlDoc) => void | Promise<void>; signal?: AbortSignal; stallMs: number; timeoutMs: number; pollMs?: number },
+): Promise<FirecrawlCrawlRun> {
+  const headers = authHeaders();
+  const errors: FirecrawlCrawlRun["errors"] = [];
+  const started = await httpJson("POST", `${base}/v2/crawl`, body, { timeoutMs: CRAWL_START_TIMEOUT_MS, retries: 0, headers, signal: opts.signal });
+  const id = typeof started.data?.id === "string" ? started.data.id : "";
+  if (!started.ok || !id || started.data?.success === false) {
+    if (!started.status && started.error !== "cancelled") markFirecrawlDown(base);
+    const reason = serverReason(started.data) ?? started.error;
+    return { started: false, status: started.status, docs: 0, errors, ...(reason ? { why: reason } : {}) };
+  }
+
+  const job = `${base}/v2/crawl/${encodeURIComponent(id)}`;
+  const cancel = async (): Promise<void> => {
+    // No signal: this is the one request that must go out after a cancel.
+    await httpJson("DELETE", job, undefined, { timeoutMs: CRAWL_CANCEL_TIMEOUT_MS, retries: 0, headers });
+  };
+  const t0 = Date.now();
+  let lastNew = t0;
+  let handed = 0;
+  const readErrors = (raw: unknown): void => {
+    errors.length = 0;
+    if (!Array.isArray(raw)) return;
+    for (const e of raw) {
+      if (!e || typeof e !== "object") continue;
+      const msg = cleanInline(String((e as { error?: unknown }).error ?? (e as { code?: unknown }).code ?? "failed")).slice(0, 200);
+      const url = (e as { url?: unknown }).url;
+      errors.push({ ...(typeof url === "string" && url ? { url } : {}), error: msg });
+    }
+  };
+  const done = (end: NonNullable<FirecrawlCrawlRun["end"]>, why?: string): FirecrawlCrawlRun => ({
+    started: true,
+    end,
+    docs: handed,
+    errors,
+    ...(why ? { why } : {}),
+  });
+
+  for (;;) {
+    if (opts.signal?.aborted) {
+      await cancel();
+      return done("aborted");
+    }
+    const r = await httpJson("GET", job, undefined, {
+      timeoutMs: CRAWL_START_TIMEOUT_MS,
+      retries: 1,
+      headers,
+      signal: opts.signal,
+      maxBytes: CRAWL_STATUS_MAX_BYTES,
+    });
+    if (opts.signal?.aborted) {
+      await cancel();
+      return done("aborted");
+    }
+    if (!r.ok || !r.data || typeof r.data !== "object") {
+      // Nothing answered: the server went away, and with it the job.
+      if (!r.status) markFirecrawlDown(base);
+      else await cancel();
+      return done("lost", r.status ? `HTTP ${r.status}${serverReason(r.data) ? `: ${serverReason(r.data)}` : ""}` : (r.error ?? "no response"));
+    }
+    const data: unknown[] = Array.isArray(r.data.data) ? r.data.data : [];
+    for (; handed < data.length; handed++) {
+      const raw = data[handed] as any;
+      const links = Array.isArray(raw?.links) ? raw.links.filter((l: unknown): l is string => typeof l === "string") : [];
+      const asked = typeof raw?.metadata?.sourceURL === "string" ? raw.metadata.sourceURL : undefined;
+      await opts.onDoc({ page: mapScrapeResponse({ success: true, data: raw }), ...(asked ? { asked } : {}), links });
+      lastNew = Date.now();
+    }
+    readErrors(r.data.errors);
+    const status = String(r.data.status ?? "");
+    if (status === "completed" || status === "failed" || status === "cancelled") return done(status);
+    const now = Date.now();
+    if (now - lastNew > opts.stallMs || now - t0 > opts.timeoutMs) {
+      await cancel();
+      const stalled = now - lastNew > opts.stallMs;
+      return done("stalled", stalled ? `no new page for ${Math.round(opts.stallMs / 1000)} s` : `still running after ${Math.round(opts.timeoutMs / 1000)} s`);
+    }
+    await sleep(opts.pollMs ?? CRAWL_POLL_MS, opts.signal);
+  }
 }
 
 /**
@@ -383,13 +607,21 @@ export async function searchViaFirecrawl(
 ): Promise<{
   hits?: FirecrawlHit[];
   why?: string;
-  /** When it produced no hit list: the HTTP status that ended it, 0 when nothing answered. Absent when disabled. */
+  /** When it produced no hit list: the HTTP status that ended it, 0 when nothing answered. Absent when disabled, and when the instance is Firecrawl Local (not asked: it has no local search). */
   status?: number;
 }> {
   const base = firecrawlBase(opts);
   if (!base) return { why: `Firecrawl disabled (--firecrawl off / ${envName("FIRECRAWL")}=off). Skipping.` };
   if (!(await probeFirecrawl(base, firecrawlIsExplicit(opts)))) {
     return { why: `Firecrawl not reachable at ${base} (bring it up with \`${brand().cli} firecrawl up\`). Skipping.`, status: 0 };
+  }
+  // Firecrawl Local has no search of its own: it passes /v2/search on to
+  // Firecrawl Cloud, with an install id, unless it was started with the cloud
+  // off — and then it answers 501. Either way nothing local is lost by not
+  // asking, and the request is never sent. No status: the instance is fine, so
+  // nothing may mark it down — it still scrapes and crawls.
+  if ((await firecrawlEngine(base)).kind === "firecrawl-local") {
+    return { why: `Firecrawl Local at ${base} has no local search (it would pass the query on to Firecrawl Cloud). Skipping.` };
   }
   // Firecrawl takes an integer 1–100 and answers anything else with a 400.
   const n = Number.isFinite(limit) ? Math.min(100, Math.max(1, Math.trunc(limit))) : 10;

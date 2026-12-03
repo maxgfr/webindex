@@ -26,7 +26,17 @@ import { mapLimit } from "./pool.js";
 import { dropElements, htmlAttributes, RAW_TEXT_ELEMENTS } from "./html.js";
 import { documentBaseUrl } from "./markdown.js";
 import { fetchRobots, isAllowed, type Robots } from "./robots.js";
+import { escapeRegExp } from "./text.js";
 import { canonicalizeUrl } from "./url.js";
+import {
+  type FirecrawlCrawlDoc,
+  type FirecrawlOptions,
+  firecrawlBase,
+  firecrawlEngine,
+  firecrawlIsExplicit,
+  probeFirecrawl,
+  runFirecrawlCrawl,
+} from "./firecrawl.js";
 
 // ── Per-host politeness ─────────────────────────────────────────────────────
 
@@ -144,7 +154,7 @@ export function backOffHost(url: string, ms: number, now: number = Date.now()): 
 
 // ── Walking a site ──────────────────────────────────────────────────────────
 
-export interface CrawlOptions {
+export interface CrawlOptions extends FirecrawlOptions {
   /**
    * Ceiling on pages RETURNED. Required in spirit; defaulted low on purpose.
    *
@@ -157,7 +167,8 @@ export interface CrawlOptions {
   /**
    * Ceiling on page REQUESTS, failed ones included (default 3 × maxPages).
    * robots.txt and sitemap reads are not counted here: they are bounded on
-   * their own, one per origin and a few documents.
+   * their own, one per origin and a few documents. Firecrawl Local cannot be
+   * held to it, so a finite one set here keeps the walk built in.
    */
   maxRequests?: number;
   /**
@@ -192,8 +203,9 @@ export interface CrawlOptions {
   delayMs?: number;
   /**
    * Called as each page lands, so a caller can stream rather than wait for the
-   * whole walk. Fires in frontier order — the same order as `pages` — however
-   * the fetches interleaved.
+   * whole walk. Fires in the same order as `pages`: frontier order on the
+   * built-in walk, however the fetches interleaved; the order pages finished
+   * when Firecrawl Local walked the site (see crawlSite).
    */
   onPage?(page: CrawledPage): void;
   /**
@@ -361,6 +373,255 @@ function whole(n: number | undefined, fallback: number, min: number): number {
 
 const seconds = (ms: number) => `${ms / 1000} s`;
 
+// ── Handing the walk to Firecrawl Local ─────────────────────────────────────
+
+/**
+ * The Firecrawl Local instance this crawl may be handed to, or undefined when
+ * the built-in walk must do it. Only the bounds Local can keep qualify: no
+ * cross-origin walk (it reads robots.txt for the seed's origin only), no
+ * caller policy (it follows links and redirects no hook reaches), a finite
+ * page budget, and no request ceiling of the caller's own.
+ */
+async function localCrawlTarget(opts: CrawlOptions, maxPages: number): Promise<{ base: string; version?: string } | undefined> {
+  if (opts.crossOrigin || opts.authorizeUrl || opts.signal?.aborted || !Number.isFinite(maxPages)) return undefined;
+  if (typeof opts.maxRequests === "number" && Number.isFinite(opts.maxRequests)) return undefined;
+  const base = firecrawlBase(opts);
+  if (!base || !(await probeFirecrawl(base, firecrawlIsExplicit(opts)))) return undefined;
+  const engine = await firecrawlEngine(base);
+  if (engine.kind !== "firecrawl-local") return undefined;
+  return { base, ...(engine.version ? { version: engine.version } : {}) };
+}
+
+/**
+ * robots.txt Disallow rules as the path regexes Local's `excludePaths` takes,
+ * so it does not fetch what we would refuse — its own robots.txt reading is
+ * for its own agent token, `FirecrawlLocal`, not ours. Only when the group has
+ * no Allow rule: an Allow carves an exception a list of exclusions cannot say,
+ * and those pages are judged again when they come back anyway.
+ */
+function robotsExcludes(robots: Robots): string[] {
+  if (robots.rules.some((r) => r.allow)) return [];
+  return robots.rules
+    .filter((r) => r.path !== "")
+    .map((r) => {
+      const anchored = r.path.endsWith("$");
+      const body = (anchored ? r.path.slice(0, -1) : r.path).split("*").map(escapeRegExp).join(".*");
+      return `^${body}${anchored ? "$" : ""}`;
+    });
+}
+
+interface HandOff {
+  base: string;
+  version?: string;
+  opts: CrawlOptions;
+  maxPages: number;
+  maxDepth: number;
+  prefix?: string;
+  section: string;
+  seedOrigin: string;
+  robots: Robots;
+  delayMs: number;
+  robotsFor: (url: string) => Promise<Robots>;
+}
+
+type HandOffResult = { pages: CrawledPage[]; pending: string[]; disallowed: string[]; notes: string[]; origin: string } | { fallback?: string };
+
+/** Links as linksFrom gives them: absolute http(s), no fragment, each page once. */
+function cleanLinks(raw: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const href of raw) {
+    try {
+      const u = new URL(href);
+      if (u.protocol !== "http:" && u.protocol !== "https:") continue;
+      u.hash = "";
+      const canon = canonicalizeUrl(u.href);
+      if (seen.has(canon)) continue;
+      seen.add(canon);
+      out.push(u.href);
+    } catch {
+      /* not a link */
+    }
+  }
+  return out;
+}
+
+/**
+ * Walk the site on Firecrawl Local, under this crawl's rules. Returns the walk,
+ * or `{ fallback }` when it produced nothing and the built-in walk should run —
+ * with a note only when Local was reached, since an instance that vanished
+ * between the probe and the POST is the same as no instance.
+ */
+async function handOffToLocal(seed: string, h: HandOff): Promise<HandOffResult> {
+  const { opts, maxPages, maxDepth, prefix } = h;
+  const ignoreRobots = opts.ignoreRobots === true || envFlag("NO_ROBOTS");
+  // The sitemap seeds Local's frontier ahead of the seed's links, and Local
+  // can narrow it only by `includePaths` — which would narrow the links too.
+  // So a seed below the root with no prefix goes without it, rather than spend
+  // the budget aimed at /docs/ on the shop. A depth-0 or one-page walk has no
+  // room for it, as on the built-in walk.
+  const wantSitemap = opts.useSitemap !== false && maxDepth > 0 && maxPages > 1 && (prefix !== undefined || h.section === "/");
+  const excludes = ignoreRobots ? [] : robotsExcludes(h.robots);
+  const body: Record<string, unknown> = {
+    url: seed,
+    limit: maxPages,
+    ...(Number.isFinite(maxDepth) ? { maxDiscoveryDepth: maxDepth } : {}),
+    ...(prefix ? { includePaths: [`^${escapeRegExp(prefix)}`] } : {}),
+    ...(excludes.length ? { excludePaths: excludes } : {}),
+    // Local's own scope keeps a walk under the seed's directory; ours does not
+    // (only `prefix` narrows it), so its scope is the whole origin and the
+    // prefix goes in `includePaths`, which it does not apply to the seed.
+    crawlEntireDomain: true,
+    sitemap: wantSitemap ? "include" : "skip",
+    ignoreRobotsTxt: ignoreRobots,
+    // Any `delay` at all, 0 included, makes Local fetch one page at a time, so
+    // none is sent when there is none to wait.
+    ...(h.delayMs > 0 ? { delay: h.delayMs } : {}),
+    maxConcurrency: crawlConcurrency(),
+    scrapeOptions: { formats: ["markdown", "links"], onlyMainContent: true },
+  };
+
+  const pages: CrawledPage[] = [];
+  const notes: string[] = [];
+  const disallowed: string[] = [];
+  const refused = new Set<string>();
+  const disallow = (url: string): void => {
+    if (refused.has(url)) return;
+    refused.add(url);
+    disallowed.push(url);
+  };
+  const seedCanon = canonicalizeUrl(seed);
+  let origin = h.seedOrigin;
+  // Until the seed's own page is in, which origin the walk is on is not
+  // settled (it moves when the seed redirects), so pages wait for it.
+  let settled = false;
+  const held: FirecrawlCrawlDoc[] = [];
+  const read = new Set<string>();
+  // The shortest link path known to each URL: what `depth` is, computed from
+  // the pages already in. A parent always finishes before Local enqueues its
+  // children, so it is known when they arrive.
+  const linkDepth = new Map<string, number>();
+  // In-scope links of pages that could still lead further: what the walk would
+  // have queued, so what is left of it is `pending`.
+  const queued = new Map<string, string>();
+  const inScope = (url: string): boolean => {
+    if (!sameOrigin(url, origin)) return false;
+    const path = pathOf(url);
+    return (!prefix || path.startsWith(prefix)) && !NOT_A_PAGE_RE.test(path);
+  };
+
+  const take = async (doc: FirecrawlCrawlDoc, isSeed: boolean): Promise<void> => {
+    const asked = doc.asked;
+    if (!doc.page) {
+      notes.push(`${asked ?? "a page"}: Firecrawl Local returned no readable text.`);
+      return;
+    }
+    const url = doc.page.finalUrl ?? doc.page.sourceURL ?? asked;
+    if (!url) return;
+    if (!isSeed && !sameOrigin(url, origin)) {
+      notes.push(`${url}: destination is outside the crawl origin.`);
+      return;
+    }
+    if (!ignoreRobots && !isAllowed(await h.robotsFor(url), url)) {
+      disallow(url);
+      return;
+    }
+    const canon = canonicalizeUrl(url);
+    if (read.has(canon)) {
+      notes.push(`${asked ?? url} redirected to ${url}, already read.`);
+      return;
+    }
+    if (pages.length >= maxPages) return;
+    read.add(canon);
+    queued.delete(canon);
+    if (asked) queued.delete(canonicalizeUrl(asked));
+    // Known by no page in: a sitemap entry, which the built-in walk seeds at 1.
+    const known = [linkDepth.get(canon), asked ? linkDepth.get(canonicalizeUrl(asked)) : undefined].filter((d): d is number => d !== undefined);
+    const depth = isSeed ? 0 : known.length ? Math.min(...known) : 1;
+    const links = cleanLinks(doc.links);
+    for (const link of links) {
+      const c = canonicalizeUrl(link);
+      if (depth + 1 < (linkDepth.get(c) ?? Number.POSITIVE_INFINITY)) linkDepth.set(c, depth + 1);
+      if (depth < maxDepth && !read.has(c) && inScope(link)) queued.set(c, link);
+    }
+    const page: CrawledPage = {
+      url,
+      depth,
+      ...(doc.page.title ? { title: doc.page.title } : {}),
+      text: doc.page.markdown,
+      extractor: "firecrawl-local",
+      links,
+    };
+    pages.push(page);
+    opts.onPage?.(page);
+  };
+
+  const settle = async (): Promise<void> => {
+    settled = true;
+    for (const doc of held.splice(0)) await take(doc, false);
+  };
+
+  const run = await runFirecrawlCrawl(h.base, body, {
+    signal: opts.signal,
+    // A real site at one request per `delayMs` takes that long per page; a
+    // minute and a half with nothing new is a job that is not coming back.
+    stallMs: Math.max(90_000, 3 * h.delayMs + 60_000),
+    timeoutMs: 60_000 + maxPages * (h.delayMs + 30_000),
+    onDoc: async (doc) => {
+      const isSeed = !settled && doc.asked !== undefined && canonicalizeUrl(doc.asked) === seedCanon;
+      if (isSeed) {
+        const landed = doc.page?.finalUrl;
+        const moved = landed ? originOf(landed) : undefined;
+        if (moved && moved !== origin) {
+          origin = moved;
+          notes.push(`the seed redirected to ${landed}, so the walk stays on ${moved}.`);
+        }
+        await take(doc, true);
+        await settle();
+        return;
+      }
+      if (!settled) held.push(doc);
+      else await take(doc, false);
+    },
+  });
+  if (!settled) await settle();
+
+  if (!run.started) {
+    // Status 0: nothing answered the POST, which is no instance at all.
+    if (opts.signal?.aborted || !run.status) return {};
+    return { fallback: `Firecrawl Local at ${h.base} refused the crawl (HTTP ${run.status}${run.why ? `: ${run.why}` : ""}) — walked the site without it.` };
+  }
+
+  const failures = run.errors.map((e) => (e.url ? `${e.url}: ${e.error}` : `Firecrawl Local: ${e.error}`));
+  if (!pages.length && run.end !== "aborted") {
+    const why = run.why ?? (failures.length ? failures.slice(0, 3).join("; ") : `the job ended ${run.end} with no page`);
+    return { fallback: `Firecrawl Local at ${h.base} produced no page (${why}) — walked the site without it.` };
+  }
+
+  const lead = `walked by Firecrawl Local${h.version ? ` ${h.version}` : ""} at ${h.base}, ${h.delayMs > 0 ? `one request at a time, ${h.delayMs} ms apart` : `${crawlConcurrency()} requests in flight`}.`;
+  notes.unshift(lead);
+  notes.push(...failures);
+
+  // What the walk found and never read. When the job ran to its end under the
+  // budget, an unread link our robots.txt refuses is one the walk was kept away
+  // from (excludePaths), which is what `disallowed` reports; otherwise nothing
+  // is judged that was never going to be fetched.
+  const ranOut = pages.length >= maxPages || run.end !== "completed";
+  const home = ignoreRobots ? undefined : await h.robotsFor(origin);
+  const pending: string[] = [];
+  for (const url of queued.values()) {
+    if (!ranOut && home && !isAllowed(home, url)) disallow(url);
+    else pending.push(url);
+  }
+  const left = pending.length ? ` with ${pending.length} URL(s) still queued` : "";
+  if (run.end === "aborted") notes.push(`cancelled after ${pages.length} page(s) from Firecrawl Local.`);
+  else if (run.end === "stalled") notes.push(`Firecrawl Local's crawl was cancelled: ${run.why ?? "it ran too long"}${left}.`);
+  else if (run.end === "lost") notes.push(`Firecrawl Local stopped answering (${run.why ?? "no response"}) after ${pages.length} page(s)${left}.`);
+  else if (run.end === "cancelled") notes.push(`Firecrawl Local's crawl was cancelled by someone else after ${pages.length} page(s)${left}.`);
+  else if (pages.length >= maxPages && pending.length) notes.push(`stopped at the ${maxPages}-page budget${left}.`);
+  return { pages, pending, disallowed, notes, origin };
+}
+
 /**
  * Walk a site from a seed, breadth-first.
  *
@@ -383,6 +644,29 @@ const seconds = (ms: number) => `${ms / 1000} s`;
  * ones a reader would have reached first — rather than one deep spur. Each
  * depth is fetched as one wave with `crawlConcurrency()` pages in flight, and
  * `pages` keeps frontier order regardless of which answer came back first.
+ *
+ * When the Firecrawl instance is Firecrawl Local (`firecrawlEngine`), the walk
+ * is handed to its `/v2/crawl` instead, with the same bounds and the same
+ * politeness: our robots.txt is read first and decides the seed, a Crawl-delay
+ * over the ceiling still stops it, and Local is told to wait the delay this walk
+ * would (`delayMs`, else the Crawl-delay, else `hostDelayMs()`) — which makes it
+ * fetch one page at a time. Every page it returns is judged again against our
+ * robots.txt and the crawl's origin. Pages come back as Local's main-content
+ * Markdown, with `extractor: "firecrawl-local"`. What differs, and is kept:
+ *   - Local has no request ceiling: a failed page costs it nothing, so the
+ *     3 × maxPages bound is not enforced (a finite `maxRequests` set by the
+ *     caller keeps the walk built in);
+ *   - `pages` and `onPage` follow the order pages finished, not frontier order,
+ *     and `depth` is the shortest link path among the pages returned (1 for a
+ *     page reached only from the sitemap);
+ *   - Local skips PDFs and office documents, which the built-in walk reads;
+ *   - a seed below the root with no `prefix` is walked without its sitemap,
+ *     which Local cannot narrow to the seed's section.
+ * It is not used with `crossOrigin` (Local reads robots.txt for the seed's
+ * origin only) nor with `authorizeUrl` (Local follows links and redirects no
+ * hook of ours reaches — the reason a guarded fetch never uses Firecrawl). A
+ * job Local refuses, or that ends with no page, falls back to the built-in walk
+ * with a note.
  */
 export async function crawlSite(seed: string, opts: CrawlOptions = {}): Promise<CrawlResult> {
   const maxPages = whole(opts.maxPages, 20, 1);
@@ -469,6 +753,47 @@ export async function crawlSite(seed: string, opts: CrawlOptions = {}): Promise<
   const robots = await robotsFor(seed);
   if (!opts.ignoreRobots && robots.unreachable) return { pages, pending: [seed], disallowed, notes: [...notes, unreachable(seedOrigin, robots)] };
   if (refusesDelay(seed, robots)) return { pages, pending: [seed], disallowed, notes };
+
+  // What governed the walk goes first in the notes: it is read against
+  // everything below it. Built once the walk is over, for whichever walked it.
+  const policyNotes = async (): Promise<string[]> => {
+    const policy: string[] = [];
+    if (opts.ignoreRobots) policy.push("robots.txt was not consulted (ignoreRobots) — only correct on a site you own.");
+    else if (envFlag("NO_ROBOTS")) policy.push(`robots.txt was not consulted (${envName("NO_ROBOTS")}) — only correct on a site you own.`);
+    else {
+      const home = await robotsFor(origin);
+      if (home.unreachable) policy.push(unreachable(origin, home));
+      else if (home.absent) policy.push(`no robots.txt${home.status ? ` (HTTP ${home.status})` : ""} — nothing was refused, but nothing was granted either.`);
+      if (home.crawlDelayMs && delayOverride === undefined && home.crawlDelayMs <= ceiling)
+        policy.push(`honouring the declared Crawl-delay of ${home.crawlDelayMs}ms.`);
+    }
+    return policy;
+  };
+
+  // Firecrawl Local walks the site instead when it can be held to the same
+  // rules; the seed itself must be one our robots.txt allows, or the built-in
+  // walk says so in its own words.
+  const local = await localCrawlTarget(opts, maxPages);
+  if (local && (opts.ignoreRobots || isAllowed(robots, seed))) {
+    const handed = await handOffToLocal(seed, {
+      ...local,
+      opts,
+      maxPages,
+      maxDepth,
+      prefix,
+      section,
+      seedOrigin,
+      robots,
+      delayMs: delayFor(robots),
+      robotsFor,
+    });
+    if ("pages" in handed) {
+      origin = handed.origin;
+      for (const url of handed.disallowed) disallow(url);
+      return { pages: handed.pages, pending: handed.pending, disallowed, notes: [...(await policyNotes()), ...notes, ...handed.notes] };
+    }
+    if (handed.fallback) notes.push(handed.fallback);
+  }
 
   // This runs before the initial request and before each redirect, so a
   // permitted URL cannot redirect the crawler outside its origin or into a
@@ -737,17 +1062,5 @@ export async function crawlSite(seed: string, opts: CrawlOptions = {}): Promise<
   else if (budgetStopped && pending.length) notes.push(`stopped at the ${maxPages}-page budget${queued}.`);
   if (skippedFiles) notes.push(`skipped ${skippedFiles} link(s) to images, media, fonts or archives without fetching them.`);
 
-  // What governed the walk goes first: it is read against everything below it.
-  const policy: string[] = [];
-  if (opts.ignoreRobots) policy.push("robots.txt was not consulted (ignoreRobots) — only correct on a site you own.");
-  else if (envFlag("NO_ROBOTS")) policy.push(`robots.txt was not consulted (${envName("NO_ROBOTS")}) — only correct on a site you own.`);
-  else {
-    const home = await robotsFor(origin);
-    if (home.unreachable) policy.push(unreachable(origin, home));
-    else if (home.absent) policy.push(`no robots.txt${home.status ? ` (HTTP ${home.status})` : ""} — nothing was refused, but nothing was granted either.`);
-    if (home.crawlDelayMs && delayOverride === undefined && home.crawlDelayMs <= ceiling)
-      policy.push(`honouring the declared Crawl-delay of ${home.crawlDelayMs}ms.`);
-  }
-
-  return { pages, pending, disallowed, notes: [...policy, ...notes] };
+  return { pages, pending, disallowed, notes: [...(await policyNotes()), ...notes] };
 }
