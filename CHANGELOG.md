@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.41.1](https://github.com/maxgfr/webindex/compare/v1.41.0...v1.41.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **fetch:** use Firecrawl Local only to rescue a page the built-in reader could not read ([5649728](https://github.com/maxgfr/webindex/commit/5649728e7628ee9fc4a13c783052e90dcc5b9a65))
+
 # [1.41.0](https://github.com/maxgfr/webindex/compare/v1.40.1...v1.41.0) (2026-12-03)
 
 
