@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.42.1](https://github.com/maxgfr/webindex/compare/v1.42.0...v1.42.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **firecrawl:** scrape Firecrawl 2.11, which refuses maxAge, and keep SearXNG from taking over its settings directory ([d5d88bb](https://github.com/maxgfr/webindex/commit/d5d88bbf784fbb1aef730926f2eca63b09e43b36))
+
 # [1.42.0](https://github.com/maxgfr/webindex/compare/v1.41.1...v1.42.0) (2026-12-03)
 
 

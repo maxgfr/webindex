@@ -12984,7 +12984,7 @@ var init_read = __esm({
 });
 
 // src/version.ts
-var ENGINE_VERSION = "1.42.0";
+var ENGINE_VERSION = "1.42.1";
 
 // src/index.ts
 init_brand();
