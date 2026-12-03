@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.40.1](https://github.com/maxgfr/webindex/compare/v1.40.0...v1.40.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **stack:** keep the Firecrawl Local up message true for every engine consumer ([9477717](https://github.com/maxgfr/webindex/commit/94777179724e4999461c9f63fa5faf9db5f4614a))
+
 # [1.40.0](https://github.com/maxgfr/webindex/compare/v1.39.1...v1.40.0) (2026-12-03)
 
 
