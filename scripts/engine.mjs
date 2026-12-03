@@ -14999,7 +14999,7 @@ ${tail}` : ""}`,
     message: [
       `${tag}: firecrawl-local${version.version ? ` ${version.version}` : ""} is up (:${LOCAL_PORT}, pid ${started.pid}) \u2014 one binary, no Docker.`,
       "  cloud:   off (FIRECRAWL_CLOUD=off) \u2014 nothing is passed on to Firecrawl Cloud; search skips it rather than ask.",
-      `  effect:  pages are cleaned by it, and \`${cli} crawl\` hands it the walk, politeness kept; --firecrawl off opts out.`,
+      `  effect:  pages are cleaned by it, and a site crawl through the engine hands it the walk, politeness kept; --firecrawl off opts out.`,
       `  log:     ${files.log}`
     ].join("\n"),
     code: 0
