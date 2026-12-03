@@ -101,9 +101,9 @@ const SITE = {
 };
 
 describe("crawlSite on Firecrawl Local", () => {
-  it("hands the walk over with this crawl's bounds and politeness", async () => {
+  it("hands the walk over with this crawl's bounds and robots rules", async () => {
     const fc = fakeLocal({
-      robots: "User-agent: *\nDisallow: /private\nDisallow: /tmp/*.bak$\nCrawl-delay: 1\n",
+      robots: "User-agent: *\nDisallow: /private\nDisallow: /tmp/*.bak$\n",
       polls: [{ status: "completed", data: [doc("https://site.test/docs/")] }],
     });
     await crawlSite("https://site.test/docs/", { firecrawl: fc.base, maxPages: 7, maxDepth: 3, prefix: "/docs/" });
@@ -118,8 +118,7 @@ describe("crawlSite on Firecrawl Local", () => {
       crawlEntireDomain: true,
       sitemap: "include",
       ignoreRobotsTxt: false,
-      // The site's Crawl-delay, which also makes Local go one page at a time.
-      delay: 1000,
+      // No `delay`: there is none to keep, and any at all makes Local go one page at a time.
       maxConcurrency: 4,
       scrapeOptions: { formats: ["markdown", "links"], onlyMainContent: true },
     });
@@ -127,20 +126,48 @@ describe("crawlSite on Firecrawl Local", () => {
     expect(fc.sitePages).toEqual([]);
   });
 
-  it("waits this walk's own delay, the caller's override first, and none when there is none", async () => {
-    process.env[envName("POLITE_DELAY_MS")] = "400";
-    const a = fakeLocal({ polls: [{ status: "completed", data: [doc("https://site.test/")] }] });
-    await crawlSite("https://site.test/", { firecrawl: a.base, maxPages: 3 });
-    expect(a.posted[0].delay).toBe(400);
-    resetRobotsCache();
-    const b = fakeLocal({ polls: [{ status: "completed", data: [doc("https://site.test/")] }] });
-    await crawlSite("https://site.test/", { firecrawl: b.base, maxPages: 3, delayMs: 50 });
-    expect(b.posted[0].delay).toBe(50);
-    resetRobotsCache();
-    // Any delay, 0 included, makes Local fetch one page at a time.
-    const c = fakeLocal({ polls: [{ status: "completed", data: [doc("https://site.test/")] }] });
-    await crawlSite("https://site.test/", { firecrawl: c.base, maxPages: 3, delayMs: 0 });
-    expect(c.posted[0]).not.toHaveProperty("delay");
+  // Given a delay, Local fetches one page at a time and waits latency + delay
+  // each; the built-in walk spaces departures and overlaps the responses. On a
+  // real site (docs.python.org, 400 ms) that was 9.3 s against 7.4 s, so a walk
+  // with any delay to keep stays built in.
+  it("hands the walk over only when there is no per-host delay to keep", async () => {
+    const handed = async (over: { polite?: string; robots?: string; delayMs?: number }): Promise<boolean> => {
+      resetRobotsCache();
+      resetHostSchedule();
+      if (over.polite !== undefined) process.env[envName("POLITE_DELAY_MS")] = over.polite;
+      const fc = fakeLocal({ site: SITE, robots: over.robots, polls: [{ status: "completed", data: [doc("https://site.test/")] }] });
+      const r = await crawlSite("https://site.test/", {
+        firecrawl: fc.base,
+        maxPages: 3,
+        useSitemap: false,
+        ...(over.delayMs !== undefined ? { delayMs: over.delayMs } : {}),
+      });
+      if (!fc.posted.length) {
+        // The built-in walk read the site itself, with no word of Local.
+        expect(r.pages.map((p) => p.extractor)).not.toContain("firecrawl-local");
+        expect(fc.sitePages).toContain("https://site.test/");
+        return false;
+      }
+      expect(fc.posted[0]).not.toHaveProperty("delay");
+      expect(r.notes.some((n) => /walked by Firecrawl Local .*4 requests in flight \(no per-host delay\)/.test(n))).toBe(true);
+      return true;
+    };
+    // The default floor (400 ms), a robots.txt Crawl-delay, and a caller's own delay keep it built in.
+    expect(await handed({ polite: "400" })).toBe(false);
+    expect(await handed({ polite: "0", robots: "User-agent: *\nCrawl-delay: 0.1\n" })).toBe(false);
+    expect(await handed({ polite: "0", delayMs: 50 })).toBe(false);
+    // No delay at all — the floor set to 0, or the caller's 0 over a floor — hands it over.
+    expect(await handed({ polite: "0" })).toBe(true);
+    expect(await handed({ polite: "400", delayMs: 0 })).toBe(true);
+    // A robots.txt that asks for no delay asks for none.
+    expect(await handed({ polite: "400", robots: "User-agent: *\nCrawl-delay: 0\n" })).toBe(true);
+  });
+
+  it("never hands the walk over with --firecrawl off", async () => {
+    const fc = fakeLocal({ site: SITE, polls: [{ status: "completed", data: [doc("https://site.test/")] }] });
+    const r = await crawlSite("https://site.test/", { firecrawl: "off", maxPages: 3, useSitemap: false });
+    expect(fc.posted).toEqual([]);
+    expect(r.pages).toHaveLength(3);
   });
 
   it("goes without the sitemap where the built-in walk would narrow it, and passes ignoreRobots on", async () => {

@@ -35,7 +35,11 @@ finds a stack started after its first search. A SearXNG that answers `/search`
 with a 403 has `format: json` switched off, and the note says so. A Firecrawl
 that answers is asked its `/health` once, which is how Firecrawl Local
 (`{"engine":"firecrawl-local"}`) is told from the self-hosted stack: it scrapes
-and crawls here, and is never sent a search.
+and crawls here (a crawl only at zero per-host delay), and is never sent a search.
+On the default base, with `firecrawl-local` installed and nothing answering, a
+page that wants Firecrawl starts it first (cloud off; it keeps running until
+`firecrawl down`; `WEBINDEX_FIRECRAWL_AUTOSTART=0` turns this off). Search does
+not: Local has no search to start it for.
 
 ## What "no results" means
 

@@ -245,6 +245,46 @@ links and a robots-refused page in `disallowed`; `searchViaFirecrawl` sent no
 `node scripts/live-check.mjs --crawl-bench` (built-in walk vs hand-off, side by
 side) has not been run against it yet.
 
+## Firecrawl Local, the real binary: hand-off only at zero delay, start on first use — 2026-12-03
+
+With `firecrawl-local` 0.1.1 installed (`cargo install firecrawl-local`), on an
+Apple Silicon laptop: `firecrawl-local serve` answered `/health` about 0.13 s
+after it was spawned and sat at about 28 MB resident.
+
+`webindex crawl https://docs.python.org/3/tutorial/ --max 20 --prefix /3/tutorial/`
+at the default 400 ms per-host delay: handed to Local, **9.3 s**; the built-in
+walk, **7.4 s**; the same 18 URLs both ways. Given any `delay`, Local fetches
+one page at a time and waits that page's latency plus the delay before the
+next; the built-in walk spaces DEPARTURES 400 ms apart but keeps
+`WEBINDEX_CRAWL_CONCURRENCY` (4) responses in flight. So the hand-off was
+slower on a real site, and `crawlSite` now hands a walk over only when its
+per-host delay comes out at 0 (`WEBINDEX_POLITE_DELAY_MS=0` on a site you own,
+or a robots.txt `Crawl-delay: 0`) — where Local runs `maxConcurrency`
+requests in parallel, which is where its speed is. At any other delay the
+built-in walk runs. `crawl --firecrawl off` is now accepted (it was refused,
+while `firecrawl up` already told the user it opted out).
+
+Firecrawl Local now also starts on first use: on the default base, with the
+binary on PATH and nothing answering, the first page that wants Firecrawl (a
+scrape, the cache's namespace guess, the zero-delay crawl hand-off — never
+search, never `doctor`) starts the server `firecrawl up` starts, cloud off,
+waits at most 3 s for `/health`, and records it as started on first use in the
+shared pid file.
+
+Live, with the built CLI: after `firecrawl down` (`/health` no longer
+answered), `fetch https://docs.python.org/3/tutorial/index.html --json`
+returned `extractor: firecrawl` (7006 chars) in 0.28 s wall time, start
+included; `/health` then answered `{"engine":"firecrawl-local","version":"0.1.1"}`,
+the pid file read `<pid>` + `auto`, the process sat at about 18 MB resident,
+`doctor` printed `firecrawl-local 0.1.1 (cloud off, started by webindex on first
+use)` with `auto-start on`, and `doctor --json` gave `startedBy: "autostart"`.
+The tutorial crawl above, at the default delay, walked natively (18 pages,
+7.5 s), and the same crawl with `--firecrawl off` was accepted (18 pages,
+7.5 s). A zero-delay crawl of a site served on 127.0.0.1 was handed to Local,
+which refused it (`127.0.0.1 is a private address; private targets are off`
+— Local's own guard), and the walk fell back to the built-in one with that
+note: a localhost site is not something Local will walk by default.
+
 ## Does combining host search and webindex help?
 
 The session's actual ChatGPT web-search tool discovered primary sources for

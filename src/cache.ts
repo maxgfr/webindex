@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fetchAndExtract, looksLikePdfUrl, type ExtractorId } from "./fetch.js";
 import { docFormatForUrl } from "./doc.js";
 import { knownVideo } from "./video.js";
-import { firecrawlBase, firecrawlIsExplicit, probeFirecrawl } from "./firecrawl.js";
+import { firecrawlBase, firecrawlReady } from "./firecrawl.js";
 import { canonicalizeUrl, domainOf, fnv1a64 } from "./url.js";
 import { isNoWrite, writeFileAtomic } from "./no-write.js";
 import { openPrivateTmpDir } from "./private-dir.js";
@@ -152,8 +152,11 @@ async function currentExtractor(opts: { firecrawl?: string; fullPage?: boolean; 
   if (browserFetchMode(opts.browser) === "always") return "browser";
   // A full-page read never goes to Firecrawl, so it must never be served Firecrawl's text.
   if (opts.fullPage) return "native";
+  // firecrawlReady, not the bare probe: on the default base it starts Firecrawl
+  // Local when installed, as the fetch that follows would — asked first here,
+  // so the namespace predicted and the extractor that answers agree.
   const base = firecrawlBase(opts);
-  return base && (await probeFirecrawl(base, firecrawlIsExplicit(opts))) ? "firecrawl" : "native";
+  return base && (await firecrawlReady(base, opts)) ? "firecrawl" : "native";
 }
 
 // Older entries for extensionless documents were filed under the converter.

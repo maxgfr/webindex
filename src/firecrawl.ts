@@ -1,6 +1,7 @@
 import { brand, env, envName } from "./brand.js";
 import { cleanInline, httpJson, readCappedBytes, sleep } from "./fetch.js";
 import { baseLang, resolveRegion } from "./locale.js";
+import { type AutostartResult, autostartFirecrawlLocal, resetFirecrawlAutostart } from "./stack.js";
 import { trimTrailing } from "./trim.js";
 
 // Self-hosted Firecrawl client — a content-CLEANING layer in front of the
@@ -15,6 +16,8 @@ import { trimTrailing } from "./trim.js";
 //
 // Bring the stack up with:
 //   <cli> firecrawl up      (the engine ships the compose file; see stack.ts)
+// or install Firecrawl Local (`cargo install firecrawl-local`) and do nothing
+// more: the first page that wants Firecrawl starts it (see firecrawlReady).
 //
 // Everything here degrades to a NOTE, never a throw: when Firecrawl is absent
 // the caller keeps using the built-in extractor exactly as before.
@@ -100,6 +103,16 @@ export class ProbeMemo {
     return entry.verdict;
   }
 
+  /**
+   * Drop `key`'s verdict if it is a settled "down", so the next `get` probes
+   * again. An "up" one, or one still being probed, is kept: of many callers
+   * that saw the same "down", the first to forget it starts the new probe and
+   * the rest share it.
+   */
+  forgetDown(key: string): void {
+    if (this.entries.get(key)?.downAt !== undefined) this.entries.delete(key);
+  }
+
   markDown(key: string): void {
     this.entries.set(key, { verdict: Promise.resolve(false), downAt: Date.now() });
   }
@@ -125,6 +138,7 @@ const probeCache = new ProbeMemo();
 export function resetFirecrawlProbeCache(): void {
   probeCache.clear();
   engineCache.clear();
+  resetFirecrawlAutostart();
 }
 
 /**
@@ -420,6 +434,44 @@ export function probeFirecrawl(base: string, explicit = false): Promise<boolean>
   });
 }
 
+/** What `firecrawlReady` may be told besides the base. */
+export interface FirecrawlReadyOptions extends FirecrawlOptions {
+  /** False: never start anything, only probe. For a read that will not use Firecrawl anyway (a guarded fetch). */
+  autostart?: boolean;
+}
+
+/**
+ * Is Firecrawl usable at `base` now? The availability probe, and — when it
+ * finds nothing on the DEFAULT base (no `--firecrawl`, no `<PREFIX>_FIRECRAWL`)
+ * and `firecrawl-local` is installed — Firecrawl Local started first, the way
+ * `firecrawl up` starts it (cloud off, port 3002, the shared pid file), then
+ * probed again. `<PREFIX>_FIRECRAWL_AUTOSTART=0` or
+ * `<PREFIX>_FIRECRAWL_ENGINE=docker` turns the start off (see
+ * autostartFirecrawlLocal in stack.ts, which also memoises the attempt: one
+ * per 30 s, a failure included).
+ *
+ * Asked by the places that are about to USE Firecrawl: a page scrape, the
+ * crawl hand-off, and the cache's guess at which extractor will answer — so
+ * the guess and the fetch agree. Not by search (Local has no search) nor by
+ * `doctor` (read-only): those call `probeFirecrawl`. Never throws, never
+ * prints; a start that fails is the same as no Firecrawl.
+ */
+export async function firecrawlReady(
+  base: string,
+  opts: FirecrawlReadyOptions = {},
+  start: () => Promise<AutostartResult> = () => autostartFirecrawlLocal(),
+): Promise<boolean> {
+  const explicit = firecrawlIsExplicit(opts);
+  if (await probeFirecrawl(base, explicit)) return true;
+  if (explicit || opts.autostart === false || base !== FIRECRAWL_DEFAULT_BASE) return false;
+  const started = await start();
+  if (!started.answered) return false;
+  // The 30 s "down" was about the world before the start.
+  probeCache.forgetDown(`${base}|${explicit}`);
+  if (engineCache.get(base)?.failedAt !== undefined) engineCache.delete(base);
+  return probeFirecrawl(base, explicit);
+}
+
 // Resolved API prefix per base. Firecrawl 2.10.5 serves `/v2`; older images only
 // `/v1`. Rather than spend a discovery round-trip we stay optimistic on `/v2`
 // and remember the downgrade the first time a POST 404s (see postJson).
@@ -546,12 +598,13 @@ export interface ScrapeAttempt {
  * Scrape one URL through Firecrawl, returning the cleaned markdown or the
  * reason it could not. A single `/scrape` call — never `/batch/scrape`, which is
  * an async job + polling protocol not worth the complexity for one page.
- * Returns `{}` (silently) when Firecrawl is disabled or unreachable.
+ * Returns `{}` (silently) when Firecrawl is disabled or unreachable. On the
+ * default base with `firecrawl-local` installed, starts it first (firecrawlReady).
  */
 export async function scrapeViaFirecrawl(url: string, opts: FirecrawlOptions = {}): Promise<ScrapeAttempt> {
   const base = firecrawlBase(opts);
   if (!base) return {};
-  if (!(await probeFirecrawl(base, firecrawlIsExplicit(opts)))) {
+  if (!(await firecrawlReady(base, opts))) {
     // Only worth a note when the user asked for a specific instance and did not
     // get it; the localhost default being absent is the normal case.
     return firecrawlIsExplicit(opts) ? { why: `Firecrawl not reachable at ${base} — used the built-in extractor.` } : {};

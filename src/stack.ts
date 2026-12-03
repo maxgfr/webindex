@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { brand, env, envInt, envName } from "./brand.js";
+import { brand, env, envFlag, envInt, envName } from "./brand.js";
 import { cacheDir } from "./cache.js";
 import { engineFromHealth, looksLikeFirecrawl } from "./firecrawl.js";
 
@@ -747,15 +747,38 @@ export function firecrawlStackEngine(deps: StackDeps = {}): "local" | "docker" |
  * What `doctor` reads to say the instance it sees runs with the cloud off.
  */
 export function firecrawlLocalPid(deps: StackDeps = {}): number | undefined {
-  let pid: number;
+  return liveLocal(deps)?.pid;
+}
+
+/**
+ * True when the Firecrawl Local this engine started, still running, was
+ * started on first use (see autostartFirecrawlLocal) rather than by
+ * `firecrawl up`. What `doctor` reads to say which.
+ */
+export function firecrawlLocalAutoStarted(deps: StackDeps = {}): boolean {
+  return liveLocal(deps)?.auto === true;
+}
+
+// The pid file holds the pid on its first line and, for a server started on
+// first use, `auto` on its second. Read as "<pid>" alone by older versions.
+function readPidFile(path: string): { pid: number; auto: boolean } | undefined {
+  let raw: string;
   try {
-    pid = Number.parseInt(readFileSync(localFiles().pid, "utf8").trim(), 10);
+    raw = readFileSync(path, "utf8");
   } catch {
     return undefined;
   }
+  const [first, second] = raw.trim().split(/\s+/);
+  const pid = Number.parseInt(first ?? "", 10);
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  const cmd = (deps.commandOf ?? defaultCommandOf)(pid);
-  return cmd?.includes(LOCAL_BIN) ? pid : undefined;
+  return { pid, auto: second === "auto" };
+}
+
+function liveLocal(deps: StackDeps): { pid: number; auto: boolean } | undefined {
+  const rec = readPidFile(localFiles().pid);
+  if (!rec) return undefined;
+  const cmd = (deps.commandOf ?? defaultCommandOf)(rec.pid);
+  return cmd?.includes(LOCAL_BIN) ? rec : undefined;
 }
 
 type Holder = { kind: "firecrawl-local"; version?: string } | { kind: "self-hosted" } | { kind: "other" };
@@ -775,7 +798,8 @@ function localControl(action: "up" | "down" | "status", tag: string, deps: Stack
   const kill = deps.kill ?? defaultKill;
   const commandOf = deps.commandOf ?? defaultCommandOf;
   const files = localFiles();
-  const ours = firecrawlLocalPid(deps);
+  const live = liveLocal(deps);
+  const ours = live?.pid;
   const cli = brand().cli;
   const docker = `${envName("FIRECRAWL_ENGINE")}=docker ${cli} firecrawl`;
   const versionOf = (h: LocalProbe): string | undefined => {
@@ -785,7 +809,7 @@ function localControl(action: "up" | "down" | "status", tag: string, deps: Stack
   const localLine = (version: string | undefined) =>
     `firecrawl-local${version ? ` ${version}` : ""} answering at ${LOCAL_BASE}` +
     (ours !== undefined
-      ? ` — started by ${cli} (pid ${ours}), cloud off`
+      ? ` — started by ${cli}${live?.auto ? " on first use" : ""} (pid ${ours}), cloud off`
       : ` — not started by ${cli}: its own FIRECRAWL_CLOUD decides what it passes on to Firecrawl Cloud`);
   // Something other than Firecrawl Local on the port: say which, and what drives it.
   const heldBy = (h: LocalProbe): StackResult | undefined => {
@@ -862,11 +886,249 @@ function localControl(action: "up" | "down" | "status", tag: string, deps: Stack
     message: [
       `${tag}: firecrawl-local${version.version ? ` ${version.version}` : ""} is up (:${LOCAL_PORT}, pid ${started.pid}) — one binary, no Docker.`,
       "  cloud:   off (FIRECRAWL_CLOUD=off) — nothing is passed on to Firecrawl Cloud; search skips it rather than ask.",
-      `  effect:  pages are cleaned by it, and a site crawl through the engine hands it the walk, politeness kept; --firecrawl off opts out.`,
+      "  effect:  pages are cleaned by it; a site crawl is handed to it only when the per-host delay is 0 (at any other delay the built-in walk is faster); --firecrawl off opts out of both.",
+      `  next:    optional — on the default base the engine starts it on first use (${envName("FIRECRAWL_AUTOSTART")}=0 turns that off); it runs until \`firecrawl down\`.`,
       `  log:     ${files.log}`,
     ].join("\n"),
     code: 0,
   };
+}
+
+// ── Starting Firecrawl Local on first use ───────────────────────────────────
+//
+// With `firecrawl-local` installed, nothing else should be needed: the first
+// page that wants Firecrawl starts the same server `firecrawl up` starts — same
+// binary, port, pid file and log, FIRECRAWL_CLOUD=off — and it keeps running
+// for every later call and process until `firecrawl down`. Only on the default
+// base: a base the user named is a statement about where Firecrawl lives.
+
+/** The host effects of an auto-start, injectable so it is testable without the binary. */
+export interface AutostartDeps {
+  has?: (cmd: string) => boolean;
+  spawnDetached?: StackDeps["spawnDetached"];
+  commandOf?: StackDeps["commandOf"];
+  /** One GET of `url`, short: what answered, or undefined when nothing did. */
+  health?: (url: string) => Promise<LocalProbe | undefined>;
+  /** Whether `pid` still runs. */
+  alive?: (pid: number) => boolean;
+  /** How long to wait for /health after a start (default 3 s). */
+  waitMs?: number;
+  /** How often /health is asked while waiting (default 100 ms). */
+  pollMs?: number;
+}
+
+/** What an auto-start attempt left behind. */
+export interface AutostartResult {
+  /** Something answers on the Firecrawl port now: the caller should probe it again. */
+  answered: boolean;
+  /** The pid of the server this attempt started, when it started one. */
+  pid?: number;
+  /** Why nothing answers, when nothing does. Never printed by the engine. */
+  why?: string;
+}
+
+// One attempt per window, its failure included: an install that cannot start
+// costs one try per burst of calls, not one per page.
+const AUTOSTART_RETRY_MS = 30_000;
+// /health answers in about 0.13 s; the rest is a cold disk. Short, because a
+// page is waiting on it and the built-in extractor is a fine answer meanwhile.
+const AUTOSTART_WAIT_MS = 3_000;
+const AUTOSTART_POLL_MS = 100;
+// An empty pid file younger than this is another process between claiming the
+// start and writing its pid; older, it is a crash's leftover.
+const CLAIM_STALE_MS = 10_000;
+
+let autostartAttempt: { at: number; result: Promise<AutostartResult> } | undefined;
+
+/** Test seam: forget the last auto-start attempt. */
+export function resetFirecrawlAutostart(): void {
+  autostartAttempt = undefined;
+}
+
+/**
+ * Whether Firecrawl Local may be started on first use: `<PREFIX>_FIRECRAWL_AUTOSTART`
+ * (default on; `0`, `off`, `false`, `no` turn it off), and not when
+ * `<PREFIX>_FIRECRAWL_ENGINE` is `docker` or not a known engine. Says nothing
+ * of the base or the binary — those are the caller's and the attempt's.
+ */
+export function firecrawlAutostartSetting(): { enabled: true } | { enabled: false; why: string } {
+  const raw = env("FIRECRAWL_AUTOSTART");
+  if (raw !== undefined && !envFlag("FIRECRAWL_AUTOSTART")) return { enabled: false, why: `${envName("FIRECRAWL_AUTOSTART")}=${raw}` };
+  const engine = (env("FIRECRAWL_ENGINE") ?? "auto").toLowerCase();
+  if (engine !== "auto" && engine !== "local") return { enabled: false, why: `${envName("FIRECRAWL_ENGINE")}=${engine}` };
+  return { enabled: true };
+}
+
+/** What `doctor` says of auto-start: whether it is on, and whether it could start anything. */
+export function firecrawlAutostartState(deps: Pick<AutostartDeps, "has"> = {}): { enabled: boolean; why?: string; binary: boolean } {
+  const setting = firecrawlAutostartSetting();
+  const binary = (deps.has ?? defaultHas)(LOCAL_BIN);
+  return setting.enabled ? { enabled: true, binary } : { enabled: false, why: setting.why, binary };
+}
+
+/**
+ * Start Firecrawl Local because a page needs Firecrawl now and nothing answers
+ * on the default base. Called by the engine only on that base (see
+ * `firecrawlReady` in firecrawl.ts), never by `doctor` or search.
+ *
+ * Starts exactly what `firecrawl up` starts — `firecrawl-local serve --port 3002`,
+ * detached, FIRECRAWL_CLOUD=off, pid and log under the cache dir — records in
+ * the pid file that it was started on first use, and waits for `/health` at
+ * most 3 s without blocking the event loop. A server that has not answered by
+ * then is left running (it is recorded, and the next probe finds it).
+ *
+ * Safe across processes: the pid file is claimed with an exclusive create
+ * before anything is spawned, so of two processes racing only one starts a
+ * server and the other waits for its /health. A server started elsewhere
+ * (`firecrawl up` in another shell, a Local someone runs by hand) wins the port
+ * from ours: ours fails to bind and exits, the claim is released, and the
+ * caller probes again and uses the winner. Nothing here ever signals a process.
+ *
+ * Memoised: one attempt per 30 s window, a failure included. Never throws, and
+ * prints nothing — `why` is for the caller, which surfaces nothing on success.
+ */
+export function autostartFirecrawlLocal(deps: AutostartDeps = {}): Promise<AutostartResult> {
+  const setting = firecrawlAutostartSetting();
+  if (!setting.enabled) return Promise.resolve({ answered: false, why: `auto-start is off (${setting.why})` });
+  if (autostartAttempt && Date.now() - autostartAttempt.at < AUTOSTART_RETRY_MS) return autostartAttempt.result;
+  const result = startLocalOnce(deps).catch((e): AutostartResult => ({ answered: false, why: (e as Error).message }));
+  autostartAttempt = { at: Date.now(), result };
+  return result;
+}
+
+async function startLocalOnce(deps: AutostartDeps): Promise<AutostartResult> {
+  const has = deps.has ?? defaultHas;
+  const health = deps.health ?? defaultHealth;
+  const alive = deps.alive ?? defaultAlive;
+  const commandOf = deps.commandOf ?? defaultCommandOf;
+  const waitMs = deps.waitMs ?? AUTOSTART_WAIT_MS;
+  const pollMs = deps.pollMs ?? AUTOSTART_POLL_MS;
+  const url = `${LOCAL_BASE}/health`;
+  const files = localFiles();
+  // One deadline for the whole attempt, however it goes.
+  const end = Date.now() + waitMs;
+  const waitForHealth = async (stop?: () => boolean): Promise<boolean> => {
+    for (;;) {
+      if (await health(url)) return true;
+      if (stop?.() || Date.now() >= end) return false;
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+  };
+
+  if (!has(LOCAL_BIN)) return { answered: false, why: `${LOCAL_BIN} is not on PATH` };
+  // The caller's "down" may be up to 30 s old: another process may have started it since.
+  if (await health(url)) return { answered: true };
+
+  try {
+    mkdirSync(files.dir, { recursive: true, mode: 0o700 });
+  } catch {
+    /* the claim below fails too, and the start goes ahead unrecorded */
+  }
+  const claim = claimStart(files.pid, commandOf);
+  if (claim === "busy") {
+    // Another process is starting it, or one we started runs and has not answered yet.
+    return (await waitForHealth()) ? { answered: true } : { answered: false, why: `${LOCAL_BIN} is starting elsewhere and has not answered ${url} yet` };
+  }
+
+  const started = (deps.spawnDetached ?? defaultSpawnDetached)(LOCAL_BIN, ["serve", "--port", String(LOCAL_PORT)], {
+    env: { ...process.env, FIRECRAWL_CLOUD: "off" },
+    logPath: files.log,
+  });
+  const release = (pid?: number): void => {
+    if (claim !== "ours") return;
+    // Only a file that is still ours: an empty claim, or our own pid.
+    const rec = readPidFile(files.pid);
+    if (rec === undefined ? isEmptyFile(files.pid) : rec.pid === pid) rmSync(files.pid, { force: true });
+  };
+  if (!started.pid) {
+    release();
+    return { answered: false, why: `could not start ${LOCAL_BIN}${started.error ? ` — ${started.error}` : ""}` };
+  }
+  const pid = started.pid;
+  if (claim === "ours") {
+    try {
+      writeFileSync(files.pid, `${pid}\nauto\n`, { mode: 0o600 });
+    } catch {
+      /* without it `down` cannot stop this one, and doctor says it was not started here */
+    }
+  }
+
+  // Our server exiting is the one way to lose the port race: it could not bind.
+  let exited = false;
+  const answered = await waitForHealth(() => (exited = !alive(pid)));
+  if (answered && !exited && alive(pid)) return { answered: true, pid };
+  if (exited || !alive(pid)) {
+    release(pid);
+    // Lost the race, most likely: whoever holds the port answers now, or soon.
+    if (answered || (await waitForHealth())) return { answered: true };
+    return { answered: false, why: `${LOCAL_BIN} exited at once — its log: ${files.log}` };
+  }
+  // Still starting: left running and recorded, so the next probe finds it.
+  return { answered: false, pid, why: `${LOCAL_BIN} (pid ${pid}) did not answer ${url} within ${waitMs / 1000} s — left running; its log: ${files.log}` };
+}
+
+/**
+ * Claim the start by creating the pid file exclusively: `ours` (created),
+ * `busy` (another start holds it, or a live server we started), or `unclaimed`
+ * (the file cannot be written — the start goes ahead, unrecorded, as `up`'s does).
+ * A leftover naming no live firecrawl-local is removed and claimed again, once.
+ */
+function claimStart(path: string, commandOf: NonNullable<StackDeps["commandOf"]>): "ours" | "busy" | "unclaimed" {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      closeSync(openSync(path, "wx", 0o600));
+      return "ours";
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") return "unclaimed";
+    }
+    const rec = readPidFile(path);
+    if (rec ? commandOf(rec.pid)?.includes(LOCAL_BIN) : isEmptyFile(path) && fileAgeMs(path) < CLAIM_STALE_MS) return "busy";
+    rmSync(path, { force: true });
+  }
+  return "busy";
+}
+
+function isEmptyFile(path: string): boolean {
+  try {
+    return readFileSync(path, "utf8").trim() === "";
+  } catch {
+    return false;
+  }
+}
+
+function fileAgeMs(path: string): number {
+  try {
+    return Date.now() - statSync(path).mtimeMs;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+async function defaultHealth(url: string): Promise<LocalProbe | undefined> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 1_000);
+  try {
+    const key = env("FIRECRAWL_KEY");
+    const res = await fetch(url, { signal: ctrl.signal, headers: key ? { authorization: `Bearer ${key}` } : {} });
+    const body = (await res.text()).slice(0, 4096);
+    return { status: res.status, contentType: res.headers.get("content-type"), body };
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function defaultAlive(pid: number): boolean {
+  try {
+    // Signal 0 checks, and sends nothing. Node reaps the children it spawned,
+    // so one that exited is not mistaken for a zombie still holding its pid.
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    // EPERM: it exists, and belongs to someone else.
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 /** The last few lines of a log, for a start that failed. */

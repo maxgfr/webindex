@@ -47,8 +47,16 @@ import { enginesFromEnv } from "./pdf/ladder.js";
 import { npxCacheState } from "./pdf/npx.js";
 import { have } from "./exec.js";
 import { type ExtractResult, extractMainHtml, fetchAndExtract, htmlToText, httpGet, httpJson, looksLikePdfUrl, stripConsentBoilerplate } from "./fetch.js";
-import { firecrawlBase, firecrawlEngine, type FirecrawlEngine, probeFirecrawl } from "./firecrawl.js";
-import { embedModel, ensureComposeMaterialized, firecrawlLocalPid, STACK_SERVICES, stackControl } from "./stack.js";
+import { firecrawlBase, firecrawlEngine, type FirecrawlEngine, firecrawlIsExplicit, probeFirecrawl } from "./firecrawl.js";
+import {
+  embedModel,
+  ensureComposeMaterialized,
+  firecrawlAutostartState,
+  firecrawlLocalAutoStarted,
+  firecrawlLocalPid,
+  STACK_SERVICES,
+  stackControl,
+} from "./stack.js";
 import { ollamaBase, probeOllama } from "./embed.js";
 import { hybridSearch, probeQdrant, qdrantBase } from "./vector.js";
 import { embed } from "./embed.js";
@@ -143,7 +151,7 @@ USAGE
   webindex stack     up|down|status|path
   webindex cache     status|clean [--all] [--json]
   webindex crawl <url> --max <n> [--depth <n>] [--prefix <path>] [--no-sitemap]
-                       [--cross-origin] [--json]
+                       [--cross-origin] [--firecrawl <base>|off] [--json]
   webindex tables <url|file|-> [--markdown] [--json]
   webindex embed <text> | --docs <file.json|-> [--lines] [--json]
   webindex hybrid --query <q> [--docs <file.json|->] [--limit <n>] [--json]
@@ -307,6 +315,10 @@ COMMANDS
              binary on the same port, no Docker — with FIRECRAWL_CLOUD=off, so
              nothing is passed on to Firecrawl Cloud (search skips it); its pid
              and log sit in the cache dir. WEBINDEX_FIRECRAWL_ENGINE chooses.
+             Once firecrawl-local is installed, 'up' is optional: on the default
+             base the first page that wants Firecrawl starts the same server
+             (cloud off, ~28 MB), and it keeps running until 'firecrawl down'.
+             WEBINDEX_FIRECRAWL_AUTOSTART=0 turns that off.
   semantic   Qdrant and Ollama, and the embedding model pulled once they answer.
              The engine starts them; what to embed is the caller's business.
   stack      Everything at once; 'path' prints where the compose file was
@@ -326,11 +338,14 @@ COMMANDS
              its own section's entries), and --prefix /docs/ keeps it under a
              path. Links to images, media and archives are not fetched. A
              robots.txt that errors, or a Crawl-delay over 60 s, stops it.
-             When Firecrawl Local answers, it walks the site instead (extractor
-             firecrawl-local), with the same delay between requests and every
-             page judged against robots.txt again; it does not keep the 3 x
-             request ceiling, and pages come in the order they finished.
-             --cross-origin keeps the walk built in.
+             When Firecrawl Local answers AND the per-host delay is 0
+             (WEBINDEX_POLITE_DELAY_MS=0, on a site you own), it walks the site
+             instead (extractor firecrawl-local), every page judged against
+             robots.txt again; it does not keep the 3 x request ceiling, and
+             pages come in the order they finished. At any other delay the
+             built-in walk runs: Local would fetch one page at a time and be
+             slower. --cross-origin keeps the walk built in, and
+             --firecrawl off never hands it over.
   tables     The tables on a page as headers and rows, with colspan and rowspan
              resolved. Plain extraction flattens a table into prose in which
              every figure has lost its row and column. A saved page on disk (-
@@ -412,6 +427,9 @@ ENVIRONMENT
   WEBINDEX_FIRECRAWL_ENGINE  what \`firecrawl up|down|status\` drives: local (Firecrawl Local),
                          docker (the self-hosted stack), or auto (default: local when
                          firecrawl-local is on PATH)
+  WEBINDEX_FIRECRAWL_AUTOSTART  start firecrawl-local on first use when nothing answers on
+                         the default base (default on; 0/off/false disables; off with
+                         WEBINDEX_FIRECRAWL_ENGINE=docker)
   WEBINDEX_PAGE_DELAY_MS pause between two result pages of one engine (default 350)
   WEBINDEX_PDF_ENGINE    the PDF rungs to run, in order: a comma list of
                          pdf-inspector|anydoc|firecrawl|pdftotext|native|ocr, or "none"
@@ -646,7 +664,7 @@ export const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   cache: ["json", "all"],
   doctor: ["json"],
   skill: ["json", "root", "ref", "check", "engine"],
-  crawl: ["json", "max", "depth", "prefix", "no-sitemap", "cross-origin"],
+  crawl: ["json", "max", "depth", "prefix", "no-sitemap", "cross-origin", "firecrawl"],
   tables: ["json", "markdown"],
   embed: ["json", "docs", "lines"],
   hybrid: ["json", "query", "docs", "limit"],
@@ -2728,8 +2746,10 @@ async function dispatch(argv: string[]): Promise<void> {
     if (max < 1) usage("--max must be a positive whole number — a crawl without a budget is not one");
     const prefix = argValue(args, "prefix");
     const depth = argInt(args, "depth", { min: 0 });
+    const firecrawl = argValue(args, "firecrawl");
     const r = await crawlSite(seed, {
       maxPages: max,
+      ...(firecrawl !== undefined ? { firecrawl } : {}),
       ...(depth !== undefined ? { maxDepth: depth } : {}),
       crossOrigin: argBool(args, "cross-origin"),
       useSitemap: !argBool(args, "no-sitemap"),
@@ -3270,12 +3290,30 @@ async function dispatch(argv: string[]): Promise<void> {
     // one `firecrawl up` started on the default port.
     const engine: FirecrawlEngine | undefined = base && fc ? await firecrawlEngine(base) : undefined;
     const ownLocal = engine?.kind === "firecrawl-local" && /^https?:\/\/(localhost|127\.0\.0\.1):3002$/.test(base ?? "") && firecrawlLocalPid() !== undefined;
+    const autoStarted = ownLocal && firecrawlLocalAutoStarted();
     const engineWords =
       engine?.kind === "firecrawl-local"
-        ? `firecrawl-local${engine.version ? ` ${engine.version}` : ""} (${ownLocal ? "cloud off, started by `webindex firecrawl up`" : "not started by webindex: its own FIRECRAWL_CLOUD decides what it passes on to Firecrawl Cloud"})`
+        ? `firecrawl-local${engine.version ? ` ${engine.version}` : ""} (${ownLocal ? `cloud off, ${autoStarted ? "started by webindex on first use" : "started by `webindex firecrawl up`"}` : "not started by webindex: its own FIRECRAWL_CLOUD decides what it passes on to Firecrawl Cloud"})`
         : engine
           ? "self-hosted"
           : "";
+    // Whether a page that wants Firecrawl would start Firecrawl Local here.
+    // Read-only: doctor reports it and never starts anything.
+    const autostart = base ? firecrawlAutostartState() : undefined;
+    const autostartWhy = !base
+      ? undefined
+      : firecrawlIsExplicit()
+        ? `a base was named (${envName("FIRECRAWL")})`
+        : autostart && !autostart.enabled
+          ? autostart.why
+          : undefined;
+    const autostartWords = !autostart
+      ? ""
+      : autostartWhy
+        ? `off — ${autostartWhy}`
+        : autostart.binary
+          ? "on — firecrawl-local starts on first use when nothing answers, cloud off"
+          : "on, but firecrawl-local is not on PATH (`cargo install firecrawl-local`)";
     // yt-dlp breaks when YouTube changes and is fixed within days, so its age
     // is the first thing to check when videos stop reading.
     const ytdlpStale = (ytdlp?.ageDays ?? 0) > YTDLP_STALE_DAYS;
@@ -3338,15 +3376,23 @@ async function dispatch(argv: string[]): Promise<void> {
           version: ENGINE_VERSION,
           services: {
             searxng: service(sx, sxUp),
-            firecrawl: service(
-              base,
-              fc,
-              engine?.kind === "firecrawl-local"
-                ? { engine: "firecrawl-local", ...(engine.version ? { version: engine.version } : {}), cloud: ownLocal ? "off" : "unknown" }
-                : engine
-                  ? { engine: "self-hosted" }
-                  : {},
-            ),
+            firecrawl: {
+              ...service(
+                base,
+                fc,
+                engine?.kind === "firecrawl-local"
+                  ? {
+                      engine: "firecrawl-local",
+                      ...(engine.version ? { version: engine.version } : {}),
+                      cloud: ownLocal ? "off" : "unknown",
+                      ...(ownLocal ? { startedBy: autoStarted ? "autostart" : "firecrawl up" } : {}),
+                    }
+                  : engine
+                    ? { engine: "self-hosted" }
+                    : {},
+              ),
+              ...(autostart ? { autostart: { enabled: !autostartWhy, binary: autostart.binary, ...(autostartWhy ? { why: autostartWhy } : {}) } } : {}),
+            },
             ollama: service(off(ol) ? undefined : ol, olUp, { model: embedModel() }),
             qdrant: service(off(qd) ? undefined : qd, qdUp),
           },
@@ -3382,6 +3428,7 @@ async function dispatch(argv: string[]): Promise<void> {
       `webindex ${ENGINE_VERSION}`,
       `  searxng     ${sx ? (sxUp ? `answering at ${sx}` : `not reachable at ${sx} — \`webindex searxng up\` starts it`) : "disabled"}`,
       `  firecrawl   ${base ? (fc ? `answering at ${base} — ${engineWords}` : `not reachable at ${base} — the built-in extractor is used instead`) : "disabled"}`,
+      ...(autostartWords ? [`              auto-start ${autostartWords}`] : []),
       `  ollama      ${off(ol) ? "disabled" : olUp ? `answering at ${ol} (model ${embedModel()})` : `not reachable at ${ol} — \`webindex semantic up\` starts it`}`,
       `  qdrant      ${off(qd) ? "disabled" : qdUp ? `answering at ${qd}` : `not reachable at ${qd} — \`webindex semantic up\` starts it`}`,
       ...rungLines("pdf rungs", pdf),

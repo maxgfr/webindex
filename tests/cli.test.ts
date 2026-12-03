@@ -16,6 +16,7 @@ import { resetOllamaProbe } from "../src/embed.js";
 import { resetCacheMode } from "../src/cache.js";
 import { resetHaveCache } from "../src/exec.js";
 import { resetSearxngProbeCache } from "../src/search.js";
+import { resetFirecrawlProbeCache } from "../src/firecrawl.js";
 import { resetVideoLadderCache, setVideoDeps } from "../src/video.js";
 
 // Every stack service the engine knows, except `all` — the CLI spells that one
@@ -817,6 +818,46 @@ describe("doctor", () => {
     expect(j.rungs.pdf).toContainEqual({ id: "native", enabled: true, state: "built-in" });
     expect(j.rungs.pdf).toContainEqual({ id: "pdf-inspector", enabled: false, state: `off (${envName("PDF_ENGINE")}=native)` });
     expect(j.rungs.doc.map((r: { id: string }) => r.id)).toEqual(["anydoc", "firecrawl", "builtin"]);
+  });
+
+  it("says whether Firecrawl Local would start on first use, and starts nothing itself", async () => {
+    delete process.env[envName("FIRECRAWL")];
+    process.env[envName("SEARXNG")] = "off";
+    process.env[envName("OLLAMA")] = "off";
+    process.env[envName("QDRANT")] = "off";
+    const spy = installFetchMock((url) => {
+      if (url.startsWith("http://localhost:3002")) throw new TypeError("fetch failed: connect ECONNREFUSED");
+      return undefined;
+    });
+    vi.stubEnv("PATH", join(dir, "no-tools-here"));
+    try {
+      // tests/setup.ts turns it off.
+      expect(await run(["doctor"])).toBe(0);
+      expect(stdout()).toMatch(new RegExp(`^ {14}auto-start off — ${envName("FIRECRAWL_AUTOSTART")}=0$`, "m"));
+      delete process.env[envName("FIRECRAWL_AUTOSTART")];
+      process.env[envName("FIRECRAWL_ENGINE")] = "auto";
+      resetFirecrawlProbeCache();
+      out = [];
+      expect(await run(["doctor"])).toBe(0);
+      expect(stdout()).toMatch(/^ {14}auto-start on, but firecrawl-local is not on PATH/m);
+      resetFirecrawlProbeCache();
+      out = [];
+      expect(await run(["doctor", "--json"])).toBe(0);
+      expect(JSON.parse(stdout()).services.firecrawl).toEqual({
+        state: "unreachable",
+        base: "http://localhost:3002",
+        autostart: { enabled: true, binary: false },
+      });
+      // Read-only: it asked the port, and never its /health nor anything else.
+      expect(spy.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith("http://localhost:3002"))).toEqual(
+        expect.arrayContaining(["http://localhost:3002/"]),
+      );
+      expect(spy.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/health"))).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      resetFirecrawlProbeCache();
+    }
   });
 
   it("reports the browser layer without creating the browser home", async () => {
@@ -2874,6 +2915,41 @@ describe("the new commands", () => {
     // inconvenience them, so the ceiling is the caller's decision.
     expect(await run(["crawl", "https://s.test/"])).toBe(2);
     expect(stderr()).toMatch(/needs --max/);
+  });
+
+  it("takes --firecrawl on crawl: a base to hand the walk to, or off", async () => {
+    process.env[envName("POLITE_DELAY_MS")] = "0";
+    const posted: string[] = [];
+    installFetchMock((url, init) => {
+      if (url.startsWith("http://fc.test")) {
+        const path = url.slice("http://fc.test".length);
+        if (path === "/health") return { body: JSON.stringify({ status: "ok", engine: "firecrawl-local" }), contentType: "application/json" };
+        if (path === "/v2/crawl" && init?.method === "POST") {
+          posted.push(path);
+          return { body: JSON.stringify({ success: true, id: "j" }), contentType: "application/json" };
+        }
+        if (path === "/v2/crawl/j")
+          return {
+            body: JSON.stringify({
+              success: true,
+              status: "completed",
+              data: [{ markdown: "# Home", links: [], metadata: { sourceURL: "https://fx.test/", url: "https://fx.test/", statusCode: 200 } }],
+            }),
+            contentType: "application/json",
+          };
+        return { status: 404, body: "{}", contentType: "application/json" };
+      }
+      if (url.includes("robots.txt") || url.includes("sitemap")) return { status: 404, body: "", contentType: "text/plain" };
+      return page("<p>home</p>");
+    });
+    expect(await run(["crawl", "https://fx.test/", "--max", "2", "--firecrawl", "http://fc.test", "--json"])).toBe(0);
+    expect(JSON.parse(stdout()).pages.map((p: { extractor: string }) => p.extractor)).toEqual(["firecrawl-local"]);
+    expect(posted).toEqual(["/v2/crawl"]);
+    out = [];
+    expect(await run(["crawl", "https://fx.test/", "--max", "2", "--firecrawl", "off", "--json"])).toBe(0);
+    expect(JSON.parse(stdout()).pages.map((p: { extractor: string }) => p.extractor)).toEqual(["native"]);
+    expect(posted).toEqual(["/v2/crawl"]);
+    resetFirecrawlProbeCache();
   });
 
   it("refuses a budget below one page, as the MCP tool does", async () => {

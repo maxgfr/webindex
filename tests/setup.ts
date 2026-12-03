@@ -71,6 +71,11 @@ beforeEach(() => {
   // fake `has` that answers yes to everything would pick it too. Pinned to the
   // Docker stack; tests/stack.test.ts sets local or auto where it means to.
   process.env[`${TEST_PREFIX}_FIRECRAWL_ENGINE`] = "docker";
+  // A page that wants Firecrawl on the default base starts Firecrawl Local
+  // when it is installed — a real detached server, from the developer's PATH.
+  // Never from a suite: tests/firecrawl-autostart.test.ts turns it on with
+  // every host effect faked.
+  process.env[`${TEST_PREFIX}_FIRECRAWL_AUTOSTART`] = "0";
 
   // The browser rung of fetchAndExtract would launch a real browser on a thin
   // page. Off for the whole suite; tests/fetch-browser.test.ts turns it on with

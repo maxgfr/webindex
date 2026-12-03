@@ -28,15 +28,7 @@ import { documentBaseUrl } from "./markdown.js";
 import { fetchRobots, isAllowed, type Robots } from "./robots.js";
 import { escapeRegExp } from "./text.js";
 import { canonicalizeUrl } from "./url.js";
-import {
-  type FirecrawlCrawlDoc,
-  type FirecrawlOptions,
-  firecrawlBase,
-  firecrawlEngine,
-  firecrawlIsExplicit,
-  probeFirecrawl,
-  runFirecrawlCrawl,
-} from "./firecrawl.js";
+import { type FirecrawlCrawlDoc, type FirecrawlOptions, firecrawlBase, firecrawlEngine, firecrawlReady, runFirecrawlCrawl } from "./firecrawl.js";
 
 // ── Per-host politeness ─────────────────────────────────────────────────────
 
@@ -199,7 +191,11 @@ export interface CrawlOptions extends FirecrawlOptions {
    * private addresses keeps a crawl from walking into them.
    */
   authorizeUrl?: (url: string) => Promise<boolean>;
-  /** Per-host delay override. Otherwise robots' own Crawl-delay, else hostDelayMs(). */
+  /**
+   * Per-host delay override. Otherwise robots' own Crawl-delay, else
+   * hostDelayMs(). Only a walk whose delay comes out at 0 is handed to
+   * Firecrawl Local (see crawlSite).
+   */
   delayMs?: number;
   /**
    * Called as each page lands, so a caller can stream rather than wait for the
@@ -380,13 +376,15 @@ const seconds = (ms: number) => `${ms / 1000} s`;
  * the built-in walk must do it. Only the bounds Local can keep qualify: no
  * cross-origin walk (it reads robots.txt for the seed's origin only), no
  * caller policy (it follows links and redirects no hook reaches), a finite
- * page budget, and no request ceiling of the caller's own.
+ * page budget, and no request ceiling of the caller's own. The caller has
+ * already checked the delay (see crawlSite). On the default base an installed
+ * Firecrawl Local is started first (firecrawlReady).
  */
 async function localCrawlTarget(opts: CrawlOptions, maxPages: number): Promise<{ base: string; version?: string } | undefined> {
   if (opts.crossOrigin || opts.authorizeUrl || opts.signal?.aborted || !Number.isFinite(maxPages)) return undefined;
   if (typeof opts.maxRequests === "number" && Number.isFinite(opts.maxRequests)) return undefined;
   const base = firecrawlBase(opts);
-  if (!base || !(await probeFirecrawl(base, firecrawlIsExplicit(opts)))) return undefined;
+  if (!base || !(await firecrawlReady(base, opts))) return undefined;
   const engine = await firecrawlEngine(base);
   if (engine.kind !== "firecrawl-local") return undefined;
   return { base, ...(engine.version ? { version: engine.version } : {}) };
@@ -420,7 +418,6 @@ interface HandOff {
   section: string;
   seedOrigin: string;
   robots: Robots;
-  delayMs: number;
   robotsFor: (url: string) => Promise<Robots>;
 }
 
@@ -474,9 +471,8 @@ async function handOffToLocal(seed: string, h: HandOff): Promise<HandOffResult> 
     crawlEntireDomain: true,
     sitemap: wantSitemap ? "include" : "skip",
     ignoreRobotsTxt: ignoreRobots,
-    // Any `delay` at all, 0 included, makes Local fetch one page at a time, so
-    // none is sent when there is none to wait.
-    ...(h.delayMs > 0 ? { delay: h.delayMs } : {}),
+    // No `delay`: a walk is only handed over when there is none to wait, and
+    // any `delay` at all, 0 included, makes Local fetch one page at a time.
     maxConcurrency: crawlConcurrency(),
     scrapeOptions: { formats: ["markdown", "links"], onlyMainContent: true },
   };
@@ -563,10 +559,9 @@ async function handOffToLocal(seed: string, h: HandOff): Promise<HandOffResult> 
 
   const run = await runFirecrawlCrawl(h.base, body, {
     signal: opts.signal,
-    // A real site at one request per `delayMs` takes that long per page; a
-    // minute and a half with nothing new is a job that is not coming back.
-    stallMs: Math.max(90_000, 3 * h.delayMs + 60_000),
-    timeoutMs: 60_000 + maxPages * (h.delayMs + 30_000),
+    // A minute and a half with nothing new is a job that is not coming back.
+    stallMs: 90_000,
+    timeoutMs: 60_000 + maxPages * 30_000,
     onDoc: async (doc) => {
       const isSeed = !settled && doc.asked !== undefined && canonicalizeUrl(doc.asked) === seedCanon;
       if (isSeed) {
@@ -598,7 +593,7 @@ async function handOffToLocal(seed: string, h: HandOff): Promise<HandOffResult> 
     return { fallback: `Firecrawl Local at ${h.base} produced no page (${why}) — walked the site without it.` };
   }
 
-  const lead = `walked by Firecrawl Local${h.version ? ` ${h.version}` : ""} at ${h.base}, ${h.delayMs > 0 ? `one request at a time, ${h.delayMs} ms apart` : `${crawlConcurrency()} requests in flight`}.`;
+  const lead = `walked by Firecrawl Local${h.version ? ` ${h.version}` : ""} at ${h.base}, ${crawlConcurrency()} requests in flight (no per-host delay).`;
   notes.unshift(lead);
   notes.push(...failures);
 
@@ -645,14 +640,24 @@ async function handOffToLocal(seed: string, h: HandOff): Promise<HandOffResult> 
  * depth is fetched as one wave with `crawlConcurrency()` pages in flight, and
  * `pages` keeps frontier order regardless of which answer came back first.
  *
- * When the Firecrawl instance is Firecrawl Local (`firecrawlEngine`), the walk
- * is handed to its `/v2/crawl` instead, with the same bounds and the same
- * politeness: our robots.txt is read first and decides the seed, a Crawl-delay
- * over the ceiling still stops it, and Local is told to wait the delay this walk
- * would (`delayMs`, else the Crawl-delay, else `hostDelayMs()`) — which makes it
- * fetch one page at a time. Every page it returns is judged again against our
- * robots.txt and the crawl's origin. Pages come back as Local's main-content
- * Markdown, with `extractor: "firecrawl-local"`. What differs, and is kept:
+ * When the Firecrawl instance is Firecrawl Local (`firecrawlEngine`) AND the
+ * per-host delay this walk would keep is 0 (`delayMs`, else the robots.txt
+ * Crawl-delay, else `hostDelayMs()` — `<PREFIX>_POLITE_DELAY_MS=0` on a site
+ * you own), the walk is handed to its `/v2/crawl` instead, with
+ * the same bounds: our robots.txt is read first and decides the seed, and every
+ * page it returns is judged again against it and the crawl's origin. Pages come
+ * back as Local's main-content Markdown, with `extractor: "firecrawl-local"`.
+ *
+ * Only at zero delay, because only there is it faster. Given any `delay`, Local
+ * fetches ONE page at a time and waits the page's latency plus the delay before
+ * the next; this walk spaces DEPARTURES `delay` apart but keeps
+ * `crawlConcurrency()` responses in flight. Measured on a real site (20 pages
+ * of docs.python.org, 400 ms delay): 9.3 s handed to Local, 7.4 s walked here,
+ * the same 18 URLs. At delay 0 Local runs `maxConcurrency` requests in parallel,
+ * which is where its speed is. Local refuses private addresses (127.0.0.1, a
+ * LAN host) by default; such a job falls back to this walk with Local's reason
+ * as a note. On the default base an installed Firecrawl Local is started for
+ * the hand-off (firecrawlReady). What differs, and is kept:
  *   - Local has no request ceiling: a failed page costs it nothing, so the
  *     3 × maxPages bound is not enforced (a finite `maxRequests` set by the
  *     caller keeps the walk built in);
@@ -771,9 +776,10 @@ export async function crawlSite(seed: string, opts: CrawlOptions = {}): Promise<
   };
 
   // Firecrawl Local walks the site instead when it can be held to the same
-  // rules; the seed itself must be one our robots.txt allows, or the built-in
-  // walk says so in its own words.
-  const local = await localCrawlTarget(opts, maxPages);
+  // rules and there is no delay to keep — with one, it goes a page at a time
+  // and is slower than this walk. The seed itself must be one our robots.txt
+  // allows, or the built-in walk says so in its own words.
+  const local = delayFor(robots) === 0 ? await localCrawlTarget(opts, maxPages) : undefined;
   if (local && (opts.ignoreRobots || isAllowed(robots, seed))) {
     const handed = await handOffToLocal(seed, {
       ...local,
@@ -784,7 +790,6 @@ export async function crawlSite(seed: string, opts: CrawlOptions = {}): Promise<
       section,
       seedOrigin,
       robots,
-      delayMs: delayFor(robots),
       robotsFor,
     });
     if ("pages" in handed) {
