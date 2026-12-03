@@ -70,6 +70,9 @@ export * from "./fetch.js";
 // tables as GFM. The built-in reader's answer to Firecrawl's Markdown, so a
 // `format: "markdown"` fetch has one shape whichever extractor ran.
 export { htmlToMarkdown, type MarkdownOptions } from "./markdown.js";
+// Firecrawl's Markdown brought to the built-in reader's shapes: flattened to
+// its text, and without the skip-link chrome at the top.
+export { dropSkipChrome, markdownToText } from "./markdown-text.js";
 
 // The Firecrawl CLIENT — probe, scrape, search, and which engine answers
 // (self-hosted or Firecrawl Local, whose crawl jobs `crawlSite` hands a walk
@@ -83,6 +86,7 @@ export {
   firecrawlEngine,
   firecrawlIsExplicit,
   firecrawlReady,
+  firecrawlRole,
   looksLikeFirecrawl,
   mapScrapeResponse,
   markFirecrawlDown,
@@ -98,6 +102,7 @@ export {
   type FirecrawlHit,
   type FirecrawlOptions,
   type FirecrawlReadyOptions,
+  type FirecrawlRole,
   type FirecrawlScrape,
   type FirecrawlSearchOptions,
   type ScrapeAttempt,

@@ -8,8 +8,9 @@ import type { AutostartResult } from "../src/stack.js";
 import { installFetchMock, type MockResponse } from "./fetchmock.js";
 
 // WHO asks for Firecrawl Local to be started on first use: the places about to
-// use Firecrawl (a scrape, the crawl hand-off, the cache's namespace guess),
-// only on the default base, and never search. The start itself is faked here —
+// use Firecrawl (a scrape — for a page, only the rescue of a read the built-in
+// reader could not make — and the crawl hand-off), only on the default base,
+// and never search nor the cache's namespace guess. The start itself is faked here —
 // tests/firecrawl-autostart.test.ts covers what it does — and "the server" is a
 // fetch mock on the default base that refuses connections until it is started.
 
@@ -38,7 +39,10 @@ function server(site: Record<string, string> = {}, job: unknown[] = []): void {
       if (path === "/v2/scrape")
         return json({
           success: true,
-          data: { markdown: "# Cleaned\n\nby Local", metadata: { sourceURL: "https://site.test/", url: "https://site.test/", statusCode: 200 } },
+          data: {
+            markdown: "# Cleaned\n\nby Local, with the whole article the built-in reader missed.",
+            metadata: { sourceURL: "https://site.test/", url: "https://site.test/", statusCode: 200 },
+          },
         });
       if (path === "/v2/crawl") return json({ success: true, id: "job1" });
       if (path === "/v2/crawl/job1") return json({ success: true, status: "completed", data: job, errors: [] });
@@ -130,12 +134,23 @@ describe("the callers that start it", () => {
     expect(r.status).toBe(0);
   });
 
-  it("the cache's namespace guess starts it, so the guess and the fetch agree", async () => {
-    server({ "https://site.test/": "<p>raw page</p>" });
-    const r = await cachedFetchAndExtract("https://site.test/", {}, true, 1000);
+  it("the cache's namespace guess starts nothing: a page the built-in reader reads is read by it", async () => {
+    const prose = "<p>" + "The built-in reader reads this page in full, every sentence of it. ".repeat(8) + "</p>";
+    server({ "https://site.test/full": prose });
+    const r = await cachedFetchAndExtract("https://site.test/full", {}, true, 1000);
+    expect(start.fn).not.toHaveBeenCalled();
+    expect(r.extractor).toBeUndefined();
+    expect(r.text).toContain("every sentence of it");
+    expect(requests.some((q) => q.includes("/v2/scrape"))).toBe(false);
+  });
+
+  it("a page the built-in reader could not read starts it, and is rescued by it", async () => {
+    server({ "https://site.test/thin": "<p>raw page</p>" });
+    const r = await cachedFetchAndExtract("https://site.test/thin", {}, true, 1000);
     expect(start.fn).toHaveBeenCalledTimes(1);
     expect(r.extractor).toBe("firecrawl");
-    expect(r.text).toContain("by Local");
+    expect(r.text).toBe("# Cleaned\nby Local, with the whole article the built-in reader missed.");
+    expect(r.note).toMatch(/through Firecrawl Local: the built-in fetch found almost no text/);
   });
 
   it("a crawl with no delay to keep starts it and hands it the walk", async () => {

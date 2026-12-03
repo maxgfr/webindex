@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { fetchAndExtract, looksLikePdfUrl, type ExtractorId } from "./fetch.js";
 import { docFormatForUrl } from "./doc.js";
 import { knownVideo } from "./video.js";
-import { firecrawlBase, firecrawlReady } from "./firecrawl.js";
+import { firecrawlRole } from "./firecrawl.js";
 import { canonicalizeUrl, domainOf, fnv1a64 } from "./url.js";
 import { isNoWrite, writeFileAtomic } from "./no-write.js";
 import { openPrivateTmpDir } from "./private-dir.js";
 import { brand, countFetch, env, envInt, envName, userTmpDir } from "./brand.js";
 import { type BrowserFetchMode, browserFetchMode, browserFetchModeFor, type HumanHandoff, worthRendering } from "./browser/mode.js";
+import { readFellShort } from "./junk.js";
 
 // Opt-in on-disk fetch cache (--cache). The in-process hydrate cache only spans
 // ONE gather; the deep tier fans out N separate `gather` processes (one per
@@ -31,11 +32,26 @@ export interface CacheEntry extends Extract {
   etag?: string;
   lastModified?: string;
   /**
-   * Set on built-in text written while Firecrawl was up but failed on this page.
-   * Lookups that predict Firecrawl read it too; otherwise every call for the
-   * TTL paid for the same failed scrape plus a fresh download.
+   * `firecrawl`: set on built-in text written while a self-hosted Firecrawl was
+   * up but failed on this page. Lookups that predict Firecrawl read it too;
+   * otherwise every call for the TTL paid for the same failed scrape plus a
+   * fresh download.
+   *
+   * `native`: set on Firecrawl Local's read of a page the built-in reader's
+   * read fell short on (its rescue, see fetchAndExtract). Lookups that predict
+   * the built-in reader with the rescue available read it too, the way the
+   * browser fallback's lookups read "browser"; a Firecrawl entry without it —
+   * one a self-hosted Firecrawl wrote reading first — is never served to them.
    */
-  fallbackFrom?: "firecrawl";
+  fallbackFrom?: "firecrawl" | "native";
+  /**
+   * Set on a built-in read stored while Firecrawl Local's rescue was available,
+   * that the rescue would retry (readFellShort): Local was tried and did no
+   * better, or could not start. Served until its TTL like any other entry; one
+   * without it is not served while the rescue is available, so a thin read
+   * cached before Local was installed is read again, and rescued.
+   */
+  firecrawlTried?: true;
   /**
    * Set on a built-in or Firecrawl read stored while the browser fallback was
    * on, that the fallback would retry: the browser was tried and did no better.
@@ -92,8 +108,11 @@ const namedCacheDir = (): string | undefined => env("CACHE_DIR") ?? brand().cach
 export function cachePath(url: string, acceptLanguage = "", extractor: CacheNamespace = "native", variant: CacheVariant = ""): string {
   const canon = canonicalizeUrl(url);
   const domain = domainOf(url).replace(/[^a-z0-9.-]/gi, "_") || "url";
-  // "browser" reads dropped overlays and consent panels from 1.28 on: what was read before is keyed apart, and never served.
-  const ns = extractor === "browser" ? "browser\u0000no-overlays" : extractor;
+  // "browser" reads dropped overlays and consent panels from 1.28 on, and
+  // Firecrawl's Markdown is now shaped to the requested format (see
+  // firecrawlText) where it used to be stored as it came: what was read before
+  // is keyed apart, and never served.
+  const ns = extractor === "browser" ? "browser\u0000no-overlays" : extractor === "firecrawl" ? "firecrawl\u0000shaped" : extractor;
   const key = `${canon}\u0000${acceptLanguage}\u0000${ns}${variant ? `\u0000${variant}` : ""}`;
   return join(cacheDir(), `${domain}-${fnv1a64(key).toString(16)}.json`);
 }
@@ -104,8 +123,9 @@ export function cachePath(url: string, acceptLanguage = "", extractor: CacheName
 // browser rung extracts with the built-in reader, so "browser" is split too.
 //
 // The output format splits it the same way, and for the same reason: the
-// built-in reader writes the same page as text or as Markdown, while
-// Firecrawl's Markdown and a document's text are one thing either way.
+// built-in reader writes the same page as text or as Markdown. So does
+// Firecrawl's namespace, by format alone: its Markdown is flattened for a text
+// read (see firecrawlText). A document's text is one thing either way.
 type CacheRead = "" | "consent" | "full";
 type CacheVariant = CacheRead | "md" | `${Exclude<CacheRead, "">}-md`;
 const TEXT_VARIANTS: readonly CacheVariant[] = ["", "consent", "full"];
@@ -122,12 +142,15 @@ function variantOf(opts: { stripConsent?: boolean; fullPage?: boolean; format?: 
 /** The variants that hold the same format as `variant`: the fallback a hole may take, never the other shape. */
 const sameFormat = (variant: CacheVariant): readonly CacheVariant[] => (MARKDOWN_VARIANTS.includes(variant) ? MARKDOWN_VARIANTS : TEXT_VARIANTS);
 
-// The cache-key namespace a fetch made RIGHT NOW would use: Firecrawl when one
-// is configured AND answering (the probe is memoised per process, so this costs
-// a single refused connection at worst), else the built-in reader. Resolved
-// before the cache is consulted so the lookup and the write that follows it
-// agree on the key — and so bringing Firecrawl up or down immediately switches
-// namespace instead of being masked by yesterday's entries.
+// The cache-key namespace a fetch made RIGHT NOW would use: Firecrawl when a
+// self-hosted one is configured AND answering (the probe is memoised per
+// process, so this costs a single refused connection at worst), else the
+// built-in reader — Firecrawl Local included, which only rescues the pages the
+// built-in reader cannot read (`rescue`, see firecrawlRole). Resolved before
+// the cache is consulted so the lookup and the write that follows it agree on
+// the key — and so bringing Firecrawl up or down immediately switches
+// namespace instead of being masked by yesterday's entries. Starts nothing:
+// Firecrawl Local is started by the read that needs it, not by this guess.
 //
 // PDFs are the exception and share one namespace. They go through the extractor
 // ladder, whose winning rung depends on which tools happen to be installed and
@@ -144,19 +167,19 @@ const DOC_CACHE_NS = "doc" as const;
 const VIDEO_CACHE_NS = "video" as const;
 type CacheNamespace = ExtractorId | typeof PDF_CACHE_NS | typeof DOC_CACHE_NS | typeof VIDEO_CACHE_NS;
 
-async function currentExtractor(opts: { firecrawl?: string; fullPage?: boolean; browser?: BrowserFetchMode }, url: string): Promise<CacheNamespace> {
-  if (looksLikePdfUrl(url)) return PDF_CACHE_NS;
-  if (knownVideo(url)) return VIDEO_CACHE_NS;
-  if (docFormatForUrl(url)) return DOC_CACHE_NS;
+async function currentExtractor(
+  opts: { firecrawl?: string; fullPage?: boolean; browser?: BrowserFetchMode },
+  url: string,
+): Promise<{ ns: CacheNamespace; rescue: boolean }> {
+  if (looksLikePdfUrl(url)) return { ns: PDF_CACHE_NS, rescue: false };
+  if (knownVideo(url)) return { ns: VIDEO_CACHE_NS, rescue: false };
+  if (docFormatForUrl(url)) return { ns: DOC_CACHE_NS, rescue: false };
   // Every web page goes to the browser then, full-page reads included.
-  if (browserFetchMode(opts.browser) === "always") return "browser";
+  if (browserFetchMode(opts.browser) === "always") return { ns: "browser", rescue: false };
   // A full-page read never goes to Firecrawl, so it must never be served Firecrawl's text.
-  if (opts.fullPage) return "native";
-  // firecrawlReady, not the bare probe: on the default base it starts Firecrawl
-  // Local when installed, as the fetch that follows would — asked first here,
-  // so the namespace predicted and the extractor that answers agree.
-  const base = firecrawlBase(opts);
-  return base && (await firecrawlReady(base, opts)) ? "firecrawl" : "native";
+  if (opts.fullPage) return { ns: "native", rescue: false };
+  const role = await firecrawlRole(opts);
+  return role === "first" ? { ns: "firecrawl", rescue: false } : { ns: "native", rescue: role === "rescue" };
 }
 
 // Older entries for extensionless documents were filed under the converter.
@@ -164,8 +187,12 @@ async function currentExtractor(opts: { firecrawl?: string; fullPage?: boolean; 
 // online and offline caches usable.
 const DOCUMENT_NAMESPACES: CacheNamespace[] = [PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, "pdf-inspector", "pdftotext", "anydoc", "ocr"];
 const WRITTEN_NAMESPACES: CacheNamespace[] = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES];
-/** The namespaces whose entries differ by read mode and format (see variantOf). */
-const splitByVariant = (ns: CacheNamespace): boolean => ns === "native" || ns === "browser";
+/** The variant `ns` files `variant` under: all of it for the built-in reader's namespaces, the format alone for Firecrawl's, nothing for a document's. */
+function variantKey(ns: CacheNamespace, variant: CacheVariant): CacheVariant {
+  if (ns === "native" || ns === "browser") return variant;
+  if (ns === "firecrawl") return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
+  return "";
+}
 
 function namespaceFor(result: Extract, predicted: CacheNamespace): CacheNamespace {
   // A video host's page read as a page (no video on it) is a page: filed where
@@ -189,7 +216,7 @@ function namespaceFor(result: Extract, predicted: CacheNamespace): CacheNamespac
 function readAnyNamespace(read: CacheReader, namespaces = WRITTEN_NAMESPACES, variants: readonly CacheVariant[] = PLAIN): CacheEntry | undefined {
   const found: [CacheNamespace, CacheVariant, number][] = [];
   for (const ns of namespaces) {
-    for (const variant of splitByVariant(ns) ? variants : PLAIN) {
+    for (const variant of new Set(variants.map((v) => variantKey(ns, v)))) {
       const at = read.meta(ns, variant)?.entry.cachedAt;
       if (at !== undefined) found.push([ns, variant, at]);
     }
@@ -297,7 +324,7 @@ export function revalidationHeaders(entry: Pick<CacheEntry, "etag" | "lastModifi
 // network. The text is also the one field nothing ever inspects without wanting
 // all of it, so it gains nothing from living in the structured half.
 function entryPaths(url: string, acceptLanguage: string, extractor: CacheNamespace, variant: CacheVariant): { meta: string; body: string } {
-  const meta = cachePath(url, acceptLanguage, extractor, splitByVariant(extractor) ? variant : "");
+  const meta = cachePath(url, acceptLanguage, extractor, variantKey(extractor, variant));
   return { meta, body: meta.replace(/\.json$/, ".body") };
 }
 
@@ -328,7 +355,7 @@ function cacheReader(url: string, acceptLanguage = ""): CacheReader {
   const open = entryDir(false) !== undefined;
   const metas = new Map<string, CacheMeta | undefined>();
   const entries = new Map<string, CacheEntry | undefined>();
-  const keyOf = (ns: CacheNamespace, variant: CacheVariant) => `${ns}\u0000${splitByVariant(ns) ? variant : ""}`;
+  const keyOf = (ns: CacheNamespace, variant: CacheVariant) => `${ns}\u0000${variantKey(ns, variant)}`;
   const meta = (ns: CacheNamespace, variant: CacheVariant): CacheMeta | undefined => {
     const key = keyOf(ns, variant);
     if (!metas.has(key)) metas.set(key, open ? readCacheMeta(url, acceptLanguage, ns, variant) : undefined);
@@ -520,7 +547,7 @@ export async function cachedFetchAndExtract(
     countFetch(Buffer.byteLength(entry.text), true);
     // A note stored by an older engine is dropped for the reason writeCache
     // no longer stores one.
-    const { note: _stored, browserTried: _tried, ...rest } = entry;
+    const { note: _stored, browserTried: _tried, firecrawlTried: _rescued, ...rest } = entry;
     const about = note ?? (entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : undefined);
     return { ...rest, cached: true, ...(about ? { note: about } : {}) };
   };
@@ -533,24 +560,33 @@ export async function cachedFetchAndExtract(
     return { text: "", finalUrl: url, status: 0, note: `Offline: ${url} is not in the cache (drop --offline, or warm it with a normal run).` };
   }
 
-  const ns = await currentExtractor(opts, url);
+  const { ns, rescue } = await currentExtractor(opts, url);
   // Cache successes only, filed under the extractor that ACTUALLY produced the
   // text — a Firecrawl run that fell back to the built-in reader for one page
-  // must not leave that page sitting in Firecrawl's namespace. PDFs keep the
+  // must not leave that page sitting in Firecrawl's namespace, nor Firecrawl
+  // Local's rescue of one page sit in the built-in reader's. PDFs keep the
   // shared namespace resolved above, for the reason documented there. The
-  // fallback is marked, so the next lookup — still predicting Firecrawl — can
-  // find it instead of paying for the same failed scrape again.
+  // fallback is marked either way, so the next lookup — still predicting the
+  // same extractor — can find it instead of paying for the same read again.
   const fallback = browserFetchModeFor(opts) === "fallback";
-  // `tried`: the result of a plain fetch with the fallback on, which ran the browser if the read needed it.
-  const store = (result: Extract, tried = false): void => {
+  // `unconditional`: the result of a plain fetch, which ran the browser
+  // fallback (when on) and Firecrawl Local's rescue (when available) if the
+  // read needed them — so a read they could not improve is marked as tried.
+  const store = (result: Extract, unconditional = false): void => {
     const target = namespaceFor(result, ns);
-    let entry: CacheEntry | Extract = ns === "firecrawl" && target === "native" ? { ...result, fallbackFrom: "firecrawl" as const } : result;
-    if (tried && wouldRender(entry as CacheEntry)) entry = { ...entry, browserTried: true as const };
+    let entry: CacheEntry | Extract =
+      ns === "firecrawl" && target === "native"
+        ? { ...result, fallbackFrom: "firecrawl" as const }
+        : ns === "native" && target === "firecrawl"
+          ? { ...result, fallbackFrom: "native" as const }
+          : result;
+    if (unconditional && fallback && wouldRender(entry as CacheEntry)) entry = { ...entry, browserTried: true as const };
+    if (unconditional && rescue && wouldRescue(entry as CacheEntry)) entry = { ...entry, firecrawlTried: true as const };
     writeCache(url, entry, now, lang, target, variant);
   };
   // --refresh does not read, but it still writes: the point is to replace what
   // is there, not to stop caching for the run.
-  const hit = refresh ? undefined : lookup(url, lang, ns, variant, fallback);
+  const hit = refresh ? undefined : lookup(url, lang, ns, variant, fallback, rescue);
   if (hit && isCacheFresh(hit, now)) return served(hit);
 
   // Stale but revalidatable: ask the origin whether anything changed. A 304
@@ -584,7 +620,7 @@ export async function cachedFetchAndExtract(
   const unconditional = res === undefined;
   res ??= await fetchAndExtract(url, opts);
   if (res.text?.trim()) {
-    store(res, fallback && unconditional);
+    store(res, unconditional);
     return res;
   }
   // The origin gave us nothing. A stale copy of the page beats a hole in the
@@ -599,20 +635,39 @@ export async function cachedFetchAndExtract(
 
 // The entry a lookup made now may serve: its own namespace (or a document's),
 // and — when Firecrawl is predicted — the built-in text of a page Firecrawl
-// failed on, which is still the best this page has. With the browser as a
+// failed on, which is still the best this page has. With Firecrawl Local's
+// rescue available, the same the other way round: Local's read of a page the
+// built-in reader fell short on (marked `fallbackFrom: "native"`), and not a
+// built-in read the rescue would retry that it was never tried on. With the browser as a
 // fallback, a page that needed it was filed under "browser", which is only
 // ever written for such a page (or by `always`): that copy is as good. And a
 // built-in or Firecrawl read the fallback would have retried (a refusal, a
 // wall, almost no text) is not served at all: fetchAndExtract runs again, with
 // the browser, and the better read is what gets stored. Otherwise a page cached
 // once without the fallback kept its thin read for the whole TTL.
-function lookup(url: string, acceptLanguage: string, ns: CacheNamespace, variant: CacheVariant, browserFallback = false): CacheEntry | undefined {
+function lookup(
+  url: string,
+  acceptLanguage: string,
+  ns: CacheNamespace,
+  variant: CacheVariant,
+  browserFallback = false,
+  rescue = false,
+): CacheEntry | undefined {
   const read = cacheReader(url, acceptLanguage);
-  const own = lookupOwn(read, ns, variant);
+  let own = lookupOwn(read, ns, variant);
+  if (rescue) {
+    if (own && wouldRescue(own)) own = undefined;
+    const rescued = read.entry("firecrawl", variant);
+    if (rescued?.fallbackFrom === "native" && (!own || rescued.cachedAt > own.cachedAt)) own = rescued;
+  }
   const best = browserFallback && own && wouldRender(own) ? undefined : own;
   const rendered = browserFallback ? read.entry("browser", variant) : undefined;
   return rendered && (!best || rendered.cachedAt > best.cachedAt) ? rendered : best;
 }
+
+/** A built-in read of a web page that Firecrawl Local's rescue would retry (readFellShort), and has not. */
+const wouldRescue = (entry: CacheEntry): boolean =>
+  !entry.firecrawlTried && !entry.documentType && (entry.extractor ?? "native") === "native" && readFellShort(entry) !== undefined;
 
 /** A web page read without the browser that the fallback would send to it (worthRendering). */
 const wouldRender = (entry: CacheEntry): boolean =>

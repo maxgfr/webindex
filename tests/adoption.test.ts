@@ -430,7 +430,10 @@ describe("what a page says about itself, and what it shouts", () => {
     });
     const res = await fetchAndExtract("https://meta.test/cookies", { firecrawl: base, stripConsent: true });
     expect(res.extractor).toBe("firecrawl");
-    expect(res.text).toBe(md);
+    // Flattened to the text shape (no blank lines), every line kept.
+    expect(res.text).toBe("# HTTP cookies\nSet-Cookie sets a cookie.\nA cookie is sent back on every request.");
+    const asMarkdown = await fetchAndExtract("https://meta.test/cookies", { firecrawl: base, stripConsent: true, format: "markdown" });
+    expect(asMarkdown.text).toBe(md);
   });
 });
 

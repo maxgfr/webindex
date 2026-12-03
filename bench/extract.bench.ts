@@ -1,5 +1,5 @@
 import { bench, describe } from "vitest";
-import { extractMainHtml, htmlToText } from "../src/fetch.js";
+import { extractMainHtml, firecrawlText, htmlToText } from "../src/fetch.js";
 import { pageMetadata } from "../src/structured.js";
 import { extractTables } from "../src/tables.js";
 
@@ -26,5 +26,22 @@ describe(`html extraction (${(page2m.length / 1e6).toFixed(1)} MB page)`, () => 
   });
   bench("pageMetadata", () => {
     pageMetadata(page2m);
+  });
+});
+
+// Firecrawl's Markdown shaped for the caller (src/markdown-text.ts): the same
+// page as Firecrawl would return it, ~1 MB, with the chrome at its top.
+const markdown1m = `[Skip to content](#main)\n\n### Navigation\n\n- [index](/genindex)\n- [next](/next) |\n\n${Array.from(
+  { length: 4_000 },
+  (_, i) =>
+    `## Section ${i}\n\nA token bucket refills at a **fixed rate** and caps at its \`burst\` size — see [section ${i}](https://x.test/s/${i}) and ![chart](https://x.test/c/${i}.png).\n\n| Name | Rate |\n| --- | --- |\n| row ${i} | ${i} |\n`,
+).join("\n")}`;
+
+describe(`Firecrawl Markdown shaping (${(markdown1m.length / 1e6).toFixed(1)} MB)`, () => {
+  bench("firecrawlText, text", () => {
+    firecrawlText(markdown1m, "text");
+  });
+  bench("firecrawlText, markdown", () => {
+    firecrawlText(markdown1m, "markdown");
   });
 });

@@ -77,7 +77,7 @@ boundaries and a concrete MCP example.
 ```
 webindex search <query> [--engine ddg|ddglite|mojeek|off] [--limit n] [--lang tag] [--region cc] [--timeout ms]
 webindex fetch <url> [--full-page]    # HTML main content, consent banners dropped; --full-page keeps all page text via the built-in reader
-webindex fetch <url> --format markdown # CommonMark: absolute links, fenced code, lists, tables — Firecrawl's shape, whichever extractor ran
+webindex fetch <url> --format markdown # CommonMark: absolute links, fenced code, lists, tables — Firecrawl's shape; text flattens Firecrawl's too
 webindex fetch <url> --cache          # reuse a fresh copy for the TTL, revalidate a stale one (a 304 when unchanged); --refresh, --offline
 webindex fetch <url> <url> …         # several at once, each under a ==> <url> <== header (--json: an array); fails only if all did
 webindex fetch <video-url>           # YouTube, Vimeo, Dailymotion…: a timestamped, chaptered transcript: manual subs → own auto-captions → local whisper
@@ -94,7 +94,7 @@ webindex embed <text> | --docs <f>   # local vectors, no key; a JSON array of te
 webindex hybrid --query <q>          # BM25F + dense, fused by RRF
 webindex changed <url> [--etag <v>] [--last-modified <d>]  # a 304 costs one round trip
 webindex cache status|clean [--all]
-webindex searxng|firecrawl|semantic|stack up|down|status  # firecrawl: the firecrawl-local binary (cloud off) when on PATH, else Docker; Local also starts on first use
+webindex searxng|firecrawl|semantic|stack up|down|status  # firecrawl: the firecrawl-local binary (cloud off) when on PATH, else Docker; Local also starts on first need
 webindex skill check|bundle|vendor|copy|doctor|init|repin|finish|recall
 webindex mcp [--transport http]       # the webindex_* tools over MCP; --public-only, --extract-root <dir> wall it in; --browser adds the browser tools
 webindex doctor [--json]
@@ -236,12 +236,20 @@ them off for sandboxes, test suites and air-gapped runs.
 **Firecrawl Local.** `firecrawl up` starts the `firecrawl-local` binary instead
 of the Docker stack when it is on PATH (`WEBINDEX_FIRECRAWL_ENGINE=local|docker|auto`
 chooses), with `FIRECRAWL_CLOUD=off`: left to its default, it passes search and
-pages it cannot load on to Firecrawl Cloud. Search never asks it. Once
-`cargo install firecrawl-local` is done nothing else is needed: on the default
-base the first page that wants Firecrawl starts that same server (cloud off,
-~28 MB), and it keeps running until `firecrawl down`
+pages it cannot load on to Firecrawl Cloud. Search never asks it. It is a
+**rescue rung**: every page is read by the built-in reader first, and Local is
+asked only when that read fell short — refused (HTTP 0/401/402/403/429/503), a
+wall, a JavaScript shell, almost no text — its read kept only when better; on
+pages the built-in reader reads, its Markdown was the same words in up to twice
+the characters. The browser fallback, when on, comes after it. A self-hosted
+Docker Firecrawl still reads every page first. Once `cargo install firecrawl-local`
+is done nothing else is needed: on the default base the first page that needs
+it (or a PDF or office Firecrawl rung, or a zero-delay crawl) starts that same
+server (cloud off, ~28 MB), and it keeps running until `firecrawl down`
 (`WEBINDEX_FIRECRAWL_AUTOSTART=0` turns this off; a named base never starts
-anything). `crawl` hands it the walk only when the per-host delay is 0
+anything, and a named Firecrawl Local is rescue-only too). Firecrawl's Markdown
+follows `--format`: flattened in `text`, kept in `markdown`, skip-link chrome
+at its top dropped in both. `crawl` hands it the walk only when the per-host delay is 0
 (`WEBINDEX_POLITE_DELAY_MS=0`, on a site you own): given any delay Local fetches
 one page at a time, and on 20 pages of docs.python.org at the default 400 ms it
 took 9.3 s against the built-in walk's 7.4 s. Handed over, robots.txt is still

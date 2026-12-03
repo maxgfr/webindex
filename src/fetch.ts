@@ -34,17 +34,18 @@ import { extractDocument, docFormatForUrl, docFormatForContentType, sniffDocumen
 // Cyclic by design: firecrawl.ts is a CLIENT of this HTTP layer, and this layer
 // is where the extraction seam lives. Safe because neither module calls into the
 // other at module-evaluation time — only from inside function bodies.
-import { scrapeViaFirecrawl } from "./firecrawl.js";
+import { type FirecrawlScrape, firecrawlRole, scrapeViaFirecrawl } from "./firecrawl.js";
+import { dropSkipChrome, markdownToText } from "./markdown-text.js";
 import { githubRawUrl } from "./forge-host.js";
 import { knownVideo, transcribeVideo, transcriptMarkdown } from "./video.js";
 // Only the mode is read here; the browser itself (src/browser/read.ts) is
 // imported inside the rung, so nothing of it loads unless a page needs it.
 import { type BrowserFetchMode, browserFetchModeFor, type HumanHandoff, type HumanOutcome, humanWall, worthRendering } from "./browser/mode.js";
-import { challengePage, looksLikeJunkExtraction } from "./junk.js";
-import { challengeUrl } from "./walls.js";
+import { challengePage, looksLikeJunkExtraction, readFellShort } from "./junk.js";
+import { challengeUrl, usefulChars } from "./walls.js";
 import { REDIRECT_STATUS } from "./shared.js";
 
-export { challengePage, looksLikeJunkExtraction };
+export { challengePage, looksLikeJunkExtraction, readFellShort };
 
 // ── Tunables ────────────────────────────────────────────────────────────────
 //
@@ -1246,9 +1247,10 @@ const NON_PDF_TAIL_RE = /\.(html?|php|aspx?|jsp|json|xml|txt|md|csv)($|[?#])/i;
  * It decides two things that both matter: whether to request BYTES (an
  * extension-less PDF fetched as text costs a second round-trip once the
  * content-type gives it away), and whether the documented extractor ladder
- * runs in its documented order. `fetchAndExtract` hands a non-PDF to Firecrawl
- * FIRST, so a misjudged PDF silently skips `pdf-inspector` — the ladder's
- * preferred rung — whenever a Firecrawl container happens to be up.
+ * runs in its documented order. `fetchAndExtract` hands a non-PDF to a
+ * self-hosted Firecrawl FIRST, so a misjudged PDF silently skips
+ * `pdf-inspector` — the ladder's preferred rung — whenever a Firecrawl
+ * container happens to be up.
  */
 export function looksLikePdfUrl(url: string): boolean {
   if (PDF_URL_RE.test(url)) return true;
@@ -1345,12 +1347,30 @@ export interface ExtractResult {
   handoff?: HumanOutcome;
 }
 
-// Fetch a URL and return its readable text + a title. HTML goes to Firecrawl
-// first when a self-hosted instance is up (a real browser + main-content
-// markdown, so JS-rendered pages and nav/cookie chrome stop costing us text) and
-// falls back to the built-in narrow-then-strip reader on ANY failure. PDFs skip
-// Firecrawl and go straight to the text-layer extractor. Returns a `note`
-// instead of throwing when the page can't be fetched or a PDF yields no text.
+// Fetch a URL and return its readable text + a title. Which reader goes first
+// depends on which Firecrawl answers (see firecrawlRole):
+//
+// - a self-hosted Firecrawl (the Docker stack) the user brought up reads every
+//   HTML page first (a real browser + main-content markdown, so JS-rendered
+//   pages and nav/cookie chrome stop costing us text), and the built-in
+//   narrow-then-strip reader is the fallback on ANY failure;
+// - Firecrawl Local — running, or installed and startable on the default base —
+//   is a RESCUE rung: the built-in reader reads the page first, and Local is
+//   asked (and started, if need be) only when that read fell short
+//   (readFellShort: refused, a wall, a JavaScript shell, almost no text). Its
+//   read is kept only when it is not a wall itself and carries more useful
+//   text. A live A/B on eight pages found Local's Markdown the same words in
+//   1.2–2× the characters wherever the built-in reader succeeded, and slower.
+//
+// The browser fallback, when on, comes after both: it renders a page in the
+// user's own browser profile, while Local is headless, sandboxed and has its
+// cloud off — the cheaper and safer second reader goes first.
+//
+// Firecrawl's Markdown is brought to the requested format either way: flattened
+// to the built-in reader's text shape for `text`, and without the skip-link
+// chrome at its top in both (see markdown-text.ts). PDFs skip Firecrawl and go
+// straight to the text-layer extractor. Returns a `note` instead of throwing
+// when the page can't be fetched or a PDF yields no text.
 //
 // Note policy: a MISSING Firecrawl is silent — the localhost default not being
 // up is the normal case and a per-URL note about it would drown the dossier.
@@ -1393,9 +1413,13 @@ export async function fetchAndExtract(
      * The shape of an HTML page's text. "text" (the default) is htmlToText's:
      * headings kept as `#` lines, everything else flattened. "markdown" is
      * htmlToMarkdown's CommonMark, links and images absolute — the shape
-     * Firecrawl returns, so the answer no longer depends on whether Firecrawl
-     * ran. Firecrawl's own Markdown is used as it comes either way; PDFs and
-     * office documents keep their extractors' text.
+     * Firecrawl returns. Firecrawl's Markdown follows the same choice: in
+     * "text" it is flattened to htmlToText's shape (links to their label,
+     * images, emphasis and code markers dropped), in "markdown" it is kept,
+     * and in both the skip-link chrome at its top ("[Skip to content](#…)", a
+     * leading "Navigation" block of links) is dropped — so the answer no longer
+     * depends on which extractor ran. PDFs and office documents keep their
+     * extractors' text.
      */
     format?: "text" | "markdown";
     /**
@@ -1408,8 +1432,9 @@ export async function fetchAndExtract(
     /**
      * Render the page in the dedicated browser (see src/browser/read.ts):
      * `always` for every web page, ahead of Firecrawl; `fallback` only when the
-     * built-in read was refused (HTTP 0/401/403/429/503), came back a consent
-     * or anti-bot wall, or found almost no text — the better read is kept.
+     * read without it — the built-in reader's, or Firecrawl Local's rescue of
+     * it — was refused (HTTP 0/401/402/403/429/503), came back a consent or
+     * anti-bot wall, or found almost no text — the better read is kept.
      * `<PREFIX>_BROWSER_FETCH` by default; off unless set. Never with
      * `authorizeUrl`, and never for a PDF, an office document or a video.
      */
@@ -1552,9 +1577,33 @@ async function renderInBrowser(
 }
 
 /**
+ * Firecrawl's Markdown for a page, in the shape `format` asks for: without the
+ * skip-link chrome at its top either way, and flattened to the built-in
+ * reader's text shape unless Markdown was asked for.
+ */
+export function firecrawlText(markdown: string, format: "text" | "markdown" | undefined): string {
+  const md = dropSkipChrome(markdown);
+  return format === "markdown" ? md : markdownToText(md);
+}
+
+/** A Firecrawl scrape as a page read: 2xx/3xx only, its Markdown in the requested format. */
+function firecrawlPage(url: string, data: FirecrawlScrape, format: FetchOptions["format"]): ExtractResult | undefined {
+  // Firecrawl reports success even for an error page, handing back the
+  // origin's 404/403 body as markdown. Accept only a 2xx/3xx: anything else
+  // has to fall through to the built-in path so the caller sees the real
+  // status and the dead-link (Wayback) rescue still fires.
+  if ((data.statusCode ?? 200) >= 400) return undefined;
+  const text = firecrawlText(data.markdown, format);
+  if (!text.trim()) return undefined;
+  return { text, title: data.title, finalUrl: data.finalUrl || url, status: data.statusCode ?? 200, extractor: "firecrawl" };
+}
+
+/**
  * Firecrawl, then the built-in fetch and its document ladders: everything but
- * the browser. `seen.page` is set when the answer was a web page or a refusal
- * — what a browser could read better; never for a document or a non-text answer.
+ * the browser. A self-hosted Firecrawl reads the page first; Firecrawl Local
+ * only rescues a read the built-in reader could not make (see firecrawlRole).
+ * `seen.page` is set when the answer was a web page or a refusal — what a
+ * browser could read better; never for a document or a non-text answer.
  */
 async function readWithoutBrowser(
   url: string,
@@ -1563,29 +1612,65 @@ async function readWithoutBrowser(
   wantsDoc: DocFormat | undefined,
   seen: { page: boolean },
 ): Promise<ExtractResult> {
-  const cancelled = (): ExtractResult => ({ text: "", finalUrl: url, status: 0, note: `Fetching ${url} was cancelled.` });
-  let firecrawlNote: string | undefined;
   // Firecrawl's cleaned markdown cannot recover navigation or consent text.
   // Nor can it revalidate: it fetches on its own, without the conditional
   // headers, and would turn every 304 into a full re-scrape.
-  if (!wantsPdf && !wantsDoc && !opts.authorizeUrl && !opts.fullPage && !opts.headers) {
+  const role = !wantsPdf && !wantsDoc && !opts.authorizeUrl && !opts.fullPage && !opts.headers ? await firecrawlRole(opts) : "off";
+  let firecrawlNote: string | undefined;
+  if (role === "first" || role === "unreachable") {
     const fc = await scrapeViaFirecrawl(url, opts);
-    // Firecrawl reports success even for an error page, handing back the
-    // origin's 404/403 body as markdown. Accept only a 2xx/3xx: anything else
-    // has to fall through to the built-in path so the caller sees the real
-    // status and the dead-link (Wayback) rescue still fires.
-    if (fc.data && (fc.data.statusCode ?? 200) < 400) {
+    const page = fc.data && firecrawlPage(url, fc.data, opts.format);
+    if (page) {
       seen.page = true;
-      return {
-        text: fc.data.markdown,
-        title: fc.data.title,
-        finalUrl: fc.data.finalUrl || url,
-        status: fc.data.statusCode ?? 200,
-        extractor: "firecrawl",
-      };
+      return page;
     }
     firecrawlNote = fc.data ? `Firecrawl got HTTP ${fc.data.statusCode} for ${url} — fell back to the built-in extractor.` : fc.why;
   }
+  const res = await readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote);
+  if (role !== "rescue" || !seen.page || opts.signal?.aborted) return res;
+  return rescueWithFirecrawl(url, opts, res);
+}
+
+/**
+ * Firecrawl Local's second read of a page the built-in reader's read fell
+ * short on (readFellShort) — started first on the default base when installed
+ * (scrapeViaFirecrawl → firecrawlReady). Kept only when it is better: not a
+ * wall or challenge itself, and more useful text than the built-in read had
+ * (none, for a refusal or a wall). Otherwise the built-in read stands, note
+ * and all: the rescue never makes a read worse.
+ */
+async function rescueWithFirecrawl(url: string, opts: FetchOptions, res: ExtractResult): Promise<ExtractResult> {
+  const why = readFellShort(res);
+  if (!why) return res;
+  const fc = await scrapeViaFirecrawl(url, opts);
+  const page = fc.data && firecrawlPage(url, fc.data, opts.format);
+  if (!page || looksLikeJunkExtraction(page.text)) return res;
+  const ok = res.status >= 200 && res.status < 300;
+  const had = ok && !looksLikeJunkExtraction(res.text) ? usefulChars(res.text) : 0;
+  if (usefulChars(page.text) <= had) return res;
+  return {
+    ...page,
+    title: page.title ?? (ok ? res.title : undefined),
+    // What the built-in read found in the page's <head>, which Firecrawl's Markdown has no room for.
+    ...(ok && res.canonical ? { canonical: res.canonical } : {}),
+    ...(ok && res.metaDescription ? { metaDescription: res.metaDescription } : {}),
+    note: `Read ${url} through Firecrawl Local: the built-in fetch ${why}.`,
+  };
+}
+
+/**
+ * The built-in fetch and its document ladders. `firecrawlNote` is what a
+ * Firecrawl that read first and failed has to say, carried on the answer.
+ */
+async function readNatively(
+  url: string,
+  opts: FetchOptions,
+  wantsPdf: boolean,
+  wantsDoc: DocFormat | undefined,
+  seen: { page: boolean },
+  firecrawlNote: string | undefined,
+): Promise<ExtractResult> {
+  const cancelled = (): ExtractResult => ({ text: "", finalUrl: url, status: 0, note: `Fetching ${url} was cancelled.` });
   const base = wantsPdf ? PDF_FETCH_OPTS : wantsDoc ? DOC_FETCH_OPTS : { accept: "text/html,text/plain,*/*", acceptLanguage: opts.acceptLanguage };
   const fetchOpts = {
     ...base,

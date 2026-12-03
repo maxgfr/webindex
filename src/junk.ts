@@ -50,6 +50,14 @@ const CHALLENGE_PAGES: [RegExp, string][] = [
   [/\bset up anubis to protect (?:the|this) server\b|\bprotected by anubis\b/i, "anti-bot proof-of-work challenge"],
   // Apple's forums interstitial and its kin.
   [/^\W*(?:#+\s*)?security verification in progress\b|\bplease wait while we verify your browser\b/i, "anti-bot interstitial"],
+  // A bot-protection block page as a headless browser renders it — lemonde.fr
+  // serves Firecrawl Local this one: an apology, then a CAPTCHA.
+  [/\ba required part of this site couldn[’']t load\b/i, "anti-bot interstitial"],
+  // A CAPTCHA's prompt: Amazon's, the French one on lemonde.fr's block page, the generic one.
+  [
+    /\benter the characters (?:you see|shown|displayed)(?: (?:below|in the image))?\b|\btype the characters you see in (?:this|the) image\b|\bentrez les caractères affichés dans l[’']image\b/i,
+    "CAPTCHA challenge",
+  ],
 ];
 // Challenge templates are short pages; a document past this is not one.
 const CHALLENGE_MAX_CHARS = 4000;
@@ -79,4 +87,34 @@ export function looksLikeJunkExtraction(text: string): string | undefined {
   // fewer than three lines of prose that no pattern accounts for.
   const prose = t.split("\n").filter((l) => l.trim().length >= 60 && !JUNK_PATTERNS.some(([re]) => re.test(l))).length;
   return prose < 3 ? strong[1] : undefined;
+}
+
+// ── Whether a read fell short ───────────────────────────────────────────────
+
+/**
+ * Statuses another reader may get past: no answer at all, refused (401, 403),
+ * payment-walled (402 — the answer some sites give a client they take for a
+ * bot, lemonde.fr's among them), throttled (429), or unavailable (503). Any other
+ * failure — a 404, a 500 — would be the same through any reader.
+ */
+const REFUSED_STATUS = new Set([0, 401, 402, 403, 429, 503]);
+
+/** Below this many characters a 2xx read of a web page found almost nothing. */
+const THIN_READ_CHARS = 200;
+
+/**
+ * Why a built-in read of a web page fell short, or undefined when it did not:
+ * refused (see REFUSED_STATUS), a wall or JavaScript-required shell
+ * (`looksLikeJunkExtraction`), or almost no text — a JavaScript shell that
+ * says nothing. The one test behind both second readers of fetchAndExtract:
+ * Firecrawl Local, run only for a read that fails it, and the browser
+ * fallback (`worthRendering`); and the cache's, which does not serve a copy
+ * that fails it while either second reader could do better.
+ */
+export function readFellShort(res: { status: number; text: string }): string | undefined {
+  if (REFUSED_STATUS.has(res.status)) return res.status ? `got HTTP ${res.status}` : "got no answer";
+  if (res.status < 200 || res.status >= 300) return undefined;
+  const junk = looksLikeJunkExtraction(res.text);
+  if (junk) return `read a ${junk}`;
+  return res.text.trim().length < THIN_READ_CHARS ? "found almost no text" : undefined;
 }

@@ -36,10 +36,22 @@ with a 403 has `format: json` switched off, and the note says so. A Firecrawl
 that answers is asked its `/health` once, which is how Firecrawl Local
 (`{"engine":"firecrawl-local"}`) is told from the self-hosted stack: it scrapes
 and crawls here (a crawl only at zero per-host delay), and is never sent a search.
-On the default base, with `firecrawl-local` installed and nothing answering, a
-page that wants Firecrawl starts it first (cloud off; it keeps running until
-`firecrawl down`; `WEBINDEX_FIRECRAWL_AUTOSTART=0` turns this off). Search does
-not: Local has no search to start it for.
+Its scrape is a **rescue rung**: the built-in reader reads every page first, and
+Local is asked only when that read fell short — refused (HTTP 0/401/402/403/429/503),
+a consent or anti-bot wall, a JavaScript shell, almost no text — its read kept
+only when it is not a wall itself and has more text. A page the built-in reader
+reads never reaches it (on such pages its Markdown was the same words in 1.2–2×
+the characters). A self-hosted Firecrawl is the other way round: it reads every
+page first. The engine decides, not how the base was given — `--firecrawl`
+naming a Firecrawl Local is rescue-only too. On the default base, with
+`firecrawl-local` installed and nothing answering, the first page that needs it
+starts it (cloud off; it keeps running until `firecrawl down`;
+`WEBINDEX_FIRECRAWL_AUTOSTART=0` turns this off), as do the PDF and office
+ladders' Firecrawl rungs and a zero-delay crawl hand-off — never the cache's
+guess at which extractor will answer. Search does not: Local has no search to
+start it for. Firecrawl's Markdown follows `--format`: flattened to the built-in
+text shape in `text`, kept in `markdown`, and without the skip-link chrome at its
+top in both.
 
 ## What "no results" means
 

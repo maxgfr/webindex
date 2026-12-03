@@ -17,7 +17,9 @@ import { trimTrailing } from "./trim.js";
 // Bring the stack up with:
 //   <cli> firecrawl up      (the engine ships the compose file; see stack.ts)
 // or install Firecrawl Local (`cargo install firecrawl-local`) and do nothing
-// more: the first page that wants Firecrawl starts it (see firecrawlReady).
+// more: the first page the built-in reader cannot read starts it (see
+// firecrawlRole and firecrawlReady). A self-hosted Firecrawl reads every page
+// first; Firecrawl Local only rescues the pages the built-in reader could not.
 //
 // Everything here degrades to a NOTE, never a throw: when Firecrawl is absent
 // the caller keeps using the built-in extractor exactly as before.
@@ -450,11 +452,13 @@ export interface FirecrawlReadyOptions extends FirecrawlOptions {
  * autostartFirecrawlLocal in stack.ts, which also memoises the attempt: one
  * per 30 s, a failure included).
  *
- * Asked by the places that are about to USE Firecrawl: a page scrape, the
- * crawl hand-off, and the cache's guess at which extractor will answer — so
- * the guess and the fetch agree. Not by search (Local has no search) nor by
- * `doctor` (read-only): those call `probeFirecrawl`. Never throws, never
- * prints; a start that fails is the same as no Firecrawl.
+ * Asked by the places that are about to USE Firecrawl: a page scrape — which
+ * for Firecrawl Local means a page the built-in reader could not read (see
+ * firecrawlRole) — the PDF and office ladders' Firecrawl rung, and the crawl
+ * hand-off. Not by the cache's guess at which extractor will answer, which
+ * calls firecrawlRole and starts nothing; not by search (Local has no search)
+ * nor by `doctor` (read-only): those call `probeFirecrawl`. Never throws,
+ * never prints; a start that fails is the same as no Firecrawl.
  */
 export async function firecrawlReady(
   base: string,
@@ -470,6 +474,37 @@ export async function firecrawlReady(
   probeCache.forgetDown(`${base}|${explicit}`);
   if (engineCache.get(base)?.failedAt !== undefined) engineCache.delete(base);
   return probeFirecrawl(base, explicit);
+}
+
+/**
+ * What Firecrawl is to a web page read now:
+ *
+ * - `first` — a self-hosted Firecrawl (the Docker stack, or any server that is
+ *   not Firecrawl Local) answers: the user brought it up to read pages, so it
+ *   reads every page first and the built-in reader is its fallback.
+ * - `rescue` — Firecrawl Local answers, or nothing answers on the default base
+ *   (where an installed Firecrawl Local may be started): the built-in reader
+ *   reads the page first, and Firecrawl Local is asked only when that read fell
+ *   short (readFellShort in junk.ts) — refused, a wall, a JavaScript shell,
+ *   almost no text — and kept only when it read more. On a page the built-in
+ *   reader reads, Local's Markdown was the same words in up to twice the
+ *   characters, and slower.
+ * - `unreachable` — a base the user named does not answer: nothing is started
+ *   there, and the read says so (see scrapeViaFirecrawl).
+ * - `off` — disabled (`--firecrawl off`, `<PREFIX>_FIRECRAWL=off`).
+ *
+ * The engine decides, not how the base was given: `--firecrawl` pointing at a
+ * Firecrawl Local is `rescue` too. Starts nothing — the probe and the engine's
+ * `/health` only, both memoised — so the cache can ask it before every lookup.
+ */
+export type FirecrawlRole = "off" | "first" | "rescue" | "unreachable";
+
+export async function firecrawlRole(opts: FirecrawlOptions = {}): Promise<FirecrawlRole> {
+  const base = firecrawlBase(opts);
+  if (!base) return "off";
+  const explicit = firecrawlIsExplicit(opts);
+  if (await probeFirecrawl(base, explicit)) return (await firecrawlEngine(base)).kind === "firecrawl-local" ? "rescue" : "first";
+  return explicit || base !== FIRECRAWL_DEFAULT_BASE ? "unreachable" : "rescue";
 }
 
 // Resolved API prefix per base. Firecrawl 2.10.5 serves `/v2`; older images only
@@ -599,7 +634,9 @@ export interface ScrapeAttempt {
  * reason it could not. A single `/scrape` call — never `/batch/scrape`, which is
  * an async job + polling protocol not worth the complexity for one page.
  * Returns `{}` (silently) when Firecrawl is disabled or unreachable. On the
- * default base with `firecrawl-local` installed, starts it first (firecrawlReady).
+ * default base with `firecrawl-local` installed, starts it first (firecrawlReady)
+ * — which is why fetchAndExtract calls this, for a Firecrawl Local, only once
+ * the built-in reader's read fell short (see firecrawlRole).
  */
 export async function scrapeViaFirecrawl(url: string, opts: FirecrawlOptions = {}): Promise<ScrapeAttempt> {
   const base = firecrawlBase(opts);

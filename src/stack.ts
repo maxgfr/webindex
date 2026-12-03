@@ -886,8 +886,8 @@ function localControl(action: "up" | "down" | "status", tag: string, deps: Stack
     message: [
       `${tag}: firecrawl-local${version.version ? ` ${version.version}` : ""} is up (:${LOCAL_PORT}, pid ${started.pid}) — one binary, no Docker.`,
       "  cloud:   off (FIRECRAWL_CLOUD=off) — nothing is passed on to Firecrawl Cloud; search skips it rather than ask.",
-      "  effect:  pages are cleaned by it; a site crawl is handed to it only when the per-host delay is 0 (at any other delay the built-in walk is faster); --firecrawl off opts out of both.",
-      `  next:    optional — on the default base the engine starts it on first use (${envName("FIRECRAWL_AUTOSTART")}=0 turns that off); it runs until \`firecrawl down\`.`,
+      "  effect:  it rescues the pages the built-in reader cannot read (refused, walled, a JavaScript shell, almost no text); a site crawl is handed to it only when the per-host delay is 0 (at any other delay the built-in walk is faster); --firecrawl off opts out of both.",
+      `  next:    optional — on the default base the engine starts it on first need (${envName("FIRECRAWL_AUTOSTART")}=0 turns that off); it runs until \`firecrawl down\`.`,
       `  log:     ${files.log}`,
     ].join("\n"),
     code: 0,
@@ -897,7 +897,8 @@ function localControl(action: "up" | "down" | "status", tag: string, deps: Stack
 // ── Starting Firecrawl Local on first use ───────────────────────────────────
 //
 // With `firecrawl-local` installed, nothing else should be needed: the first
-// page that wants Firecrawl starts the same server `firecrawl up` starts — same
+// page that needs Firecrawl — one the built-in reader could not read, a PDF or
+// office Firecrawl rung, a zero-delay crawl — starts the same server `firecrawl up` starts — same
 // binary, port, pid file and log, FIRECRAWL_CLOUD=off — and it keeps running
 // for every later call and process until `firecrawl down`. Only on the default
 // base: a base the user named is a statement about where Firecrawl lives.

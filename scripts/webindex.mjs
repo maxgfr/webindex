@@ -1567,9 +1567,9 @@ function columnOf(ref2) {
 }
 function temporalOf(code) {
   if (code.length > 255 || /\[[hms]+\]/i.test(code)) return void 0;
-  const bare = code.replace(/"[^"]*"|[\\_*].|\[[^[\]]*\]|General|E[+-]/gi, "");
-  const time = /[hs]/i.test(bare);
-  const date = /[yd]/i.test(bare) || !time && /m/i.test(bare);
+  const bare2 = code.replace(/"[^"]*"|[\\_*].|\[[^[\]]*\]|General|E[+-]/gi, "");
+  const time = /[hs]/i.test(bare2);
+  const date = /[yd]/i.test(bare2) || !time && /m/i.test(bare2);
   return date && time ? "datetime" : date ? "date" : time ? "time" : void 0;
 }
 function cellTemporals(xml) {
@@ -5635,7 +5635,14 @@ function looksLikeJunkExtraction(text) {
   const prose = t.split("\n").filter((l) => l.trim().length >= 60 && !JUNK_PATTERNS.some(([re]) => re.test(l))).length;
   return prose < 3 ? strong[1] : void 0;
 }
-var JUNK_PATTERNS, CHALLENGE_PAGES, CHALLENGE_MAX_CHARS;
+function readFellShort(res) {
+  if (REFUSED_STATUS.has(res.status)) return res.status ? `got HTTP ${res.status}` : "got no answer";
+  if (res.status < 200 || res.status >= 300) return void 0;
+  const junk = looksLikeJunkExtraction(res.text);
+  if (junk) return `read a ${junk}`;
+  return res.text.trim().length < THIN_READ_CHARS ? "found almost no text" : void 0;
+}
+var JUNK_PATTERNS, CHALLENGE_PAGES, CHALLENGE_MAX_CHARS, REFUSED_STATUS, THIN_READ_CHARS;
 var init_junk = __esm({
   "src/junk.ts"() {
     "use strict";
@@ -5668,9 +5675,19 @@ var init_junk = __esm({
       [/^\W*(?:#+\s*)?making sure you(?:'|’| a)re not a bot\b/i, "anti-bot proof-of-work challenge"],
       [/\bset up anubis to protect (?:the|this) server\b|\bprotected by anubis\b/i, "anti-bot proof-of-work challenge"],
       // Apple's forums interstitial and its kin.
-      [/^\W*(?:#+\s*)?security verification in progress\b|\bplease wait while we verify your browser\b/i, "anti-bot interstitial"]
+      [/^\W*(?:#+\s*)?security verification in progress\b|\bplease wait while we verify your browser\b/i, "anti-bot interstitial"],
+      // A bot-protection block page as a headless browser renders it — lemonde.fr
+      // serves Firecrawl Local this one: an apology, then a CAPTCHA.
+      [/\ba required part of this site couldn[’']t load\b/i, "anti-bot interstitial"],
+      // A CAPTCHA's prompt: Amazon's, the French one on lemonde.fr's block page, the generic one.
+      [
+        /\benter the characters (?:you see|shown|displayed)(?: (?:below|in the image))?\b|\btype the characters you see in (?:this|the) image\b|\bentrez les caractères affichés dans l[’']image\b/i,
+        "CAPTCHA challenge"
+      ]
     ];
     CHALLENGE_MAX_CHARS = 4e3;
+    REFUSED_STATUS = /* @__PURE__ */ new Set([0, 401, 402, 403, 429, 503]);
+    THIN_READ_CHARS = 200;
   }
 });
 
@@ -5682,13 +5699,6 @@ function browserFetchMode(explicit) {
 function browserFetchModeFor(opts) {
   const m = browserFetchMode(opts.browser);
   return m === "off" && opts.human && opts.browser !== "off" ? "fallback" : m;
-}
-function worthRendering(res) {
-  if (RENDER_STATUS.has(res.status)) return res.status ? `got HTTP ${res.status}` : "got no answer";
-  if (res.status < 200 || res.status >= 300) return void 0;
-  const junk = looksLikeJunkExtraction(res.text);
-  if (junk) return `read a ${junk}`;
-  return res.text.trim().length < 200 ? "found almost no text" : void 0;
 }
 function canShowWindow(platform = process.platform, env2 = process.env) {
   const ci2 = env2.CI?.trim().toLowerCase();
@@ -5702,13 +5712,13 @@ function humanWall(text) {
   const t = text.trim();
   return t && t.length < LOGIN_WALL_MAX && LOGIN_WALL.test(t.slice(0, 800)) ? "login wall" : void 0;
 }
-var RENDER_STATUS, LOGIN_WALL, LOGIN_WALL_MAX;
+var worthRendering, LOGIN_WALL, LOGIN_WALL_MAX;
 var init_mode = __esm({
   "src/browser/mode.ts"() {
     "use strict";
     init_brand();
     init_junk();
-    RENDER_STATUS = /* @__PURE__ */ new Set([0, 401, 403, 429, 503]);
+    worthRendering = readFellShort;
     LOGIN_WALL = /\b(?:sign|log) ?in (?:to (?:continue|read|view|see|access|keep reading)|or (?:sign up|register|create an account))\b|\byou (?:must|need to|have to) (?:be )?(?:signed|logged) ?in\b|\bplease (?:sign|log) ?in\b/i;
     LOGIN_WALL_MAX = 1500;
   }
@@ -5724,7 +5734,7 @@ function cacheDir() {
 function cachePath(url, acceptLanguage = "", extractor = "native", variant = "") {
   const canon = canonicalizeUrl(url);
   const domain = domainOf(url).replace(/[^a-z0-9.-]/gi, "_") || "url";
-  const ns = extractor === "browser" ? "browser\0no-overlays" : extractor;
+  const ns = extractor === "browser" ? "browser\0no-overlays" : extractor === "firecrawl" ? "firecrawl\0shaped" : extractor;
   const key = `${canon}\0${acceptLanguage}\0${ns}${variant ? `\0${variant}` : ""}`;
   return join15(cacheDir(), `${domain}-${fnv1a64(key).toString(16)}.json`);
 }
@@ -5734,13 +5744,18 @@ function variantOf(opts) {
   return read3 ? `${read3}-md` : "md";
 }
 async function currentExtractor(opts, url) {
-  if (looksLikePdfUrl(url)) return PDF_CACHE_NS;
-  if (knownVideo(url)) return VIDEO_CACHE_NS;
-  if (docFormatForUrl(url)) return DOC_CACHE_NS;
-  if (browserFetchMode(opts.browser) === "always") return "browser";
-  if (opts.fullPage) return "native";
-  const base2 = firecrawlBase(opts);
-  return base2 && await firecrawlReady(base2, opts) ? "firecrawl" : "native";
+  if (looksLikePdfUrl(url)) return { ns: PDF_CACHE_NS, rescue: false };
+  if (knownVideo(url)) return { ns: VIDEO_CACHE_NS, rescue: false };
+  if (docFormatForUrl(url)) return { ns: DOC_CACHE_NS, rescue: false };
+  if (browserFetchMode(opts.browser) === "always") return { ns: "browser", rescue: false };
+  if (opts.fullPage) return { ns: "native", rescue: false };
+  const role = await firecrawlRole(opts);
+  return role === "first" ? { ns: "firecrawl", rescue: false } : { ns: "native", rescue: role === "rescue" };
+}
+function variantKey(ns, variant) {
+  if (ns === "native" || ns === "browser") return variant;
+  if (ns === "firecrawl") return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
+  return "";
 }
 function namespaceFor(result, predicted) {
   if (predicted === VIDEO_CACHE_NS && result.documentType !== "video") return result.extractor ?? "native";
@@ -5749,7 +5764,7 @@ function namespaceFor(result, predicted) {
 function readAnyNamespace(read3, namespaces = WRITTEN_NAMESPACES, variants = PLAIN) {
   const found = [];
   for (const ns of namespaces) {
-    for (const variant of splitByVariant(ns) ? variants : PLAIN) {
+    for (const variant of new Set(variants.map((v) => variantKey(ns, v)))) {
       const at = read3.meta(ns, variant)?.entry.cachedAt;
       if (at !== void 0) found.push([ns, variant, at]);
     }
@@ -5786,14 +5801,14 @@ function revalidationHeaders(entry) {
   return h;
 }
 function entryPaths(url, acceptLanguage, extractor, variant) {
-  const meta = cachePath(url, acceptLanguage, extractor, splitByVariant(extractor) ? variant : "");
+  const meta = cachePath(url, acceptLanguage, extractor, variantKey(extractor, variant));
   return { meta, body: meta.replace(/\.json$/, ".body") };
 }
 function cacheReader(url, acceptLanguage = "") {
   const open2 = entryDir(false) !== void 0;
   const metas = /* @__PURE__ */ new Map();
   const entries = /* @__PURE__ */ new Map();
-  const keyOf = (ns, variant) => `${ns}\0${splitByVariant(ns) ? variant : ""}`;
+  const keyOf = (ns, variant) => `${ns}\0${variantKey(ns, variant)}`;
   const meta = (ns, variant) => {
     const key = keyOf(ns, variant);
     if (!metas.has(key)) metas.set(key, open2 ? readCacheMeta(url, acceptLanguage, ns, variant) : void 0);
@@ -5882,7 +5897,7 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   const variant = variantOf(opts);
   const served = (entry, note) => {
     countFetch(Buffer.byteLength(entry.text), true);
-    const { note: _stored, browserTried: _tried, ...rest } = entry;
+    const { note: _stored, browserTried: _tried, firecrawlTried: _rescued, ...rest } = entry;
     const about = note ?? (entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : void 0);
     return { ...rest, cached: true, ...about ? { note: about } : {} };
   };
@@ -5893,15 +5908,16 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
     if (refused) return { text: "", finalUrl: url, status: 0, note: `Offline: the cache is not used \u2014 ${refused}.` };
     return { text: "", finalUrl: url, status: 0, note: `Offline: ${url} is not in the cache (drop --offline, or warm it with a normal run).` };
   }
-  const ns = await currentExtractor(opts, url);
+  const { ns, rescue } = await currentExtractor(opts, url);
   const fallback = browserFetchModeFor(opts) === "fallback";
-  const store = (result, tried = false) => {
+  const store = (result, unconditional2 = false) => {
     const target = namespaceFor(result, ns);
-    let entry = ns === "firecrawl" && target === "native" ? { ...result, fallbackFrom: "firecrawl" } : result;
-    if (tried && wouldRender(entry)) entry = { ...entry, browserTried: true };
+    let entry = ns === "firecrawl" && target === "native" ? { ...result, fallbackFrom: "firecrawl" } : ns === "native" && target === "firecrawl" ? { ...result, fallbackFrom: "native" } : result;
+    if (unconditional2 && fallback && wouldRender(entry)) entry = { ...entry, browserTried: true };
+    if (unconditional2 && rescue && wouldRescue(entry)) entry = { ...entry, firecrawlTried: true };
     writeCache(url, entry, now, lang, target, variant);
   };
-  const hit = refresh ? void 0 : lookup(url, lang, ns, variant, fallback);
+  const hit = refresh ? void 0 : lookup(url, lang, ns, variant, fallback, rescue);
   if (hit && isCacheFresh(hit, now)) return served(hit);
   let res;
   const revalidate = hit ? revalidationHeaders(hit) : {};
@@ -5921,16 +5937,21 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   const unconditional = res === void 0;
   res ??= await fetchAndExtract(url, opts);
   if (res.text?.trim()) {
-    store(res, fallback && unconditional);
+    store(res, unconditional);
     return res;
   }
   const stale = hit ?? readAnyCopy(url, lang, variant);
   if (stale) return served(stale, `${url} returned ${res.status || "no response"}; served the cached copy from ${new Date(stale.cachedAt).toISOString()}.`);
   return res;
 }
-function lookup(url, acceptLanguage, ns, variant, browserFallback = false) {
+function lookup(url, acceptLanguage, ns, variant, browserFallback = false, rescue = false) {
   const read3 = cacheReader(url, acceptLanguage);
-  const own = lookupOwn(read3, ns, variant);
+  let own = lookupOwn(read3, ns, variant);
+  if (rescue) {
+    if (own && wouldRescue(own)) own = void 0;
+    const rescued = read3.entry("firecrawl", variant);
+    if (rescued?.fallbackFrom === "native" && (!own || rescued.cachedAt > own.cachedAt)) own = rescued;
+  }
   const best = browserFallback && own && wouldRender(own) ? void 0 : own;
   const rendered = browserFallback ? read3.entry("browser", variant) : void 0;
   return rendered && (!best || rendered.cachedAt > best.cachedAt) ? rendered : best;
@@ -6033,7 +6054,7 @@ function cacheClean(all = false, now = Date.now()) {
   }
   return removed;
 }
-var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, splitByVariant, mode, hashBody, ensured, announced, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
+var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, mode, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
 var init_cache = __esm({
   "src/cache.ts"() {
     "use strict";
@@ -6046,6 +6067,7 @@ var init_cache = __esm({
     init_private_dir();
     init_brand();
     init_mode();
+    init_junk();
     DEFAULT_TTL_MS = 24 * 60 * 60 * 1e3;
     namedCacheDir = () => env("CACHE_DIR") ?? brand().cacheDir;
     TEXT_VARIANTS = ["", "consent", "full"];
@@ -6057,11 +6079,11 @@ var init_cache = __esm({
     VIDEO_CACHE_NS = "video";
     DOCUMENT_NAMESPACES = [PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, "pdf-inspector", "pdftotext", "anydoc", "ocr"];
     WRITTEN_NAMESPACES = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES];
-    splitByVariant = (ns) => ns === "native" || ns === "browser";
     mode = { refresh: false, offline: false };
     hashBody = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 16);
     ensured = /* @__PURE__ */ new Set();
     announced = /* @__PURE__ */ new Set();
+    wouldRescue = (entry) => !entry.firecrawlTried && !entry.documentType && (entry.extractor ?? "native") === "native" && readFellShort(entry) !== void 0;
     wouldRender = (entry) => !entry.browserTried && !entry.documentType && ["native", "firecrawl"].includes(entry.extractor ?? "native") && worthRendering(entry) !== void 0;
     WRITER_TMP = /\.\d+\.\d+\.tmp$/;
     ORPHAN_GRACE_MS = 10 * 60 * 1e3;
@@ -6349,8 +6371,8 @@ ${tail}` : ""}`,
     message: [
       `${tag}: firecrawl-local${version.version ? ` ${version.version}` : ""} is up (:${LOCAL_PORT}, pid ${started.pid}) \u2014 one binary, no Docker.`,
       "  cloud:   off (FIRECRAWL_CLOUD=off) \u2014 nothing is passed on to Firecrawl Cloud; search skips it rather than ask.",
-      "  effect:  pages are cleaned by it; a site crawl is handed to it only when the per-host delay is 0 (at any other delay the built-in walk is faster); --firecrawl off opts out of both.",
-      `  next:    optional \u2014 on the default base the engine starts it on first use (${envName("FIRECRAWL_AUTOSTART")}=0 turns that off); it runs until \`firecrawl down\`.`,
+      "  effect:  it rescues the pages the built-in reader cannot read (refused, walled, a JavaScript shell, almost no text); a site crawl is handed to it only when the per-host delay is 0 (at any other delay the built-in walk is faster); --firecrawl off opts out of both.",
+      `  next:    optional \u2014 on the default base the engine starts it on first need (${envName("FIRECRAWL_AUTOSTART")}=0 turns that off); it runs until \`firecrawl down\`.`,
       `  log:     ${files.log}`
     ].join("\n"),
     code: 0
@@ -7046,6 +7068,13 @@ async function firecrawlReady(base2, opts = {}, start = () => autostartFirecrawl
   if (engineCache.get(base2)?.failedAt !== void 0) engineCache.delete(base2);
   return probeFirecrawl(base2, explicit);
 }
+async function firecrawlRole(opts = {}) {
+  const base2 = firecrawlBase(opts);
+  if (!base2) return "off";
+  const explicit = firecrawlIsExplicit(opts);
+  if (await probeFirecrawl(base2, explicit)) return (await firecrawlEngine(base2)).kind === "firecrawl-local" ? "rescue" : "first";
+  return explicit || base2 !== FIRECRAWL_DEFAULT_BASE ? "unreachable" : "rescue";
+}
 function apiPrefix(base2) {
   return prefixCache.get(base2) ?? "/v2";
 }
@@ -7239,11 +7268,367 @@ var init_firecrawl = __esm({
   }
 });
 
+// src/markdown-text.ts
+function closeBracket(s, open2) {
+  let depth = 0;
+  const stop = Math.min(s.length, open2 + LABEL_MAX);
+  for (let i = open2; i < stop; i++) {
+    const c = s[i];
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (c === "[") {
+      if (++depth > 4) return -1;
+    } else if (c === "]") {
+      if (--depth === 0) return i + 1;
+    } else if (c === "\n") return -1;
+  }
+  return -1;
+}
+function closeDestination(s, open2) {
+  let depth = 0;
+  let quote = "";
+  const stop = Math.min(s.length, open2 + DESTINATION_MAX);
+  for (let i = open2; i < stop; i++) {
+    const c = s[i];
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (c === "\n") return -1;
+    if (quote) {
+      if (c === quote) quote = "";
+      continue;
+    }
+    if ((c === '"' || c === "'") && /\s/.test(s[i - 1] ?? "")) {
+      quote = c;
+      continue;
+    }
+    if (c === "(") {
+      if (++depth > 8) return -1;
+    } else if (c === ")") {
+      if (--depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+function closeReference(s, open2) {
+  if (s[open2] !== "[") return -1;
+  const end = s.indexOf("]", open2);
+  if (end < 0 || end - open2 > LABEL_MAX || s.slice(open2 + 1, end).includes("[")) return -1;
+  return end + 1;
+}
+function linkAt(s, i) {
+  const image = s[i] === "!";
+  const open2 = image ? i + 1 : i;
+  const close = closeBracket(s, open2);
+  if (close < 0) return void 0;
+  const label = s.slice(open2 + 1, close - 1);
+  if (s[close] === "(") {
+    const end = closeDestination(s, close);
+    if (end > 0) return { end, label, image };
+  }
+  const ref2 = closeReference(s, close);
+  if (ref2 > 0) return { end: ref2, label, image };
+  return void 0;
+}
+function scanInline(s, literals, depth = 0) {
+  const literal = (text) => `${LITERAL_OPEN}${literals.push(text) - 1}${LITERAL_CLOSE}`;
+  let out = "";
+  let lastLinkEnd = -1;
+  const unclosed = /* @__PURE__ */ new Set();
+  for (let i = 0; i < s.length; ) {
+    const c = s[i];
+    if (c === "\\" && i + 1 < s.length && ASCII_PUNCT.test(s[i + 1])) {
+      out += literal(s[i + 1]);
+      i += 2;
+      continue;
+    }
+    if (c === "`") {
+      let n = 0;
+      while (s[i + n] === "`") n++;
+      const fence = "`".repeat(n);
+      let close = unclosed.has(n) ? -1 : s.indexOf(fence, i + n);
+      while (close >= 0) {
+        let m = close;
+        while (s[m] === "`") m++;
+        if (m - close === n) break;
+        close = s.indexOf(fence, m);
+      }
+      if (close < 0) {
+        unclosed.add(n);
+        out += fence;
+        i += n;
+        continue;
+      }
+      let code = s.slice(i + n, close);
+      if (code.length > 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim()) code = code.slice(1, -1);
+      out += literal(code);
+      i = close + n;
+      continue;
+    }
+    if ((c === "[" || c === "!" && s[i + 1] === "[") && depth < 4) {
+      const link = linkAt(s, i);
+      if (link) {
+        if (!link.image) {
+          const label = scanInline(link.label, literals, depth + 1);
+          if (label.trim()) out += (lastLinkEnd === i && out && !/\s$/.test(out) ? " " : "") + label;
+        }
+        i = lastLinkEnd = link.end;
+        continue;
+      }
+    }
+    if (c === "<") {
+      const rest = s.slice(i, i + 2048);
+      if (rest.startsWith("<!--")) {
+        const end = s.indexOf(HTML_COMMENT_END, i + 4);
+        i = end < 0 ? s.length : end + HTML_COMMENT_END.length;
+        continue;
+      }
+      const auto = AUTOLINK.exec(rest);
+      if (auto) {
+        out += auto[1].replace(/^mailto:/i, "");
+        i += auto[0].length;
+        continue;
+      }
+      const tag = INLINE_HTML.exec(rest);
+      if (tag) {
+        out += /^<br\b/i.test(tag[0]) ? " " : "";
+        i += tag[0].length;
+        continue;
+      }
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+function inlineText(s) {
+  const literals = [];
+  const flat2 = scanInline(s, literals).replace(STAR_EMPHASIS, "").replace(UNDERSCORE_EMPHASIS, "").replace(STRIKE2, "");
+  return decodeEntities(flat2).replace(LITERALS, (_, i) => literals[Number(i)] ?? "").replace(/[ \t\u00a0]+/g, " ").trim();
+}
+function tableCells(line) {
+  const cells = [];
+  let cell2 = "";
+  let code = 0;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === "\\" && line[i + 1] === "|") {
+      cell2 += "|";
+      i++;
+      continue;
+    }
+    if (c === "`") code = code ? 0 : 1;
+    if (c === "|" && !code) {
+      cells.push(cell2);
+      cell2 = "";
+      continue;
+    }
+    cell2 += c;
+  }
+  cells.push(cell2);
+  if (line.trim().startsWith("|")) cells.shift();
+  if (line.trim().endsWith("|") && !line.trim().endsWith("\\|")) cells.pop();
+  return cells;
+}
+function frontMatter(lines) {
+  if (lines[0]?.trim() !== "---") return void 0;
+  for (let i = 1; i < Math.min(lines.length, 60); i++) {
+    if (lines[i].trim() === "---") return i > 1 ? { start: 0, end: i } : void 0;
+    if (!FRONT_MATTER_LINE.test(lines[i])) return void 0;
+  }
+  return void 0;
+}
+function markdownToText(md) {
+  const lines = md.replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let para = [];
+  const flush = () => {
+    if (!para.length) return;
+    const text = inlineText(para.join(" "));
+    if (text) out.push(text);
+    para = [];
+  };
+  const front = frontMatter(lines);
+  let fence;
+  let table = false;
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (front && i <= front.end) {
+      if (i > front.start && i < front.end && line.trim()) out.push(line.trim());
+      continue;
+    }
+    if (fence !== void 0) {
+      const close = FENCE.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length && !line.trim().slice(close[1].length).trim()) fence = void 0;
+      else out.push(line);
+      continue;
+    }
+    const open2 = FENCE.exec(line);
+    if (open2) {
+      flush();
+      fence = open2[1];
+      continue;
+    }
+    if (!line.trim()) {
+      flush();
+      table = false;
+      continue;
+    }
+    const setext = SETEXT.exec(line);
+    if (setext && para.length) {
+      const text = inlineText(para.join(" "));
+      para = [];
+      if (text) out.push(`${setext[1][0] === "=" ? "#" : "##"} ${text}`);
+      continue;
+    }
+    if (THEMATIC_BREAK.test(line) || REFERENCE_DEFINITION.test(line)) {
+      flush();
+      continue;
+    }
+    let container = false;
+    for (let guard = 0; guard < 8; guard++) {
+      const quote = BLOCKQUOTE.exec(line);
+      if (quote) {
+        line = line.slice(quote[0].length);
+        container = true;
+        continue;
+      }
+      const item = LIST_MARKER.exec(line);
+      if (item) {
+        line = line.slice(item[0].length).replace(TASK_BOX, "");
+        container = true;
+        flush();
+        continue;
+      }
+      break;
+    }
+    if (!line.trim()) continue;
+    const atx = ATX.exec(line);
+    if (atx) {
+      flush();
+      table = false;
+      const text = inlineText(atx[2].replace(ATX_CLOSE, ""));
+      if (text) out.push(`${atx[1]} ${text}`);
+      continue;
+    }
+    if (!container && line.includes("|") && (table || TABLE_DELIMITER.test(lines[i + 1] ?? "") && lines[i + 1].includes("|"))) {
+      flush();
+      table = true;
+      if (TABLE_DELIMITER.test(line)) continue;
+      for (const cell2 of tableCells(line)) {
+        const text = inlineText(cell2);
+        if (text) out.push(text);
+      }
+      continue;
+    }
+    table = false;
+    if (container) flush();
+    para.push(line.trim());
+    if (container) flush();
+  }
+  flush();
+  return out.join("\n");
+}
+function linksOf(line) {
+  const labels = [];
+  let rest = "";
+  for (let i = 0; i < line.length; ) {
+    if (line[i] === "[" || line[i] === "!" && line[i + 1] === "[") {
+      const link = linkAt(line, i);
+      if (link) {
+        labels.push(link.image ? "" : inlineText(link.label));
+        i = link.end;
+        continue;
+      }
+    }
+    rest += line[i];
+    i++;
+  }
+  return labels.length ? { labels, rest } : void 0;
+}
+function isSkipLine(line) {
+  const t = bare(line);
+  const links = linksOf(t);
+  if (links) return NAV_FILLER.test(links.rest) && links.labels.every((l) => SKIP_LABEL.test(l));
+  return t.length <= 48 && SKIP_LABEL.test(inlineText(t));
+}
+function isNavLine(line) {
+  const t = bare(line);
+  if (!t) return true;
+  const links = linksOf(t);
+  if (links) return NAV_FILLER.test(links.rest) || inlineText(links.rest).length <= NAV_WORD_MAX;
+  return LIST_MARKER.test(line) && (NAV_FILLER.test(t) || inlineText(t).length <= NAV_WORD_MAX && !/[.!?]$/.test(t));
+}
+function dropSkipChrome(md) {
+  const lines = md.replace(/\r\n?/g, "\n").split("\n");
+  let i = 0;
+  for (; ; ) {
+    while (i < lines.length && !lines[i].trim()) i++;
+    if (i >= lines.length) break;
+    if (isSkipLine(lines[i])) {
+      i++;
+      continue;
+    }
+    if (NAV_HEADING.test(lines[i])) {
+      let j = i + 1;
+      let links = 0;
+      while (j < lines.length && !ATX.test(lines[j]) && isNavLine(lines[j])) {
+        if (linksOf(bare(lines[j]))) links++;
+        j++;
+      }
+      if (links > 0 && j < lines.length && ATX.test(lines[j])) {
+        i = j;
+        continue;
+      }
+    }
+    break;
+  }
+  return i === 0 ? md : lines.slice(i).join("\n");
+}
+var LABEL_MAX, DESTINATION_MAX, LITERAL_OPEN, LITERAL_CLOSE, AUTOLINK, INLINE_HTML, HTML_COMMENT_END, ASCII_PUNCT, STAR_EMPHASIS, UNDERSCORE_EMPHASIS, STRIKE2, LITERALS, FENCE, ATX, ATX_CLOSE, SETEXT, THEMATIC_BREAK, REFERENCE_DEFINITION, BLOCKQUOTE, LIST_MARKER, TASK_BOX, TABLE_DELIMITER, FRONT_MATTER_LINE, SKIP_LABEL, NAV_HEADING, NAV_FILLER, NAV_WORD_MAX, bare;
+var init_markdown_text = __esm({
+  "src/markdown-text.ts"() {
+    "use strict";
+    init_entities();
+    LABEL_MAX = 2e3;
+    DESTINATION_MAX = 8e3;
+    LITERAL_OPEN = "\uE000";
+    LITERAL_CLOSE = "\uE001";
+    AUTOLINK = /^<([a-z][a-z0-9+.-]{1,31}:[^<>\s]*)>/i;
+    INLINE_HTML = /^<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/;
+    HTML_COMMENT_END = "-->";
+    ASCII_PUNCT = /[!-/:-@[-`{-~]/;
+    STAR_EMPHASIS = /(?<![\\*])\*{1,3}(?=[^\s*])|(?<=[^\s*])\*{1,3}(?!\*)/g;
+    UNDERSCORE_EMPHASIS = /(?<![\p{L}\p{N}_])_{1,3}(?=[^\s_])|(?<=[^\s_])_{1,3}(?![\p{L}\p{N}_])/gu;
+    STRIKE2 = /~~(?=\S)|(?<=\S)~~/g;
+    LITERALS = /\uE000(\d+)\uE001/g;
+    FENCE = /^ {0,3}(`{3,}|~{3,})/;
+    ATX = /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/;
+    ATX_CLOSE = /[ \t]+#+[ \t]*$/;
+    SETEXT = /^ {0,3}(=+|-+)[ \t]*$/;
+    THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+    REFERENCE_DEFINITION = /^ {0,3}\[[^\]]+\]:[ \t]*\S+/;
+    BLOCKQUOTE = /^ {0,3}>[ \t]?/;
+    LIST_MARKER = /^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/;
+    TASK_BOX = /^\[[ xX]\][ \t]+/;
+    TABLE_DELIMITER = /^[ \t]*(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$/;
+    FRONT_MATTER_LINE = /^(?:[\w-]+:(?:[ \t].*)?|[ \t]+\S.*|- .*)?$/;
+    SKIP_LABEL = /^(?:(?:skip|jump)(?: directly)? to (?:the )?(?:main |page |primary )?(?:content|navigation|nav|search|menu|footer|main)(?: content)?|skip navigation|skip to main|(?:aller|passer|accéder) (?:directement )?au (?:contenu|menu)(?: principal)?|(?:direkt )?zum inhalt(?: springen)?|(?:saltar|ir) al contenido(?: principal)?)$/i;
+    NAV_HEADING = /^ {0,3}#{1,6}[ \t]+(?:site |main |primary )?navigation(?: menu)?[ \t]*#*[ \t]*$/i;
+    NAV_FILLER = /^[\s|·•»›/>–—-]*$/;
+    NAV_WORD_MAX = 24;
+    bare = (line) => line.replace(LIST_MARKER, "").trim();
+  }
+});
+
 // src/forge-host.ts
 function normalizeForgeHost(host) {
   const h = host.trim().toLowerCase();
-  const bare = h.replace(/^www\./, "");
-  return WWW_ALIASED.has(bare) ? bare : h;
+  const bare2 = h.replace(/^www\./, "");
+  return WWW_ALIASED.has(bare2) ? bare2 : h;
 }
 function configuredForgeHosts() {
   const out = /* @__PURE__ */ new Map();
@@ -8357,10 +8742,10 @@ function detectBrowserBinary(opts = {}) {
   const home = opts.home ?? homedir();
   const explicit = opts.env ? opts.env("BROWSER_BIN") : env("BROWSER_BIN");
   if (explicit) {
-    const bare = !/[\\/]/.test(explicit);
+    const bare2 = !/[\\/]/.test(explicit);
     const win = platform === "win32";
     const names = win && !/\.[a-z0-9]+$/i.test(explicit) ? [explicit, `${explicit}.exe`] : [explicit];
-    const options = bare ? (sys.PATH ?? (win ? sys.Path : void 0) ?? "").split(win ? ";" : ":").filter(Boolean).flatMap((d) => names.map((n) => (win ? win32 : posix).join(d, n))) : [explicit];
+    const options = bare2 ? (sys.PATH ?? (win ? sys.Path : void 0) ?? "").split(win ? ";" : ":").filter(Boolean).flatMap((d) => names.map((n) => (win ? win32 : posix).join(d, n))) : [explicit];
     const found = options.find(exists);
     if (!found) throw new Error(`BROWSER_BIN points at "${explicit}", which is not an executable file`);
     return { kind: kindOf(found), path: found };
@@ -8429,9 +8814,9 @@ __export(discovery_exports, {
   parseCdpEndpoint: () => parseCdpEndpoint
 });
 function assertLoopback(host) {
-  const bare = host.replace(/^\[|\]$/g, "").toLowerCase();
-  if (!LOOPBACK.has(bare)) throw new Error(`refusing non-loopback DevTools host "${host}" (only 127.0.0.1, ::1 and localhost are allowed)`);
-  return bare;
+  const bare2 = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!LOOPBACK.has(bare2)) throw new Error(`refusing non-loopback DevTools host "${host}" (only 127.0.0.1, ::1 and localhost are allowed)`);
+  return bare2;
 }
 function loopbackSocketUrl(wsUrl) {
   let url;
@@ -8465,8 +8850,8 @@ function checkPort(port, input) {
   return port;
 }
 function dialHost(host) {
-  const bare = assertLoopback(host);
-  return bare === "localhost" ? "127.0.0.1" : bare;
+  const bare2 = assertLoopback(host);
+  return bare2 === "localhost" ? "127.0.0.1" : bare2;
 }
 async function http(method, port, host, path, timeoutMs = REQUEST_TIMEOUT_MS) {
   const { request } = await import("http");
@@ -11619,23 +12004,52 @@ async function renderInBrowser(url, opts) {
     return { note: `The browser could not read ${url} (${e instanceof Error ? e.message : String(e)})` };
   }
 }
+function firecrawlText(markdown, format) {
+  const md = dropSkipChrome(markdown);
+  return format === "markdown" ? md : markdownToText(md);
+}
+function firecrawlPage(url, data, format) {
+  if ((data.statusCode ?? 200) >= 400) return void 0;
+  const text = firecrawlText(data.markdown, format);
+  if (!text.trim()) return void 0;
+  return { text, title: data.title, finalUrl: data.finalUrl || url, status: data.statusCode ?? 200, extractor: "firecrawl" };
+}
 async function readWithoutBrowser(url, opts, wantsPdf, wantsDoc, seen) {
-  const cancelled = () => ({ text: "", finalUrl: url, status: 0, note: `Fetching ${url} was cancelled.` });
+  const role = !wantsPdf && !wantsDoc && !opts.authorizeUrl && !opts.fullPage && !opts.headers ? await firecrawlRole(opts) : "off";
   let firecrawlNote;
-  if (!wantsPdf && !wantsDoc && !opts.authorizeUrl && !opts.fullPage && !opts.headers) {
+  if (role === "first" || role === "unreachable") {
     const fc = await scrapeViaFirecrawl(url, opts);
-    if (fc.data && (fc.data.statusCode ?? 200) < 400) {
+    const page = fc.data && firecrawlPage(url, fc.data, opts.format);
+    if (page) {
       seen.page = true;
-      return {
-        text: fc.data.markdown,
-        title: fc.data.title,
-        finalUrl: fc.data.finalUrl || url,
-        status: fc.data.statusCode ?? 200,
-        extractor: "firecrawl"
-      };
+      return page;
     }
     firecrawlNote = fc.data ? `Firecrawl got HTTP ${fc.data.statusCode} for ${url} \u2014 fell back to the built-in extractor.` : fc.why;
   }
+  const res = await readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote);
+  if (role !== "rescue" || !seen.page || opts.signal?.aborted) return res;
+  return rescueWithFirecrawl(url, opts, res);
+}
+async function rescueWithFirecrawl(url, opts, res) {
+  const why = readFellShort(res);
+  if (!why) return res;
+  const fc = await scrapeViaFirecrawl(url, opts);
+  const page = fc.data && firecrawlPage(url, fc.data, opts.format);
+  if (!page || looksLikeJunkExtraction(page.text)) return res;
+  const ok = res.status >= 200 && res.status < 300;
+  const had = ok && !looksLikeJunkExtraction(res.text) ? usefulChars(res.text) : 0;
+  if (usefulChars(page.text) <= had) return res;
+  return {
+    ...page,
+    title: page.title ?? (ok ? res.title : void 0),
+    // What the built-in read found in the page's <head>, which Firecrawl's Markdown has no room for.
+    ...ok && res.canonical ? { canonical: res.canonical } : {},
+    ...ok && res.metaDescription ? { metaDescription: res.metaDescription } : {},
+    note: `Read ${url} through Firecrawl Local: the built-in fetch ${why}.`
+  };
+}
+async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) {
+  const cancelled = () => ({ text: "", finalUrl: url, status: 0, note: `Fetching ${url} was cancelled.` });
   const base2 = wantsPdf ? PDF_FETCH_OPTS : wantsDoc ? DOC_FETCH_OPTS : { accept: "text/html,text/plain,*/*", acceptLanguage: opts.acceptLanguage };
   const fetchOpts = {
     ...base2,
@@ -11862,6 +12276,7 @@ var init_fetch = __esm({
     init_pdf();
     init_doc();
     init_firecrawl();
+    init_markdown_text();
     init_forge_host();
     init_video();
     init_mode();
@@ -15641,9 +16056,9 @@ function sameSite(url, origin) {
   try {
     const a = new URL(url);
     const b = new URL(origin);
-    const bare = (host) => host.replace(/^www\./, "");
+    const bare2 = (host) => host.replace(/^www\./, "");
     const scheme = a.protocol === b.protocol || b.protocol === "http:" && a.protocol === "https:";
-    return scheme && a.port === b.port && bare(a.hostname) === bare(b.hostname);
+    return scheme && a.port === b.port && bare2(a.hostname) === bare2(b.hostname);
   } catch {
     return false;
   }
@@ -20035,15 +20450,21 @@ COMMANDS
   fetch      Fetch a URL and print the extracted text. Routes PDFs and office
              documents to their ladders automatically \u2014 by URL, content-type,
              download filename or the bytes themselves; images, media and
-             archives get a note, never their bytes. Uses Firecrawl when
-             available, with built-in extraction as fallback. HTML is reduced
-             to main content with consent banners dropped; --full-page keeps
-             the whole page through the built-in reader, navigation, footer and
-             consent banners included. --format markdown writes an HTML page as
-             CommonMark \u2014 links and images absolute, code fenced, lists and
-             tables kept \u2014 the shape Firecrawl returns (the default, text,
-             flattens all but the headings); PDFs and office documents keep
-             their text either way. Caching is opt-in: --cache reuses a fresh
+             archives get a note, never their bytes. HTML is read by the
+             built-in extractor, reduced to main content with consent banners
+             dropped \u2014 or first by a self-hosted Firecrawl when one is up.
+             Firecrawl Local only rescues a page the built-in read fell short
+             on (refused: HTTP 0/401/402/403/429/503, a wall, a JavaScript
+             shell, almost no text), started on that first need, and its read
+             is kept only when better; a --firecrawl naming a Local is
+             rescue-only too. --full-page keeps the whole page through the
+             built-in reader, navigation, footer and consent banners included.
+             --format markdown writes an HTML page as CommonMark \u2014 links and
+             images absolute, code fenced, lists and tables kept \u2014 the shape
+             Firecrawl returns (the default, text, flattens all but the
+             headings, Firecrawl's Markdown included; both drop the skip links
+             at the top of Firecrawl's); PDFs and office documents keep their
+             text either way. Caching is opt-in: --cache reuses a fresh
              copy for the TTL (24 h) and revalidates a stale one with a
              conditional GET, so an unchanged page costs a 304; --refresh
              re-fetches and rewrites the entry; --offline serves only what the
@@ -20061,7 +20482,8 @@ COMMANDS
              installed. A post on such a host with no video is read as a page.
              --browser renders the page in the dedicated browser (see browser),
              for a page only JavaScript fills; WEBINDEX_BROWSER_FETCH=fallback
-             does it only when the plain read is refused, walled or near empty.
+             does it only when the plain read is refused, walled or near empty
+             (after Firecrawl Local's rescue, which is headless and cloud off).
              --human hands a page that needs a person to the person: when the
              browser meets a blocking challenge (a captcha, a bot check) or a
              consent or sign-in wall, a native dialog first asks them whether
@@ -20151,10 +20573,12 @@ COMMANDS
              binary on the same port, no Docker \u2014 with FIRECRAWL_CLOUD=off, so
              nothing is passed on to Firecrawl Cloud (search skips it); its pid
              and log sit in the cache dir. WEBINDEX_FIRECRAWL_ENGINE chooses.
-             Once firecrawl-local is installed, 'up' is optional: on the default
-             base the first page that wants Firecrawl starts the same server
-             (cloud off, ~28 MB), and it keeps running until 'firecrawl down'.
-             WEBINDEX_FIRECRAWL_AUTOSTART=0 turns that off.
+             Local is a rescue rung: it reads only the pages the built-in
+             reader could not (a self-hosted Docker Firecrawl reads every page
+             first). Once firecrawl-local is installed, 'up' is optional: on
+             the default base the first page that needs it starts the same
+             server (cloud off, ~28 MB), and it keeps running until
+             'firecrawl down'. WEBINDEX_FIRECRAWL_AUTOSTART=0 turns that off.
   semantic   Qdrant and Ollama, and the embedding model pulled once they answer.
              The engine starts them; what to embed is the caller's business.
   stack      Everything at once; 'path' prints where the compose file was
@@ -20263,9 +20687,10 @@ ENVIRONMENT
   WEBINDEX_FIRECRAWL_ENGINE  what \`firecrawl up|down|status\` drives: local (Firecrawl Local),
                          docker (the self-hosted stack), or auto (default: local when
                          firecrawl-local is on PATH)
-  WEBINDEX_FIRECRAWL_AUTOSTART  start firecrawl-local on first use when nothing answers on
-                         the default base (default on; 0/off/false disables; off with
-                         WEBINDEX_FIRECRAWL_ENGINE=docker)
+  WEBINDEX_FIRECRAWL_AUTOSTART  start firecrawl-local on first need (a page the built-in
+                         reader could not read, a PDF/office rung, a zero-delay crawl)
+                         when nothing answers on the default base (default on;
+                         0/off/false disables; off with WEBINDEX_FIRECRAWL_ENGINE=docker)
   WEBINDEX_PAGE_DELAY_MS pause between two result pages of one engine (default 350)
   WEBINDEX_PDF_ENGINE    the PDF rungs to run, in order: a comma list of
                          pdf-inspector|anydoc|firecrawl|pdftotext|native|ocr, or "none"
@@ -20964,7 +21389,7 @@ function webindexAdapter(policy = {}) {
       {
         name: "webindex_fetch",
         title: "Fetch a URL as clean text",
-        description: "Fetch a URL and return its readable text. Handles HTML, PDFs (pdf-inspector \u2192 anydoc \u2192 Firecrawl \u2192 pdftotext \u2192 native \u2192 OCR) and office documents (anydoc \u2192 Firecrawl \u2192 a built-in OOXML/OpenDocument reader), videos on YouTube, Vimeo, Dailymotion, Twitch, TED, Loom, TikTok and the other common hosts (a timestamped, chaptered transcript: manual subtitles \u2192 the video's own auto-captions \u2192 a local whisper transcription, which can take minutes for a long video with no subtitles), and uses Firecrawl when available, with built-in extraction as fallback. Returns the extracted text, then a trailer with the final URL after redirects, the page's canonical URL and title, any note, and which rung produced it \u2014 never raw bytes. Accepts URLs from the host's native search (including ChatGPT or Claude) or supplied directly; webindex_search is optional.",
+        description: "Fetch a URL and return its readable text. Handles HTML, PDFs (pdf-inspector \u2192 anydoc \u2192 Firecrawl \u2192 pdftotext \u2192 native \u2192 OCR) and office documents (anydoc \u2192 Firecrawl \u2192 a built-in OOXML/OpenDocument reader), videos on YouTube, Vimeo, Dailymotion, Twitch, TED, Loom, TikTok and the other common hosts (a timestamped, chaptered transcript: manual subtitles \u2192 the video's own auto-captions \u2192 a local whisper transcription, which can take minutes for a long video with no subtitles), with built-in extraction first \u2014 a self-hosted Firecrawl reads first when one is up, and Firecrawl Local only rescues a page built-in extraction could not read. Returns the extracted text, then a trailer with the final URL after redirects, the page's canonical URL and title, any note, and which rung produced it \u2014 never raw bytes. Accepts URLs from the host's native search (including ChatGPT or Claude) or supplied directly; webindex_search is optional.",
         inputSchema: {
           type: "object",
           properties: {
@@ -22602,7 +23027,7 @@ webindex: ${bad} problem(s) \u2014 the published skill would not install correct
     const engineWords = engine?.kind === "firecrawl-local" ? `firecrawl-local${engine.version ? ` ${engine.version}` : ""} (${ownLocal ? `cloud off, ${autoStarted ? "started by webindex on first use" : "started by `webindex firecrawl up`"}` : "not started by webindex: its own FIRECRAWL_CLOUD decides what it passes on to Firecrawl Cloud"})` : engine ? "self-hosted" : "";
     const autostart = base2 ? firecrawlAutostartState() : void 0;
     const autostartWhy = !base2 ? void 0 : firecrawlIsExplicit() ? `a base was named (${envName("FIRECRAWL")})` : autostart && !autostart.enabled ? autostart.why : void 0;
-    const autostartWords = !autostart ? "" : autostartWhy ? `off \u2014 ${autostartWhy}` : autostart.binary ? "on \u2014 firecrawl-local starts on first use when nothing answers, cloud off" : "on, but firecrawl-local is not on PATH (`cargo install firecrawl-local`)";
+    const autostartWords = !autostart ? "" : autostartWhy ? `off \u2014 ${autostartWhy}` : autostart.binary ? "on \u2014 firecrawl-local starts on first need when nothing answers, cloud off" : "on, but firecrawl-local is not on PATH (`cargo install firecrawl-local`)";
     const ytdlpStale = (ytdlp?.ageDays ?? 0) > YTDLP_STALE_DAYS;
     const ytdlpState = ytdlp ? `yt-dlp ${ytdlp.version}${ytdlp.ageDays !== void 0 ? ` (${ytdlp.ageDays} days old${ytdlpStale ? " \u2014 update it: `yt-dlp -U`, or your package manager" : ""})` : ""}` : "";
     const npxRung = (state) => state === "cached" ? "installed (npx cache)" : state === "not cached" ? "downloads on first use (npx)" : state === "no npx" ? "npx not found" : "runs through npx";

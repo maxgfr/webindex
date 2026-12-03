@@ -332,7 +332,7 @@ describe("fetchAndExtract — the extraction seam", () => {
     expect(r.status).toBe(200);
   });
 
-  it("hands back Firecrawl's Markdown as it came in Markdown mode too", async () => {
+  it("keeps Firecrawl's Markdown in Markdown mode, and flattens it to the text shape in text mode", async () => {
     const base = nextBase();
     installFetchMock((url) => {
       if (url.includes("/scrape")) return { body: JSON.stringify(SCRAPE_FIXTURE), contentType: "application/json" };
@@ -340,8 +340,14 @@ describe("fetchAndExtract — the extraction seam", () => {
     });
     const text = await fetchAndExtract("https://expressjs.com/en/guide/migrating-5.html", { firecrawl: base });
     const markdown = await fetchAndExtract("https://expressjs.com/en/guide/migrating-5.html", { firecrawl: base, format: "markdown" });
-    expect(markdown).toEqual(text);
     expect(markdown.extractor).toBe("firecrawl");
+    expect(text.extractor).toBe("firecrawl");
+    expect(markdown.text).toBe(SCRAPE_FIXTURE.data.markdown.trim());
+    // Code markers and blank lines go; the `#` headings stay, as htmlToText writes them.
+    expect(text.text).toBe(
+      "# Upgrade to Express v5\nExpress 5 removes a number of deprecated APIs and changes the default behaviour of several others. The most disruptive change is that path route matching no longer accepts bare * — use a named wildcard such as /*splat instead.\n## Changed defaults\nres.status() now rejects out-of-range codes, and rejected promises returned from a middleware are forwarded to the error handler automatically.",
+    );
+    expect({ ...markdown, text: "" }).toEqual({ ...text, text: "" });
   });
 
   it("falls back to the built-in Markdown when Firecrawl is down in Markdown mode", async () => {

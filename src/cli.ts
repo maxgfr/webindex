@@ -199,15 +199,21 @@ COMMANDS
   fetch      Fetch a URL and print the extracted text. Routes PDFs and office
              documents to their ladders automatically — by URL, content-type,
              download filename or the bytes themselves; images, media and
-             archives get a note, never their bytes. Uses Firecrawl when
-             available, with built-in extraction as fallback. HTML is reduced
-             to main content with consent banners dropped; --full-page keeps
-             the whole page through the built-in reader, navigation, footer and
-             consent banners included. --format markdown writes an HTML page as
-             CommonMark — links and images absolute, code fenced, lists and
-             tables kept — the shape Firecrawl returns (the default, text,
-             flattens all but the headings); PDFs and office documents keep
-             their text either way. Caching is opt-in: --cache reuses a fresh
+             archives get a note, never their bytes. HTML is read by the
+             built-in extractor, reduced to main content with consent banners
+             dropped — or first by a self-hosted Firecrawl when one is up.
+             Firecrawl Local only rescues a page the built-in read fell short
+             on (refused: HTTP 0/401/402/403/429/503, a wall, a JavaScript
+             shell, almost no text), started on that first need, and its read
+             is kept only when better; a --firecrawl naming a Local is
+             rescue-only too. --full-page keeps the whole page through the
+             built-in reader, navigation, footer and consent banners included.
+             --format markdown writes an HTML page as CommonMark — links and
+             images absolute, code fenced, lists and tables kept — the shape
+             Firecrawl returns (the default, text, flattens all but the
+             headings, Firecrawl's Markdown included; both drop the skip links
+             at the top of Firecrawl's); PDFs and office documents keep their
+             text either way. Caching is opt-in: --cache reuses a fresh
              copy for the TTL (24 h) and revalidates a stale one with a
              conditional GET, so an unchanged page costs a 304; --refresh
              re-fetches and rewrites the entry; --offline serves only what the
@@ -225,7 +231,8 @@ COMMANDS
              installed. A post on such a host with no video is read as a page.
              --browser renders the page in the dedicated browser (see browser),
              for a page only JavaScript fills; WEBINDEX_BROWSER_FETCH=fallback
-             does it only when the plain read is refused, walled or near empty.
+             does it only when the plain read is refused, walled or near empty
+             (after Firecrawl Local's rescue, which is headless and cloud off).
              --human hands a page that needs a person to the person: when the
              browser meets a blocking challenge (a captcha, a bot check) or a
              consent or sign-in wall, a native dialog first asks them whether
@@ -315,10 +322,12 @@ COMMANDS
              binary on the same port, no Docker — with FIRECRAWL_CLOUD=off, so
              nothing is passed on to Firecrawl Cloud (search skips it); its pid
              and log sit in the cache dir. WEBINDEX_FIRECRAWL_ENGINE chooses.
-             Once firecrawl-local is installed, 'up' is optional: on the default
-             base the first page that wants Firecrawl starts the same server
-             (cloud off, ~28 MB), and it keeps running until 'firecrawl down'.
-             WEBINDEX_FIRECRAWL_AUTOSTART=0 turns that off.
+             Local is a rescue rung: it reads only the pages the built-in
+             reader could not (a self-hosted Docker Firecrawl reads every page
+             first). Once firecrawl-local is installed, 'up' is optional: on
+             the default base the first page that needs it starts the same
+             server (cloud off, ~28 MB), and it keeps running until
+             'firecrawl down'. WEBINDEX_FIRECRAWL_AUTOSTART=0 turns that off.
   semantic   Qdrant and Ollama, and the embedding model pulled once they answer.
              The engine starts them; what to embed is the caller's business.
   stack      Everything at once; 'path' prints where the compose file was
@@ -427,9 +436,10 @@ ENVIRONMENT
   WEBINDEX_FIRECRAWL_ENGINE  what \`firecrawl up|down|status\` drives: local (Firecrawl Local),
                          docker (the self-hosted stack), or auto (default: local when
                          firecrawl-local is on PATH)
-  WEBINDEX_FIRECRAWL_AUTOSTART  start firecrawl-local on first use when nothing answers on
-                         the default base (default on; 0/off/false disables; off with
-                         WEBINDEX_FIRECRAWL_ENGINE=docker)
+  WEBINDEX_FIRECRAWL_AUTOSTART  start firecrawl-local on first need (a page the built-in
+                         reader could not read, a PDF/office rung, a zero-delay crawl)
+                         when nothing answers on the default base (default on;
+                         0/off/false disables; off with WEBINDEX_FIRECRAWL_ENGINE=docker)
   WEBINDEX_PAGE_DELAY_MS pause between two result pages of one engine (default 350)
   WEBINDEX_PDF_ENGINE    the PDF rungs to run, in order: a comma list of
                          pdf-inspector|anydoc|firecrawl|pdftotext|native|ocr, or "none"
@@ -1468,7 +1478,7 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
           description:
             "Fetch a URL and return its readable text. Handles HTML, PDFs (pdf-inspector → anydoc → Firecrawl → pdftotext → native → OCR) and office documents (anydoc → Firecrawl → a built-in OOXML/OpenDocument reader), " +
             "videos on YouTube, Vimeo, Dailymotion, Twitch, TED, Loom, TikTok and the other common hosts (a timestamped, chaptered transcript: manual subtitles → the video's own auto-captions → a local whisper transcription, which can take minutes for a long video with no subtitles), " +
-            "and uses Firecrawl when available, with built-in extraction as fallback. Returns the extracted text, then a trailer with the final URL after redirects, the page's canonical URL and title, any note, and which rung produced it — never raw bytes. " +
+            "with built-in extraction first — a self-hosted Firecrawl reads first when one is up, and Firecrawl Local only rescues a page built-in extraction could not read. Returns the extracted text, then a trailer with the final URL after redirects, the page's canonical URL and title, any note, and which rung produced it — never raw bytes. " +
             "Accepts URLs from the host's native search (including ChatGPT or Claude) or supplied directly; webindex_search is optional.",
           inputSchema: {
             type: "object",
@@ -3297,7 +3307,7 @@ async function dispatch(argv: string[]): Promise<void> {
         : engine
           ? "self-hosted"
           : "";
-    // Whether a page that wants Firecrawl would start Firecrawl Local here.
+    // Whether a page that needs Firecrawl would start Firecrawl Local here.
     // Read-only: doctor reports it and never starts anything.
     const autostart = base ? firecrawlAutostartState() : undefined;
     const autostartWhy = !base
@@ -3312,7 +3322,7 @@ async function dispatch(argv: string[]): Promise<void> {
       : autostartWhy
         ? `off — ${autostartWhy}`
         : autostart.binary
-          ? "on — firecrawl-local starts on first use when nothing answers, cloud off"
+          ? "on — firecrawl-local starts on first need when nothing answers, cloud off"
           : "on, but firecrawl-local is not on PATH (`cargo install firecrawl-local`)";
     // yt-dlp breaks when YouTube changes and is fixed within days, so its age
     // is the first thing to check when videos stop reading.

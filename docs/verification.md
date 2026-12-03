@@ -285,6 +285,80 @@ which refused it (`127.0.0.1 is a private address; private targets are off`
 — Local's own guard), and the walk fell back to the built-in one with that
 note: a localhost site is not something Local will walk by default.
 
+## Firecrawl Local as a rescue rung
+
+2026-12-03, `firecrawl-local` 0.1.1 running on `:3002`, Apple Silicon laptop.
+v1.41.0 started Firecrawl Local on first use and then read **every** HTML page
+through it first. A live A/B against the built-in reader (Firecrawl off) showed
+that was a regression wherever the built-in reader already read the page: the
+same words in 1.2–2× the characters — Local's Markdown kept every link target
+and the chrome the built-in extractor removes (`[Jump to content](…)`,
+`[Skip to content](…)`, `### Navigation`), even under the default
+`--format text`, because Firecrawl's Markdown was used as it came — and often
+slower. Local won only where the built-in reader failed. v1.41.0, words with
+link syntax stripped:
+
+| URL | words Local / native | chars Local / native | ms Local / native |
+|---|---|---|---|
+| en.wikipedia.org/wiki/Web_crawler | 7620 / 7273 | 75314 / 44259 | 312 / 428 |
+| github.com/firecrawl/firecrawl | 2773 / 2722 | 31555 / 18068 | 1012 / 232 |
+| www.bbc.com/news | 1357 / 1322 | 15316 / 7770 | 270 / 168 |
+| docs.python.org/3/tutorial/classes.html | 5558 / 5512 | 40314 / 34299 | 233 / 222 |
+| react.dev/learn (JS-heavy) | — | 15887 / 12554 | 426 / 199 |
+| www.lemonde.fr/pixels/ | 436 chars / native refused HTTP 402 | | 2249 / 231 |
+| arxiv.org/abs/1706.03762 | | 8053 / 4542 | 177 / 230 |
+| developer.mozilla.org/…/Cache-Control | | 31803 / 20407 | 269 / 322 |
+
+So Firecrawl Local is now a **rescue rung**. The built-in reader reads every
+page first; Local is asked — and started, on the default base — only when that
+read fell short by `readFellShort` (src/junk.ts), the same test the browser
+fallback uses: refused (HTTP 0/401/402/403/429/503 — 402 added, lemonde.fr's
+answer to a bot), a consent or anti-bot wall, a JavaScript shell, fewer than
+200 characters. Its read is kept only when it is not a wall itself and carries
+more useful characters (`usefulChars`) than the built-in read. Local comes
+before the browser fallback: it is headless, sandboxed and cloud-off, the
+browser holds the user's profiles. A self-hosted Docker Firecrawl still reads
+every page first; `--firecrawl` naming a Local is rescue-only too (the engine
+answering `/health` decides). The cache predicts the built-in reader's
+namespace for Local and starts nothing; a rescued read is filed under
+Firecrawl's namespace marked `fallbackFrom: "native"`, a thin read Local could
+not improve is marked `firecrawlTried`. Firecrawl's Markdown (any engine) is now
+flattened to the built-in text shape under `--format text`, and its skip-link
+chrome is dropped at the top in both formats — on the eight pages above that
+brings Local's text to within 1–2 % of the built-in reader's characters.
+
+`pnpm ab` (scripts/ab-check.mjs) reads each page with the built engine twice,
+Firecrawl off and the defaults, and fails when a page the baseline read loses
+words (< 97 %) or gains characters (> 105 %). After the change, same machine:
+
+| URL | baseline (Firecrawl off) | default (Local as rescue) | verdict |
+|---|---|---|---|
+| en.wikipedia.org/wiki/Web_crawler | native · 44258 ch · 6876 w · 376 ms | native · 44258 ch · 6876 w · 209 ms | ok |
+| github.com/firecrawl/firecrawl | native · 18068 ch · 2290 w · 797 ms | native · 18068 ch · 2290 w · 51 ms | ok |
+| www.bbc.com/news | native · 7731 ch · 1278 w · 211 ms | native · 7720 ch · 1274 w · 39 ms | ok (live front page) |
+| docs.python.org/3/tutorial/classes.html | native · 34298 ch · 5214 w · 124 ms | native · 34298 ch · 5214 w · 43 ms | ok |
+| react.dev/learn | native · 12554 ch · 1768 w · 138 ms | native · 12554 ch · 1768 w · 35 ms | ok |
+| www.lemonde.fr/pixels/ | HTTP 402 · 0 ch · 292 ms | HTTP 402 · 0 ch · 1326 ms | both failed, reported |
+| arxiv.org/abs/1706.03762 | native · 4542 ch · 659 w · 198 ms | native · 4542 ch · 659 w · 326 ms | ok |
+| developer.mozilla.org/…/Cache-Control | native · 20407 ch · 3018 w · 116 ms | native · 20407 ch · 3018 w · 338 ms | ok |
+
+Every page the built-in reader reads now comes back identical with Local
+installed and running (the BBC front page changed between the two reads), and
+never reaches Local. lemonde.fr: Local's 436 characters in v1.41.0 were the
+site's bot-block page — "A required part of this site couldn't load…", then
+"Entrez les caractères affichés dans l'image ci-dessous" over a CAPTCHA — cited
+as the page; the junk detector now names it (`anti-bot interstitial`) and the
+honest HTTP 402 stands, with the browser fallback free to try next.
+
+Where the built-in reader falls short, Local rescues:
+
+| URL | baseline (Firecrawl off) | default (Local as rescue) | why |
+|---|---|---|---|
+| quotes.toscrape.com/js/ | native · 24 ch · 4 w | firecrawl · 1435 ch · 236 w · 2072 ms | found almost no text |
+| www.reddit.com/r/programming/ | HTTP 200 · 0 ch | firecrawl · 10901 ch · 1331 w · 4998 ms | found almost no text |
+| www.npmjs.com/package/vitest | HTTP 403 | firecrawl · 375 ch · 53 w · 2411 ms | got HTTP 403 |
+| excalidraw.com/ | native · 12 ch · 1 w | firecrawl · 500 ch · 76 w · 1226 ms | found almost no text |
+
 ## Does combining host search and webindex help?
 
 The session's actual ChatGPT web-search tool discovered primary sources for
