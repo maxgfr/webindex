@@ -17,12 +17,12 @@
 // line.
 
 /** The self-hosted Firecrawl image tag (`ghcr.io/firecrawl/firecrawl`). */
-export const FIRECRAWL_IMAGE_TAG = "2.10.5";
+export const FIRECRAWL_IMAGE_TAG = "2.11.892";
 /** The digest that tag resolved to when it was validated. */
-export const FIRECRAWL_IMAGE_DIGEST = "sha256:8ce1af201332e1de046d70d5d516fbfe7f0f6229820d271d880873eeca531ea6";
+export const FIRECRAWL_IMAGE_DIGEST = "sha256:ef3c128b37e933637882335249c28f201c19568eb13bc03a30f5d2673b5e22bd";
 /** `ghcr.io/firecrawl/playwright-service:latest`, as validated. */
-export const FIRECRAWL_PLAYWRIGHT_DIGEST = "sha256:8c50add7293201e575110e6c7489fa383a9dfc46f168936526a458e06ffc5c28";
+export const FIRECRAWL_PLAYWRIGHT_DIGEST = "sha256:227ce3d8059173925a5a0697c63a1e947662cca934a609151651f578774edd5d";
 /** `ghcr.io/firecrawl/nuq-postgres:latest`, as validated. */
-export const FIRECRAWL_POSTGRES_DIGEST = "sha256:aed86f62858f29bd971abddcdeb301c12888098d2cf5d33c1ba42b053bc460f6";
+export const FIRECRAWL_POSTGRES_DIGEST = "sha256:ee267d9b736b15939c8306029d138ec98b38896bcdfb62f7aaa54f5118b61426";
 /** The `firecrawl-local` crate version validated against this engine. */
 export const FIRECRAWL_LOCAL_VERSION = "0.1.1";
