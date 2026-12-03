@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+# [1.40.0](https://github.com/maxgfr/webindex/compare/v1.39.1...v1.40.0) (2026-12-03)
+
+
+### Features
+
+* **firecrawl:** hand crawls to Firecrawl Local and run it as the light backend ([e2207f0](https://github.com/maxgfr/webindex/commit/e2207f005fdd5927545010694f620b0b96fa8964))
+
 ## [1.39.1](https://github.com/maxgfr/webindex/compare/v1.39.0...v1.39.1) (2026-12-02)
 
 
