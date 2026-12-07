@@ -17,9 +17,9 @@
 // line.
 
 /** The self-hosted Firecrawl image tag (`ghcr.io/firecrawl/firecrawl`). */
-export const FIRECRAWL_IMAGE_TAG = "2.11.892";
+export const FIRECRAWL_IMAGE_TAG = "2.11.900";
 /** The digest that tag resolved to when it was validated. */
-export const FIRECRAWL_IMAGE_DIGEST = "sha256:ef3c128b37e933637882335249c28f201c19568eb13bc03a30f5d2673b5e22bd";
+export const FIRECRAWL_IMAGE_DIGEST = "sha256:c12694667c32a644f36bd195d2f856927bdf04d831eca8b07f8723fda47884e1";
 /** `ghcr.io/firecrawl/playwright-service:latest`, as validated. */
 export const FIRECRAWL_PLAYWRIGHT_DIGEST = "sha256:227ce3d8059173925a5a0697c63a1e947662cca934a609151651f578774edd5d";
 /** `ghcr.io/firecrawl/nuq-postgres:latest`, as validated. */
