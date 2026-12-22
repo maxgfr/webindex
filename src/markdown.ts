@@ -24,6 +24,7 @@ import {
   CHROME_ROLES,
   closeTagRe,
   dropElements,
+  dropInlineControls,
   dropLandmarks,
   dropLanguageSelectors,
   HIDDEN_ELEMENTS,
@@ -75,7 +76,7 @@ export function markdownAgainst(html: string, base: string | undefined, fullPage
   const src = withoutNul(html);
   const hidden = fullPage ? HIDDEN_ELEMENTS : [...HIDDEN_ELEMENTS, ...CHROME_ELEMENTS];
   let s = dropElements(src, hidden, RAW_TEXT_ELEMENTS);
-  if (!fullPage) s = dropLanguageSelectors(dropLandmarks(s, CHROME_ROLES));
+  if (!fullPage) s = dropInlineControls(dropLanguageSelectors(dropLandmarks(s, CHROME_ROLES)));
 
   // Every table that closes, by where it opens: one stack pass for the page.
   const tables = new Map<number, Region>();
