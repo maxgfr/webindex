@@ -8778,20 +8778,33 @@ function scan(res) {
   const selectors = /* @__PURE__ */ new Set();
   const inline = [];
   let form = false;
-  for (const m of html.matchAll(TAG_RE)) {
+  const next = new RegExp(`<!--|${TAG_RE.source}`, "g");
+  const scriptEnd = /<\/script(?=[\s/>])/gi;
+  let openComment = false;
+  let openScript = false;
+  for (let m = next.exec(html); m; m = next.exec(html)) {
     const tag = m[0];
+    if (tag === "<!--") {
+      const end = openComment ? -1 : html.indexOf("-->", m.index + 2);
+      if (end < 0) openComment = true;
+      else next.lastIndex = end + 3;
+      continue;
+    }
     if (tag[1] === "/" || tag[1] === "!" || tag[1] === "?") continue;
     const name = tagName(tag);
     const attrs = htmlAttributes(tag);
-    if (name === "script") {
+    if (name === "script" && !openScript) {
+      const from = next.lastIndex;
+      scriptEnd.lastIndex = from;
+      const end = scriptEnd.exec(html)?.index;
       const src = attrs.get("src");
       if (src) scriptUrls.push(src);
       else if (!/json/i.test(attrs.get("type") ?? "")) {
-        const from = m.index + tag.length;
-        const end = html.indexOf("</script", from);
-        const code = html.slice(from, end < 0 ? html.length : end);
+        const code = html.slice(from, end);
         for (const [re, by, signal] of INLINE) if (re.test(code)) inline.push({ by, signal });
       }
+      if (end === void 0) openScript = true;
+      else next.lastIndex = end;
     } else if (name === "iframe") frameUrls2.push(attrs.get("src") ?? "");
     else if (name === "textarea" || name === "input" && TYPED_INPUT.has((attrs.get("type") ?? "").toLowerCase())) form = true;
     const id = attrs.get("id");
@@ -8884,8 +8897,9 @@ function capBytes(text, max) {
   const bytes = Buffer.from(text).subarray(0, max);
   return { text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: true }), cut: true };
 }
-function providedNote(url, p) {
-  return `The text of ${url} was supplied by ${p.by}, not fetched by this engine${p.relayed ? "; a model relayed it, so confirm what you cite" : ""}.`;
+function providedNote(url, p, finalUrl = url) {
+  const elsewhere = domainOf(finalUrl) === domainOf(url) ? "" : ` It came from another site, ${finalUrl}: check that it is the page asked for.`;
+  return `The text of ${url} was supplied by ${p.by}, not fetched by this engine${p.relayed ? "; a model relayed it, so confirm what you cite" : ""}.${elsewhere}`;
 }
 function readHostPage(page, opts = {}) {
   const refuse = (note) => ({ text: "", finalUrl: page.url, status: 0, note });
@@ -8899,7 +8913,7 @@ function readHostPage(page, opts = {}) {
   if (!http2(page.url)) return refuse(`Not an http(s) URL: ${page.url}.`);
   const finalUrl = http2(page.finalUrl) ? page.finalUrl : page.url;
   const by = page.by.replace(/\s+/g, " ").trim().slice(0, 80) || "the host";
-  const provided = { by, ...page.relayed ? { relayed: true } : {} };
+  const provided = { by, ...page.relayed ? { relayed: true } : {}, url: page.url };
   const max = opts.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
   const { text: raw, cut } = capBytes(page.text, max);
   if (!raw.trim()) return refuse(`${by} supplied no text for ${page.url}.`);
@@ -8910,6 +8924,7 @@ function readHostPage(page, opts = {}) {
   }
   const clean3 = raw.split("\0").join("");
   const read3 = type === "text/html" ? extractFromHtml(clean3, finalUrl, opts) : { text: type === "text/markdown" ? firecrawlText(clean3, opts.format) : trimBlankLines(clean3), consentDropped: 0 };
+  if (!read3.text.trim()) return refuse(`What ${by} supplied for ${page.url} holds no text.`);
   const title = page.title?.replace(/\s+/g, " ").trim() || ("title" in read3 ? read3.title : void 0);
   return {
     ...read3,
@@ -8917,7 +8932,7 @@ function readHostPage(page, opts = {}) {
     finalUrl,
     status: 200,
     provided,
-    note: [providedNote(page.url, provided), cut ? `Only its first ${max} bytes were kept.` : ""].filter(Boolean).join(" "),
+    note: [providedNote(page.url, provided, finalUrl), cut ? `Only its first ${max} bytes were kept.` : ""].filter(Boolean).join(" "),
     ...cut ? { truncated: true } : {}
   };
 }
@@ -8929,6 +8944,7 @@ var init_host_page = __esm({
     init_human_check();
     init_shared();
     init_trim();
+    init_url();
     HTML_START = /^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|article\b|main\b)/i;
   }
 });
@@ -9113,7 +9129,7 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   const served = (entry, note) => {
     countFetch(Buffer.byteLength(entry.text), true);
     const { note: _stored, browserTried: _tried, firecrawlTried: _rescued, ...rest } = entry;
-    const about = note ?? (entry.provided ? providedNote(url, entry.provided) : entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : void 0);
+    const about = note ?? (entry.provided ? providedNote(url, entry.provided, entry.finalUrl) : entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : void 0);
     return { ...rest, cached: true, ...about ? { note: about } : {} };
   };
   if (offline) {
@@ -9163,6 +9179,8 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
 }
 function storeHostPage(url, read3, opts = {}) {
   if (!read3.text.trim() || !read3.provided || isNoWrite()) return false;
+  const page = (u) => canonicalizeUrl(u).replace(/^http:/, "https:");
+  if (![read3.provided.url, read3.finalUrl].some((u) => u && page(u) === page(url))) return false;
   const lang = opts.acceptLanguage ?? "";
   const variant = opts.format === "markdown" ? "md" : "";
   writeCache(url, read3, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);

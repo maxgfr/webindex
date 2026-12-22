@@ -1511,6 +1511,8 @@ interface HostPage {
 interface ProvidedBy {
     by: string;
     relayed?: boolean;
+    /** The address the text was brought for: storeHostPage files it under that one only. */
+    url?: string;
 }
 interface HostPageOptions {
     format?: "text" | "markdown";
@@ -1521,7 +1523,7 @@ interface HostPageOptions {
 }
 /**
  * A host's text for a URL, as the read a fetch would have given. Never throws:
- * an unusable URL, no text, or text that is itself a human check comes back
+ * an unusable URL, no text (or markup that holds none), or text that is itself a human check comes back
  * empty with a note, like a failed fetch. Store it with `storeHostPage`.
  */
 declare function readHostPage(page: HostPage, opts?: HostPageOptions): ExtractResult;
@@ -4487,7 +4489,8 @@ declare function cachedFetchAndExtract(url: string, opts?: {
  * the URL through the cache get it, marked `provided`, for the TTL. It is filed
  * apart from this engine's own reads, so it never replaces one, and any later
  * successful read is preferred to it once it is newer. False when nothing was
- * stored: no text, not a host's text, or a cache this run may not write.
+ * stored: no text, not a host's text, one brought for another address than
+ * `url` (or where its tool ended), or a cache this run may not write.
  */
 declare function storeHostPage(url: string, read: Extract, opts?: {
     acceptLanguage?: string;

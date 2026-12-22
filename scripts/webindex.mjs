@@ -6029,20 +6029,33 @@ function scan(res) {
   const selectors = /* @__PURE__ */ new Set();
   const inline = [];
   let form = false;
-  for (const m of html.matchAll(TAG_RE)) {
+  const next = new RegExp(`<!--|${TAG_RE.source}`, "g");
+  const scriptEnd = /<\/script(?=[\s/>])/gi;
+  let openComment = false;
+  let openScript = false;
+  for (let m = next.exec(html); m; m = next.exec(html)) {
     const tag = m[0];
+    if (tag === "<!--") {
+      const end = openComment ? -1 : html.indexOf("-->", m.index + 2);
+      if (end < 0) openComment = true;
+      else next.lastIndex = end + 3;
+      continue;
+    }
     if (tag[1] === "/" || tag[1] === "!" || tag[1] === "?") continue;
     const name2 = tagName(tag);
     const attrs = htmlAttributes(tag);
-    if (name2 === "script") {
+    if (name2 === "script" && !openScript) {
+      const from = next.lastIndex;
+      scriptEnd.lastIndex = from;
+      const end = scriptEnd.exec(html)?.index;
       const src = attrs.get("src");
       if (src) scriptUrls.push(src);
       else if (!/json/i.test(attrs.get("type") ?? "")) {
-        const from = m.index + tag.length;
-        const end = html.indexOf("</script", from);
-        const code = html.slice(from, end < 0 ? html.length : end);
+        const code = html.slice(from, end);
         for (const [re, by, signal] of INLINE) if (re.test(code)) inline.push({ by, signal });
       }
+      if (end === void 0) openScript = true;
+      else next.lastIndex = end;
     } else if (name2 === "iframe") frameUrls2.push(attrs.get("src") ?? "");
     else if (name2 === "textarea" || name2 === "input" && TYPED_INPUT.has((attrs.get("type") ?? "").toLowerCase())) form = true;
     const id = attrs.get("id");
@@ -6130,8 +6143,9 @@ var init_human_check = __esm({
 });
 
 // src/host-page.ts
-function providedNote(url, p) {
-  return `The text of ${url} was supplied by ${p.by}, not fetched by this engine${p.relayed ? "; a model relayed it, so confirm what you cite" : ""}.`;
+function providedNote(url, p, finalUrl = url) {
+  const elsewhere = domainOf(finalUrl) === domainOf(url) ? "" : ` It came from another site, ${finalUrl}: check that it is the page asked for.`;
+  return `The text of ${url} was supplied by ${p.by}, not fetched by this engine${p.relayed ? "; a model relayed it, so confirm what you cite" : ""}.${elsewhere}`;
 }
 var init_host_page = __esm({
   "src/host-page.ts"() {
@@ -6140,6 +6154,7 @@ var init_host_page = __esm({
     init_human_check();
     init_shared();
     init_trim();
+    init_url();
   }
 });
 
@@ -6350,7 +6365,7 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   const served = (entry, note) => {
     countFetch(Buffer.byteLength(entry.text), true);
     const { note: _stored, browserTried: _tried, firecrawlTried: _rescued, ...rest } = entry;
-    const about = note ?? (entry.provided ? providedNote(url, entry.provided) : entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : void 0);
+    const about = note ?? (entry.provided ? providedNote(url, entry.provided, entry.finalUrl) : entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : void 0);
     return { ...rest, cached: true, ...about ? { note: about } : {} };
   };
   if (offline) {
