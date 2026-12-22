@@ -49,6 +49,7 @@ import { type BrowserFetchMode, browserFetchModeFor, type HumanHandoff, type Hum
 import { challengePage, looksLikeJunkExtraction, readFellShort } from "./junk.js";
 import { challengeUrl, usefulChars } from "./walls.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
+import { declaresPaidContent } from "./structured.js";
 import { trimBlankLines } from "./trim.js";
 
 export { challengePage, looksLikeJunkExtraction, readFellShort };
@@ -1357,6 +1358,11 @@ export interface ExtractResult {
   lastModified?: string;
   /** The response overran the byte cap, so `text` is a prefix of the page, not all of it. */
   truncated?: boolean;
+  /**
+   * The page declares its own content paid (JSON-LD `isAccessibleForFree:
+   * false`), so `text` may be the opening a visitor is shown, not the article.
+   */
+  paywalled?: true;
   /** On a failed fetch: the origin throttled it (429, or a 403 with an exhausted quota). */
   rateLimited?: boolean;
   /**
@@ -1898,18 +1904,35 @@ async function readNatively(
   seen.page = isHtml;
   const extracted = isHtml
     ? extractFromHtml(body, res.url, opts)
-    : { text: dropTagCharacters(trimBlankLines(body)), consentDropped: 0, title: undefined, canonical: undefined, metaDescription: undefined };
+    : {
+        text: dropTagCharacters(trimBlankLines(body)),
+        consentDropped: 0,
+        title: undefined,
+        canonical: undefined,
+        metaDescription: undefined,
+        paywalled: undefined,
+      };
   const notDocument = answeredHtml
     ? `${url} looked like ${claimsPdf ? "a PDF" : "an office document"} but the server returned HTML (a login wall or landing page?), so it was read as a web page.`
     : undefined;
   // A prefix read at the byte cap is still worth having, but never silently: a
   // caller quoting the page must be able to tell it did not see the rest.
   const cut = res.truncated ? `Read only the first ${res.bytesRead} bytes of ${url} (the response size cap), so this text is a prefix.` : undefined;
+  // Nothing went wrong and there is nothing to read: said, or a caller has only
+  // an empty string to tell a page drawn in the browser from one that is blank.
+  const blank =
+    isHtml && !extracted.text.trim()
+      ? `Read ${url} but its HTML holds no text${/<script[\s>]/i.test(body) ? ": its scripts draw the page, and only a browser runs them" : ""}.`
+      : undefined;
+  const paid =
+    extracted.paywalled && extracted.text ? `${url} declares itself paid content, so this text may be only the part shown before its paywall.` : undefined;
+  const { paywalled, ...read } = extracted;
   return {
-    ...extracted,
+    ...read,
+    ...(paywalled ? { paywalled } : {}),
     finalUrl: res.url,
     status: res.status,
-    note: [firecrawlNote, notDocument, cut].filter(Boolean).join(" ") || undefined,
+    note: [firecrawlNote, notDocument, cut, blank, paid].filter(Boolean).join(" ") || undefined,
     ...(res.truncated ? { truncated: true } : {}),
     ...validators,
   };
@@ -1927,7 +1950,7 @@ export function extractFromHtml(
   html: string,
   finalUrl: string,
   opts: { format?: "text" | "markdown"; fullPage?: boolean; stripConsent?: boolean; keepHtml?: boolean } = {},
-): Pick<ExtractResult, "text" | "consentDropped" | "title" | "canonical" | "metaDescription" | "html"> {
+): Pick<ExtractResult, "text" | "consentDropped" | "title" | "canonical" | "metaDescription" | "html" | "paywalled"> {
   const markdown = opts.format === "markdown";
   const main = opts.fullPage ? html : extractMainHtml(html);
   // The base is read off the whole page: its <base href> sits in the <head>
@@ -1947,6 +1970,7 @@ export function extractFromHtml(
     title: title && dropTagCharacters(title),
     canonical: absoluteCanonical(canonicalHref(clean), finalUrl),
     metaDescription: description && dropTagCharacters(description),
+    ...(declaresPaidContent(html) ? { paywalled: true as const } : {}),
     ...(opts.keepHtml ? { html } : {}),
   };
 }
