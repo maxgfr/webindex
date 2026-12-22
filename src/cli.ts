@@ -895,7 +895,7 @@ async function extractLocal(
     const r = await extractDocument(bytes, fmt);
     // A format that is already text (CSV) is read as text when nothing could
     // convert it, as fetchAndExtract does — refusing it helped no one.
-    if (!r.text && fmt.textFallback) return { text: decodeLocal(bytes, { sniffHtmlCharset: false }), extractor: "plain", consentDropped: 0 };
+    if (!r.text && fmt.textFallback) return { text: dropTagCharacters(decodeLocal(bytes, { sniffHtmlCharset: false })), extractor: "plain", consentDropped: 0 };
     return { text: r.text, extractor: r.via ?? "none", reason: r.reason, consentDropped: 0 };
   }
   const extension = extname(path).toLowerCase();

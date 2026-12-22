@@ -1,4 +1,5 @@
 import { env, envFlag, envName } from "../brand.js";
+import { dropTagCharacters } from "../html.js";
 import { runWithInput, ANYDOC_SPEC, PDF_INSPECTOR_SPEC } from "./exec.js";
 import { failureDetail, resetNpxState, runNpx, skipNpxHint } from "./npx.js";
 import { assessPdfText, NO_TEXT_LAYER } from "./quality.js";
@@ -261,7 +262,7 @@ export async function extractPdf(bytes: Buffer, opts: PdfLadderOptions = {}): Pr
     }
 
     const verdict = assessPdfText(got.text);
-    if (verdict.ok) return { text: got.text.trim(), via: id };
+    if (verdict.ok) return { text: dropTagCharacters(got.text).trim(), via: id };
     lastReason = verdict.reason;
   }
 

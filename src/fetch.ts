@@ -1595,7 +1595,7 @@ export async function fetchAndExtract(
       knownHostsOnly: true,
     });
     if (opts.signal?.aborted) return cancelled();
-    const text = transcriptMarkdown(t);
+    const text = dropTagCharacters(transcriptMarkdown(t));
     // On a host that also carries posts and pages (a tweet, a reel, a talk
     // page), a URL yt-dlp could not read as a video is read as the page it is,
     // saying why — as it was before videos were read here at all. Only the
@@ -1722,7 +1722,7 @@ async function renderInBrowser(
  * reader's text shape unless Markdown was asked for.
  */
 export function firecrawlText(markdown: string, format: "text" | "markdown" | undefined): string {
-  const md = dropSkipChrome(markdown);
+  const md = dropSkipChrome(dropTagCharacters(markdown));
   return format === "markdown" ? md : markdownToText(md);
 }
 
@@ -1737,7 +1737,7 @@ function firecrawlPage(url: string, data: FirecrawlScrape, format: FetchOptions[
   if (!text.trim()) return undefined;
   // Its browser was stopped where ours may be: the built-in read says by whom.
   if (detectHumanCheck({ url: data.finalUrl || url, status: 200, body: text, contentType: "text/markdown" })) return undefined;
-  return { text, title: data.title, finalUrl: data.finalUrl || url, status: data.statusCode ?? 200, extractor: "firecrawl" };
+  return { text, title: data.title && dropTagCharacters(data.title), finalUrl: data.finalUrl || url, status: data.statusCode ?? 200, extractor: "firecrawl" };
 }
 
 /**
@@ -1991,7 +1991,14 @@ async function readNatively(
     // converter is available: it was usable before this ladder existed, so
     // refusing it would be a regression rather than a fix.
     if (!got.text && docFmt.textFallback && bytes?.length) {
-      return { text: decodeBody(bytes, res.contentType), documentType: "doc", finalUrl: res.url, status: res.status, note: firecrawlNote, ...validators };
+      return {
+        text: dropTagCharacters(decodeBody(bytes, res.contentType)),
+        documentType: "doc",
+        finalUrl: res.url,
+        status: res.status,
+        note: firecrawlNote,
+        ...validators,
+      };
     }
     return {
       text: got.text,

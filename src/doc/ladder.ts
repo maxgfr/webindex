@@ -1,4 +1,5 @@
 import { envFlag } from "../brand.js";
+import { dropTagCharacters } from "../html.js";
 import { ANYDOC_SPEC } from "../pdf/exec.js";
 import { enginesFromEnv } from "../pdf/ladder.js";
 import { failureDetail, resetNpxState, runNpx, skipNpxHint } from "../pdf/npx.js";
@@ -148,7 +149,7 @@ export async function extractDocument(bytes: Buffer, fmt: DocFormat, opts: DocLa
     }
 
     const verdict = assessExtractedText(got.text, "the converter produced no text", "the converter returned the file's bytes, not its text");
-    if (verdict.ok) return { text: got.text.trim(), via: id };
+    if (verdict.ok) return { text: dropTagCharacters(got.text).trim(), via: id };
     lastReason = verdict.reason;
   }
 
