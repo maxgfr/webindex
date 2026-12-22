@@ -1093,11 +1093,14 @@ describe("cloning, against a real local repository", () => {
     // That release suffixed a hyphenated key with eight hex characters, which a
     // readable key could spell; the slug moved again, and its clones must not
     // all be fetched a second time.
-    const ref = resolveRepo(`file://${origin}`);
-    const k = origin.toLowerCase();
-    const v121 = join(cacheDir, `file-${slugify(k, { max: 111 })}-${createHash("sha256").update(k).digest("hex").slice(0, 8)}`);
+    // A name of its own, not the origin's path: that release suffixed no key of
+    // over 120 characters, and a long TMPDIR made one of it.
+    const ref = resolveRepo("https://forge.test/acme/my-repo");
+    const k = "forge.test/acme/my-repo";
+    const v121 = join(cacheDir, `${slugify(k, { max: 111 })}-${createHash("sha256").update(k).digest("hex").slice(0, 8)}`);
     expect(v121).not.toBe(join(cacheDir, ref.slug));
-    sh("git", ["clone", "-q", "--depth", "1", ref.cloneUrl!, v121]);
+    sh("git", ["clone", "-q", "--depth", "1", `file://${origin}`, v121]);
+    sh("git", ["-C", v121, "remote", "set-url", "origin", ref.cloneUrl!]);
     expect(await ensureClone(ref)).toBe(v121);
   });
 
