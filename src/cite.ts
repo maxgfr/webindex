@@ -38,6 +38,30 @@
  */
 export const TOKEN_RE = /\[([^\]\n]+)\](?!\()/g;
 
+// What TOKEN_RE matches, in one pass. The regex restarts at every `[`, and each
+// start runs to the end of the line when no `]` closes it: a line of 60,000 `[`
+// took seconds, here and in every helper below.
+function* bracketTokens(text: string): Generator<{ index: number; end: number; inner: string }> {
+  let i = text.indexOf("[");
+  let newline = -1;
+  while (i >= 0) {
+    const close = text.indexOf("]", i + 1);
+    if (close < 0) return;
+    if (newline < i) newline = (text.indexOf("\n", i) + 1 || text.length + 1) - 1;
+    if (newline < close) {
+      i = text.indexOf("[", newline);
+      continue;
+    }
+    // Empty, or a link: no other `[` before this same `]` can do better.
+    if (close === i + 1 || text[close + 1] === "(") {
+      i = text.indexOf("[", close + 1);
+      continue;
+    }
+    yield { index: i, end: close + 1, inner: text.slice(i + 1, close) };
+    i = text.indexOf("[", close + 1);
+  }
+}
+
 /** `[S1]` — the numbered-source shape. */
 export const SOURCE_TOKEN = /^S\d+$/;
 /** `[E1]` — the numbered-evidence shape. */
@@ -82,9 +106,38 @@ export function stripHtmlComments(text: string): string {
   return out + text.slice(from);
 }
 
-/** Remove inline-code spans, so a `` `[S1]` `` shown as an EXAMPLE is not a citation. */
+/**
+ * Remove inline-code spans, so a `` `[S1]` `` shown as an EXAMPLE is not a citation.
+ *
+ * A span closes on a run of backticks as long as the one that opened it, as in
+ * CommonMark. Paired one backtick at a time, ``` ``[S1]`` ``` was two empty
+ * spans around a citation that grounded its sentence.
+ */
 export function stripInlineCode(line: string): string {
-  return line.replace(/`[^`\n]*`/g, " ");
+  if (!line.includes("`")) return line;
+  const runs = [...line.matchAll(/`+|\n/g)].map((m) => ({ at: m.index, len: m[0] === "\n" ? 0 : m[0].length }));
+  // The run each one closes on: the next of its length, on the same line.
+  const closes = new Array<number>(runs.length).fill(-1);
+  let ahead = new Map<number, number>();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const { len } = runs[i]!;
+    if (len === 0) {
+      ahead = new Map();
+      continue;
+    }
+    closes[i] = ahead.get(len) ?? -1;
+    ahead.set(len, i);
+  }
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const j = closes[i]!;
+    if (j < 0) continue;
+    out += `${line.slice(from, runs[i]!.at)} `;
+    from = runs[j]!.at + runs[j]!.len;
+    i = j;
+  }
+  return out + line.slice(from);
 }
 
 /**
@@ -160,7 +213,18 @@ export function markedQuoteMask(lines: readonly string[], marker: RegExp): { mas
 // this engine report in. Whole, because a prefix match masked "## Sources and
 // methodology" — a section full of claims — as the appendix.
 const APPENDIX_TITLE =
-  /^(?:sources?|references?(?: bibliographiques)?|bibliograph(?:y|ie)|works cited|citations|quellen(?:angaben)?|literatur(?:verzeichnis)?|fuentes|referencias|fontes|fonti|bibliografia|bronnen)$/;
+  /^(?:sources?|references?(?: bibliographiques)?|bibliograph(?:y|ie)|works cited|citations|quellen(?:angaben)?|literatur(?:verzeichnis)?|fuentes|referencias|fontes|fonti|bibliografia|bronnen|出典|出所|参考文献|参考資料|参考资料|引用文献|情報源|参考来源|资料来源|來源|来源|참고문헌|참고자료|출처)(?:一覧|リスト|列表)?$/;
+
+// What a heading wears around its title: emphasis, a section number, an emoji
+// or another symbol. "## **Sources**" and "## 5. Sources" are the same listing
+// as "## Sources", and read as anything else each entry of it grounded.
+function bareTitle(text: string): string {
+  return text
+    .replace(/^[\s*_]+|(?<![\s*_])[\s*_]+$/g, "")
+    .replace(/^(?:\d{1,3}[.)]|\d{1,3}(?:\.\d{1,3})+[.)]?)\s+/, "")
+    .replace(/^[^\p{L}\p{N}]+/u, "")
+    .replace(/(?<![\s*_:：])[\s*_:：]+$/, "");
+}
 
 /** A heading at line `i` — ATX, or setext underlined on the next line — as its level and bare text. */
 function headingAt(lines: readonly string[], i: number): { level: number; text: string } | undefined {
@@ -197,8 +261,9 @@ function headingAt(lines: readonly string[], i: number): { level: number; text: 
  *
  * The title is matched whole, accents and case aside, in English, French,
  * German, Spanish, Portuguese, Italian and Dutch ("Références", "Quellen",
- * "Works cited"…), with or without a trailing colon or `{#anchor}`, as an ATX
- * or a setext heading. `headings` adds the caller's own titles; it is tested
+ * "Works cited"…), Japanese, Chinese and Korean ("参考文献", "来源", "출처"),
+ * with or without emphasis, a section number, a leading symbol, a trailing
+ * colon or `{#anchor}`, as an ATX or a setext heading. `headings` adds the caller's own titles; it is tested
  * against the heading text as written, without its `#` markers.
  */
 export function appendixMask(lines: readonly string[], opts: { headings?: RegExp } = {}): boolean[] {
@@ -206,9 +271,11 @@ export function appendixMask(lines: readonly string[], opts: { headings?: RegExp
   const extra = opts.headings ? statelessRegExp(opts.headings) : undefined;
   const isAppendix = (text: string): boolean => {
     const bare = text.replace(/:$/, "").trimEnd();
-    const folded = bare
+    const folded = bareTitle(text)
       .normalize("NFD")
       .replace(/\p{M}+/gu, "")
+      // Back together: NFD took Hangul syllables apart too.
+      .normalize("NFC")
       .toLowerCase()
       .replace(/\s+/g, " ");
     return APPENDIX_TITLE.test(folded) || (extra?.test(bare) ?? false);
@@ -435,8 +502,8 @@ export function unitTexts(unit: ClaimUnit): string[] {
 export function citationTokensIn(text: string, isCitation: (token: string) => boolean): string[] {
   const masked = stripInlineCode(text);
   const out: string[] = [];
-  for (const m of masked.matchAll(TOKEN_RE)) {
-    for (const tok of citationsInBracket(m[1] as string, isCitation)) if (!out.includes(tok)) out.push(tok);
+  for (const m of bracketTokens(masked)) {
+    for (const tok of citationsInBracket(m.inner, isCitation)) if (!out.includes(tok)) out.push(tok);
   }
   return out;
 }
@@ -474,8 +541,8 @@ function citationsInBracket(inner: string, isCitation: (token: string) => boolea
 export function bracketedTokensIn(text: string): string[] {
   const masked = stripInlineCode(text);
   const out: string[] = [];
-  for (const m of masked.matchAll(TOKEN_RE)) {
-    const tok = (m[1] as string).trim();
+  for (const m of bracketTokens(masked)) {
+    const tok = m.inner.trim();
     if (!out.includes(tok)) out.push(tok);
   }
   return out;
@@ -502,8 +569,8 @@ export function collectCitations(
     }
   }
   const all: string[] = [];
-  for (const m of text.matchAll(TOKEN_RE)) {
-    for (const tok of citationsInBracket(m[1] as string, isCitation)) if (!all.includes(tok)) all.push(tok);
+  for (const m of bracketTokens(text)) {
+    for (const tok of citationsInBracket(m.inner, isCitation)) if (!all.includes(tok)) all.push(tok);
   }
   return { grounding, inertOnly: all.filter((t) => !grounding.includes(t)) };
 }
@@ -572,6 +639,37 @@ export function normalizeNumeralText(text: string): string {
   );
 }
 
+// `[text](url)` → `text`. By hand, for the reason bracketTokens is.
+function unlink(text: string): string {
+  let out = "";
+  let from = 0;
+  let i = text.indexOf("[");
+  while (i >= 0) {
+    const close = text.indexOf("]", i + 1);
+    if (close < 0) break;
+    if (close > i + 1 && text[close + 1] === "(") {
+      const paren = text.indexOf(")", close + 2);
+      if (paren < 0) break;
+      out += text.slice(from, i) + text.slice(i + 1, close);
+      from = paren + 1;
+      i = text.indexOf("[", from);
+      continue;
+    }
+    i = text.indexOf("[", close + 1);
+  }
+  return out + text.slice(from);
+}
+
+function blankTokens(text: string): string {
+  let out = "";
+  let from = 0;
+  for (const m of bracketTokens(text)) {
+    out += `${text.slice(from, m.index)} `;
+    from = m.end;
+  }
+  return out + text.slice(from);
+}
+
 /**
  * The specific figures a claim asserts, normalised.
  *
@@ -584,11 +682,7 @@ export function extractNumerals(text: string, max = 8): string[] {
   // Normalise BEFORE matching, not after: the token pattern below never allowed
   // a plain space, so "1 000 requests" used to match as "1" (dropped as a single
   // digit) and "000" — the figure vanished and a phantom took its place.
-  const cleaned = normalizeNumeralText(
-    stripInlineCode(text)
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-      .replace(/\[[^\]\n]+\](?!\()/g, " "),
-  );
+  const cleaned = normalizeNumeralText(blankTokens(unlink(stripInlineCode(text))));
   const out: string[] = [];
   for (const m of cleaned.matchAll(/\d[\d,\u00A0\u202F']*(?:\.\d+)?%?/g)) {
     const numeric = normalizeNumeralText(m[0] as string).replace(/[,\u00A0\u202F'%]/g, "");

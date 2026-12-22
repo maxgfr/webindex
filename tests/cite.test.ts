@@ -465,3 +465,46 @@ describe("stripInlineCode", () => {
     expect(stripInlineCode("a ` b [S1]")).toBe("a ` b [S1]");
   });
 });
+
+describe("citations that must not ground a claim", () => {
+  const grounded = (md: string) => collectCitations(md, isSource, { exclude: appendixMask }).grounding;
+
+  it("closes an inline-code span on a run as long as the one that opened it", () => {
+    // Paired one backtick at a time, `` was an empty span and [S1] was left bare.
+    expect(grounded("A source is written ``[S1]`` in this report.")).toEqual([]);
+    expect(grounded("Shown as ``` [S1] ``` here, proven by [S2].")).toEqual(["S2"]);
+    expect(stripInlineCode("``a ` [S1]`` b")).toBe("  b");
+    // A run that nothing closes is text, as it is rendered.
+    expect(stripInlineCode("`` [S1] `")).toBe("`` [S1] `");
+    expect(stripInlineCode("a `b\nc [S1]` d")).toBe("a `b\nc [S1]` d");
+    expect(stripInlineCode("a `b` c `d` e")).toBe("a   c   e");
+  });
+
+  it("recognises the listing of sources whatever its heading wears", () => {
+    for (const title of ["**Sources**", "1. Sources", "5.2 Sources", "7) References", "__Sources:__", "\u{1F4DA} Sources", "— Références", "Sources :"]) {
+      expect(grounded(`Claim without proof.\n\n## ${title}\n\n- [S1] A page\n`), title).toEqual([]);
+    }
+  });
+
+  it("recognises it in Japanese, Chinese and Korean", () => {
+    for (const title of ["参考文献", "出典", "出典一覧", "情報源", "参考资料", "参考来源", "资料来源", "來源", "참고문헌", "출처", "5. 参考文献", "出典："]) {
+      expect(grounded(`根拠のない主張。\n\n## ${title}\n\n- [S1] ページ\n`), title).toEqual([]);
+    }
+  });
+
+  it("still reads a section ABOUT sources as claims", () => {
+    for (const title of ["Sources and methodology", "3 sources disagree", "情報源の信頼性", "Open-source references compared"]) {
+      expect(grounded(`## ${title}\n\nA claim [S1].\n`), title).toEqual(["S1"]);
+    }
+  });
+
+  it("reads brackets in one pass on a line that never closes them", () => {
+    const started = performance.now();
+    for (const hostile of ["[".repeat(60_000), "[S1 ".repeat(15_000), "[a](".repeat(15_000), "`[``".repeat(15_000)]) {
+      bracketedTokensIn(hostile);
+      collectCitations(hostile, isSource);
+      extractNumerals(hostile);
+    }
+    expect(performance.now() - started).toBeLessThan(CPU_BUDGET_MS);
+  });
+});

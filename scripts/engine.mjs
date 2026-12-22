@@ -17006,6 +17006,25 @@ function clip3(text, max) {
 
 // src/cite.ts
 var TOKEN_RE2 = /\[([^\]\n]+)\](?!\()/g;
+function* bracketTokens(text) {
+  let i = text.indexOf("[");
+  let newline = -1;
+  while (i >= 0) {
+    const close = text.indexOf("]", i + 1);
+    if (close < 0) return;
+    if (newline < i) newline = (text.indexOf("\n", i) + 1 || text.length + 1) - 1;
+    if (newline < close) {
+      i = text.indexOf("[", newline);
+      continue;
+    }
+    if (close === i + 1 || text[close + 1] === "(") {
+      i = text.indexOf("[", close + 1);
+      continue;
+    }
+    yield { index: i, end: close + 1, inner: text.slice(i + 1, close) };
+    i = text.indexOf("[", close + 1);
+  }
+}
 var SOURCE_TOKEN = /^S\d+$/;
 var EVIDENCE_TOKEN = /^E\d+$/;
 var FILE_LINE_TOKEN = /^(.+?):(\d+)(?:-(\d+))?$/;
@@ -17031,7 +17050,29 @@ function stripHtmlComments(text) {
   return out + text.slice(from);
 }
 function stripInlineCode(line) {
-  return line.replace(/`[^`\n]*`/g, " ");
+  if (!line.includes("`")) return line;
+  const runs = [...line.matchAll(/`+|\n/g)].map((m) => ({ at: m.index, len: m[0] === "\n" ? 0 : m[0].length }));
+  const closes = new Array(runs.length).fill(-1);
+  let ahead = /* @__PURE__ */ new Map();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const { len } = runs[i];
+    if (len === 0) {
+      ahead = /* @__PURE__ */ new Map();
+      continue;
+    }
+    closes[i] = ahead.get(len) ?? -1;
+    ahead.set(len, i);
+  }
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const j = closes[i];
+    if (j < 0) continue;
+    out += `${line.slice(from, runs[i].at)} `;
+    from = runs[j].at + runs[j].len;
+    i = j;
+  }
+  return out + line.slice(from);
 }
 function codeMask(lines) {
   const mask = new Array(lines.length).fill(false);
@@ -17077,7 +17118,10 @@ function markedQuoteMask(lines, marker) {
   }
   return { mask, regions };
 }
-var APPENDIX_TITLE = /^(?:sources?|references?(?: bibliographiques)?|bibliograph(?:y|ie)|works cited|citations|quellen(?:angaben)?|literatur(?:verzeichnis)?|fuentes|referencias|fontes|fonti|bibliografia|bronnen)$/;
+var APPENDIX_TITLE = /^(?:sources?|references?(?: bibliographiques)?|bibliograph(?:y|ie)|works cited|citations|quellen(?:angaben)?|literatur(?:verzeichnis)?|fuentes|referencias|fontes|fonti|bibliografia|bronnen|出典|出所|参考文献|参考資料|参考资料|引用文献|情報源|参考来源|资料来源|來源|来源|참고문헌|참고자료|출처)(?:一覧|リスト|列表)?$/;
+function bareTitle(text) {
+  return text.replace(/^[\s*_]+|(?<![\s*_])[\s*_]+$/g, "").replace(/^(?:\d{1,3}[.)]|\d{1,3}(?:\.\d{1,3})+[.)]?)\s+/, "").replace(/^[^\p{L}\p{N}]+/u, "").replace(/(?<![\s*_:：])[\s*_:：]+$/, "");
+}
 function headingAt(lines, i) {
   const line = lines[i];
   const atx = /^\s{0,3}(#{1,6})(?:\s+(.*))?$/.exec(line);
@@ -17096,7 +17140,7 @@ function appendixMask(lines, opts = {}) {
   const extra = opts.headings ? statelessRegExp(opts.headings) : void 0;
   const isAppendix = (text) => {
     const bare2 = text.replace(/:$/, "").trimEnd();
-    const folded = bare2.normalize("NFD").replace(new RegExp("\\p{M}+", "gu"), "").toLowerCase().replace(/\s+/g, " ");
+    const folded = bareTitle(text).normalize("NFD").replace(new RegExp("\\p{M}+", "gu"), "").normalize("NFC").toLowerCase().replace(/\s+/g, " ");
     return APPENDIX_TITLE.test(folded) || (extra?.test(bare2) ?? false);
   };
   const code = codeMask(lines);
@@ -17213,8 +17257,8 @@ function unitTexts(unit) {
 function citationTokensIn(text, isCitation) {
   const masked = stripInlineCode(text);
   const out = [];
-  for (const m of masked.matchAll(TOKEN_RE2)) {
-    for (const tok of citationsInBracket(m[1], isCitation)) if (!out.includes(tok)) out.push(tok);
+  for (const m of bracketTokens(masked)) {
+    for (const tok of citationsInBracket(m.inner, isCitation)) if (!out.includes(tok)) out.push(tok);
   }
   return out;
 }
@@ -17229,8 +17273,8 @@ function citationsInBracket(inner, isCitation) {
 function bracketedTokensIn(text) {
   const masked = stripInlineCode(text);
   const out = [];
-  for (const m of masked.matchAll(TOKEN_RE2)) {
-    const tok = m[1].trim();
+  for (const m of bracketTokens(masked)) {
+    const tok = m.inner.trim();
     if (!out.includes(tok)) out.push(tok);
   }
   return out;
@@ -17243,8 +17287,8 @@ function collectCitations(text, isCitation, opts = {}) {
     }
   }
   const all = [];
-  for (const m of text.matchAll(TOKEN_RE2)) {
-    for (const tok of citationsInBracket(m[1], isCitation)) if (!all.includes(tok)) all.push(tok);
+  for (const m of bracketTokens(text)) {
+    for (const tok of citationsInBracket(m.inner, isCitation)) if (!all.includes(tok)) all.push(tok);
   }
   return { grounding, inertOnly: all.filter((t) => !grounding.includes(t)) };
 }
@@ -17265,10 +17309,36 @@ function normalizeNumeralText(text) {
     return run.replace(/^\d{4,}/.test(run) ? /,/g : /[, ]/g, "");
   }).replace(/(\d),(?=\d)/g, "$1.");
 }
+function unlink(text) {
+  let out = "";
+  let from = 0;
+  let i = text.indexOf("[");
+  while (i >= 0) {
+    const close = text.indexOf("]", i + 1);
+    if (close < 0) break;
+    if (close > i + 1 && text[close + 1] === "(") {
+      const paren = text.indexOf(")", close + 2);
+      if (paren < 0) break;
+      out += text.slice(from, i) + text.slice(i + 1, close);
+      from = paren + 1;
+      i = text.indexOf("[", from);
+      continue;
+    }
+    i = text.indexOf("[", close + 1);
+  }
+  return out + text.slice(from);
+}
+function blankTokens(text) {
+  let out = "";
+  let from = 0;
+  for (const m of bracketTokens(text)) {
+    out += `${text.slice(from, m.index)} `;
+    from = m.end;
+  }
+  return out + text.slice(from);
+}
 function extractNumerals(text, max = 8) {
-  const cleaned = normalizeNumeralText(
-    stripInlineCode(text).replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\[[^\]\n]+\](?!\()/g, " ")
-  );
+  const cleaned = normalizeNumeralText(blankTokens(unlink(stripInlineCode(text))));
   const out = [];
   for (const m of cleaned.matchAll(/\d[\d,\u00A0\u202F']*(?:\.\d+)?%?/g)) {
     const numeric = normalizeNumeralText(m[0]).replace(/[,\u00A0\u202F'%]/g, "");
