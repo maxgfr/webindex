@@ -25,6 +25,8 @@ export interface ShResult {
 }
 
 const STDOUT_CAP = 24 * 1024 * 1024;
+/** `sh` says ENOBUFS here, and in the same case: half an output is a failure, never a short success. */
+const TOO_LONG = `the command printed more than ${STDOUT_CAP / 1024 / 1024} MB and was stopped`;
 
 /**
  * How long a command may run before it is killed, when the caller names no
@@ -136,7 +138,12 @@ export function shAsync(
     child.stdout?.setEncoding("utf8");
     child.stderr?.setEncoding("utf8");
     child.stdout?.on("data", (d: string) => {
-      if (stdout.length < STDOUT_CAP) stdout += d;
+      if (stdout.length + d.length <= STDOUT_CAP) {
+        stdout += d;
+        return;
+      }
+      killTree(child);
+      done({ ok: false, status: 1, stdout, stderr: TOO_LONG });
     });
     // Drained even when nobody reads it: a full stderr pipe blocks the child.
     child.stderr?.on("data", (d: string) => {

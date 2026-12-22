@@ -155,6 +155,13 @@ describe("running a command without blocking", () => {
     }
   });
 
+  it("fails on an output too long to hold, as sh does, instead of returning the start of it", async () => {
+    const long = ["-e", "const l = 'x'.repeat(1023) + '\\n'; for (let i = 0; i < 25 * 1024; i++) process.stdout.write(l)"];
+    const r = await shAsync(NODE, long);
+    expect(r).toMatchObject({ ok: false, status: 1, stderr: "the command printed more than 24 MB and was stopped" });
+    expect(sh(NODE, long)).toMatchObject({ ok: false, status: 1 });
+  });
+
   // `stdout += String(chunk)` decoded each 64 KiB chunk on its own, so a
   // character split across two chunks became two U+FFFD.
   it("decodes a multi-byte character split across chunks", async () => {
