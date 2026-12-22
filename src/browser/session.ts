@@ -17,7 +17,7 @@
 import { join } from "node:path";
 import { brand } from "../brand.js";
 import { UsageError } from "../cli-kit.js";
-import { CdpError, type CdpClient, type CdpHandler, type CdpSession } from "./cdp.js";
+import { CdpError, type CdpClient, type CdpHandler, type CdpSession, SESSION_GONE } from "./cdp.js";
 import { type BrowserDeps, browserDeps } from "./deps.js";
 import { loopbackSocketUrl, type TargetInfo } from "./discovery.js";
 import { type Endpoint, isSameBrowser, type LaunchOptions, readActivePort, readWindowSize, resolveEndpoint } from "./launch.js";
@@ -520,6 +520,8 @@ export class BrowserSession {
     const seen: NavEvent[] = [];
     let wake: (() => void) | undefined;
     let closed = false;
+    /** The browser let go of this tab's session: no event will ever come from it. */
+    let gone = false;
     /** A beforeunload dialog is up: if it is declined, the navigation will not happen. */
     let leaving = false;
     let cancelled = false;
@@ -556,8 +558,15 @@ export class BrowserSession {
       closed = true;
       wake?.();
     });
+    const onDetached: CdpHandler = (p) => {
+      if (p?.sessionId !== page.sessionId) return;
+      gone = true;
+      wake?.();
+    };
+    this.cdp.on("Target.detachedFromTarget", onDetached);
     return {
       stop: () => {
+        this.cdp.off("Target.detachedFromTarget", onDetached);
         for (const [method, h] of handlers) page.off(method, h);
         offClose();
       },
@@ -574,6 +583,7 @@ export class BrowserSession {
             if (hit) resolve(hit);
             else if (cancelled) reject(new Error(`${cancelledWhat} was cancelled: the page asked to confirm leaving it (beforeunload), and that was declined`));
             else if (closed) reject(new Error("the browser connection closed while waiting for the page to load"));
+            else if (gone) reject(new CdpError("Page.navigate", SESSION_GONE, "the tab went away while the page was loading"));
             else return;
             clearTimeout(timer);
             wake = undefined;
@@ -728,6 +738,22 @@ export class BrowserSession {
     await this.cdp.send("Target.detachFromTarget", { sessionId: old }).catch(() => {});
     await this.deps.discovery.activateTarget(this.port, targetId, this.host);
     this.save();
+  }
+
+  /**
+   * Pick up a scratch tab whose session the browser dropped (isSessionGone): the
+   * same tab when it is still there, else a blank new one. Returns whether it
+   * holds a page already.
+   */
+  async reattach(): Promise<boolean> {
+    const pages = await this.deps.discovery.listPages(this.port, this.host);
+    const same = pages.find((p) => p.id === this.targetId);
+    const targetId = same ? this.targetId : await createTarget(this.cdp, { background: !this.headless });
+    // Current before it is attached to: whatever happens next, it is the tab the read closes.
+    this.current = { ...this.current, targetId };
+    const sessionId = await attachPage(this.cdp, targetId);
+    this.current = { targetId, sessionId, page: this.cdp.session(sessionId) };
+    return same !== undefined && same.url !== "" && same.url !== "about:blank";
   }
 
   async selectTab(id: string): Promise<BrowserTab> {

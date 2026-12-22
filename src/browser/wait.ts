@@ -4,7 +4,7 @@
 
 import { createContext, Script } from "node:vm";
 import { brand } from "../brand.js";
-import type { CdpHandler, CdpSession } from "./cdp.js";
+import { type CdpHandler, type CdpSession, isSessionGone } from "./cdp.js";
 import { probeChallenge } from "./challenge.js";
 import { type BrowserDeps, browserDeps } from "./deps.js";
 
@@ -107,7 +107,9 @@ async function evaluate(page: CdpSession, expression: string): Promise<unknown> 
   try {
     const r = await page.send<{ result?: { value?: unknown } }>("Runtime.evaluate", { expression, returnByValue: true }, { timeoutMs: EVAL_TIMEOUT_MS });
     return r.result?.value;
-  } catch {
+  } catch (e) {
+    // The tab is gone, and no poll will find it again.
+    if (isSessionGone(e)) throw e;
     // The context goes away while the page navigates: ask again next poll.
     return undefined;
   }
@@ -195,6 +197,7 @@ function checker(page: CdpSession, cond: WaitCondition, now: () => number, net: 
   let streak = 0;
   return async () => {
     const probe = await probeChallenge({ page });
+    if (!probe.ok && probe.gone) throw probe.gone;
     streak = probe.ok && !probe.challenge?.blocking ? streak + 1 : 0;
     return streak >= 2;
   };

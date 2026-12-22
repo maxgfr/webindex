@@ -36,7 +36,7 @@
 import { type HumanAnswer, humanAskMode, humanAskTimeoutMs } from "../ask.js";
 import { brand, envInt, envName } from "../brand.js";
 import { type ExtractResult, extractFromHtml } from "../fetch.js";
-import type { CdpHandler } from "./cdp.js";
+import { type CdpHandler, isSessionGone } from "./cdp.js";
 import { type Challenge, detectChallenge } from "./challenge.js";
 import { browserDeps, type BrowserDeps } from "./deps.js";
 import { isSameBrowser, type LaunchOptions, socketPath } from "./launch.js";
@@ -240,7 +240,6 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
     const { host, port, pid, browserSocket } = session;
     launched = { host, port, wsBrowserUrl: browserSocket, ...(pid !== undefined ? { pid } : {}), deps };
   }
-  const page = session.page;
   let status: number | undefined;
   let mime: string | undefined;
   let mainFrame: string | undefined;
@@ -250,7 +249,11 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
     status = p.response.status;
     mime = typeof p.response.mimeType === "string" ? p.response.mimeType : undefined;
   };
-  try {
+  /** The tab was put in front of a person: if they close it, they are not shown another. */
+  let handed = false;
+  /** Load the page (or, `loaded`, take up the tab it already is in) and read it. */
+  const attempt = async (loaded: boolean): Promise<ExtractResult> => {
+    const page = session.page;
     if (run.stopped) throw new Error("stopped");
     mainFrame = (await page.send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree")).frameTree.frame.id;
     page.on("Network.responseReceived", onResponse);
@@ -261,7 +264,9 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
     await page.send("Page.setDownloadBehavior", { behavior: "deny" }).catch((e: Error) => {
       throw new Error(`could not refuse downloads in the reading tab (${e.message}), so ${url} was not loaded`);
     });
-    const nav = await session.navigate(url, { waitUntil: "load", timeoutMs });
+    let nav: { url: string; status?: number } = { url };
+    if (loaded) await waitFor(session, { load: true }, { timeoutMs, deps });
+    else nav = await session.navigate(url, { waitUntil: "load", timeoutMs });
     if (mime && !WEB_PAGE.test(mime)) throw new Error(`${url} is not a web page but ${mime}`);
     if (opts.waitUntil !== "load") {
       const idleMs = opts.waitUntil === "idle" ? timeoutMs / 2 : Math.min(IDLE_CAP_MS, timeoutMs);
@@ -292,7 +297,15 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
     const asIs = challenge?.blocking ? blocked(challenge) : first;
     if (!opts.human) return asIs;
     const found = challenge?.blocking ? `${challenge.kind} challenge` : humanWall(first.text);
-    if (!found) return first;
+    // A challenge that clears in place leaves its own 403 as the last document heard: the page is read, so it is a 200.
+    const past = (r: ExtractResult, note?: string): ExtractResult => ({
+      ...r,
+      status: r.status >= 400 ? 200 : r.status,
+      ...(note ? { note } : {}),
+      handoff: "cleared",
+    });
+    if (!found) return handed ? past(first) : first;
+    if (handed && !loaded) return { ...asIs, note: [asIs.note, "Its tab was closed before anyone got past it."].filter(Boolean).join(" "), handoff: "timeout" };
     const wall = `${/^[aeiou]/i.test(found) ? "an" : "a"} ${found}`;
     // Nobody to show it to: no wait, the read as it would have been.
     const nobody = session.headless ? "the browser runs headless" : canShowWindow(deps.platform) ? undefined : "no window can be shown here";
@@ -310,22 +323,30 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
             : "It needs a human, and nobody answered the question whether to bring it forward.";
       return { ...asIs, note: [asIs.note, why].filter(Boolean).join(" "), handoff: "declined" };
     }
+    handed = true;
     const cleared = await handOff(session, url, wall, !!challenge?.blocking, human, deps, take, opts.signal);
     // Said yes, and nobody got past it: nobody is there now, and the next page is not brought forward either.
     if (answer === "solve" && !cleared) answered = { answer: "no-answer", at: deps.now() };
     if (answer === "solve" && cleared) await deps.notifyHuman(1, 1).catch(() => false);
-    // A challenge that clears in place leaves its own 403 as the last document heard: the page is read, so it is a 200.
-    if (cleared)
-      return {
-        ...cleared,
-        status: cleared.status >= 400 ? 200 : cleared.status,
-        note: [cleared.note, `Read after a human got past ${wall}.`].filter(Boolean).join(" "),
-        handoff: "cleared",
-      };
+    if (cleared) return past(cleared, [cleared.note, `Read after a human got past ${wall}.`].filter(Boolean).join(" "));
     const secs = Math.round((human.timeoutMs ?? humanTimeoutMs()) / 1000);
     return { ...asIs, note: [asIs.note, `Nobody got past it within ${secs} s.`].filter(Boolean).join(" "), handoff: "timeout" };
+  };
+  try {
+    try {
+      return await attempt(false);
+    } catch (e) {
+      if (!isSessionGone(e) || run.stopped) throw e;
+    }
+    // The page replaced its tab, or closed it, while it loaded: some checks do.
+    // Once, from the same tab if it is there, else from a new one; never in a loop.
+    try {
+      return await attempt(await session.reattach());
+    } catch (e) {
+      if (!isSessionGone(e)) throw e;
+      throw new Error("the page closed or replaced its own tab while it loaded, twice");
+    }
   } finally {
-    page.off("Network.responseReceived", onResponse);
     // Over HTTP, so the tab goes even when the socket already has.
     await deps.discovery.closeTarget(session.port, session.targetId, session.host).catch(() => {});
     await session.detach();

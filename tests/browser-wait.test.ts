@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CdpError } from "../src/browser/cdp.js";
 import { armSettle, awaitParsed, settle, WaitCancelledError, WaitTimeoutError, waitFor } from "../src/browser/wait.js";
 import { CPU_BUDGET_MS } from "./budget.js";
 import { fakeClock, FakePage } from "./helpers/fake-page.js";
@@ -161,6 +162,19 @@ describe("waitFor", () => {
   it("rejects a malformed condition", async () => {
     await expect(waitFor({ page: scriptedPage() }, {} as never, { deps: fakeClock() })).rejects.toThrow(/condition/);
     await expect(waitFor({ page: scriptedPage() }, { text: "a", gone: "b" } as never, { deps: fakeClock() })).rejects.toThrow(/condition/);
+  });
+});
+
+describe("waitFor, on a tab that is gone", () => {
+  it.each([{ text: "Done" }, { load: true }, { clear: true }] as const)("stops at once instead of polling a session nobody knows: %j", async (cond) => {
+    const p = new FakePage();
+    p.handle("Runtime.evaluate", () => {
+      throw new CdpError("Runtime.evaluate", -32001, "Session with given id not found.");
+    });
+    const clock = fakeClock();
+    const start = clock.now();
+    await expect(waitFor({ page: p }, cond, { deps: clock })).rejects.toBeInstanceOf(CdpError);
+    expect(clock.now()).toBe(start);
   });
 });
 
