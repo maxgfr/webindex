@@ -370,7 +370,11 @@ async function obtainClone(ref: RepoRef, dir: string, opts: { refresh?: boolean;
       }
     }
   }
-  if (existsSync(join(target, ".git"))) return opts.refresh ? refreshClone(ref, target, opts.branch) : target;
+  if (existsSync(join(target, ".git"))) {
+    if (opts.refresh) return refreshClone(ref, target, opts.branch);
+    remember(target, splitLogin(ref.cloneUrl!));
+    return target;
+  }
   return freshClone(ref, dir, opts.branch);
 }
 
@@ -380,13 +384,108 @@ async function obtainClone(ref: RepoRef, dir: string, opts: { refresh?: boolean;
  * (`https://user:token@host/…`): an error travels into tool output and logs.
  */
 function shownUrl(cloneUrl: string | undefined): string {
-  return (cloneUrl ?? "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+  return (cloneUrl ?? "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1");
+}
+
+/** The user name and password an http(s) clone URL may hold. No password is not an empty one. */
+interface Login {
+  user: string;
+  password?: string;
+}
+
+/** A remote as git is given it, and the login that was in its address. */
+interface Remote {
+  url: string;
+  login?: Login;
+}
+
+/**
+ * An http(s) clone URL without the login in it. In git's arguments that login
+ * was on show in the process list for as long as the clone ran, and git wrote
+ * it to the clone's `.git/config`. ssh and every other transport stay as they are:
+ * what stands before their "@" is a user, not a secret.
+ */
+function splitLogin(remote: string): Remote {
+  const m = /^(https?:\/\/)([^/?#]*)@(.*)$/is.exec(remote);
+  if (!m) return { url: remote };
+  const url = `${m[1]}${m[3]}`;
+  const colon = m[2]!.indexOf(":");
+  const decoded = (s: string): string => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const user = decoded(colon < 0 ? m[2]! : m[2]!.slice(0, colon));
+  const password = colon < 0 ? undefined : decoded(m[2]!.slice(colon + 1));
+  // git's own rule: one line each, in what it asks a helper for.
+  if (/[\r\n\0]/.test(`${user}${password ?? ""}`)) throw new Error(`the login in the address of ${shownUrl(remote)} holds a line break, which git refuses`);
+  if (!user && !password) return { url };
+  return { url, login: { user, ...(password !== undefined ? { password } : {}) } };
+}
+
+// A credential helper that answers from its environment. It writes nothing and
+// remembers nothing, whatever git asks it to store.
+const LOGIN_HELPER = `!f() { if test "$1" = get; then printf 'username=%s\\npassword=%s\\n' "$GIT_REMOTE_LOGIN_USER" "$GIT_REMOTE_LOGIN_PASSWORD"; fi; }; f`;
+
+const siteOf = (url: string): string => /^https?:\/\/[^/?#]+/i.exec(url)?.[0].toLowerCase() ?? "";
+
+/**
+ * The environment that gives git a login for `remote`'s own site and no other,
+ * redirects included. The user's credential helpers are set aside for that
+ * site, as an address holding a password did: they are not asked, and are not
+ * handed it to keep. A user name alone is only a hint for them, as it was.
+ * Needs git 2.31, the first to read settings from GIT_CONFIG_COUNT.
+ */
+function loginEnv({ url, login }: Remote): NodeJS.ProcessEnv {
+  if (!login) return {};
+  const settings: [string, string][] =
+    login.password === undefined
+      ? [[`credential.${siteOf(url)}.username`, login.user]]
+      : [
+          [`credential.${siteOf(url)}.helper`, ""],
+          [`credential.${siteOf(url)}.helper`, LOGIN_HELPER],
+        ];
+  const from = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  return {
+    ...(login.password === undefined ? {} : { GIT_REMOTE_LOGIN_USER: login.user, GIT_REMOTE_LOGIN_PASSWORD: login.password }),
+    GIT_CONFIG_COUNT: String(from + settings.length),
+    ...Object.fromEntries(
+      settings.flatMap(([k, v], i) => [
+        [`GIT_CONFIG_KEY_${from + i}`, k],
+        [`GIT_CONFIG_VALUE_${from + i}`, v],
+      ]),
+    ),
+  };
+}
+
+// The login each clone was asked for with, for as long as this process runs:
+// deepening its history fetches again, and nothing on disk holds it.
+const logins = new Map<string, Remote>();
+function remember(dir: string, remote: Remote): void {
+  if (remote.login) logins.set(dir, remote);
+}
+
+/**
+ * The environment for a fetch in the clone at `dir`. An earlier version left the
+ * login in the clone's own `origin`: it is taken out of there, and used this once
+ * when the caller brings none. A login goes to the site it was given for only.
+ */
+async function originEnv(dir: string, asked?: Remote): Promise<NodeJS.ProcessEnv> {
+  const read = await shAsync("git", ["-C", dir, "config", "--get", "remote.origin.url"], { timeoutMs: 10_000 });
+  const origin = splitLogin(read.stdout.trim());
+  if (origin.login) await shAsync("git", ["-C", dir, "config", "remote.origin.url", origin.url], { timeoutMs: 10_000 });
+  const use = [asked, origin, logins.get(dir)].find((r) => r?.login && siteOf(r.url) === siteOf(origin.url));
+  if (!use) return remoteEnv();
+  remember(dir, use);
+  return { ...remoteEnv(), ...loginEnv(use) };
 }
 
 /** What git said about a failed command, with the clone URL's credential taken out of it too. */
 function gitSaid(ref: RepoRef, r: { stderr: string; status: number | null }): string {
   const said = r.stderr.trim() || `exit ${r.status}`;
-  const shown = ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said;
+  const shown = (ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said).replace(/(https?:\/\/)[^\s/?#]*@/gi, "$1");
   return askedToSignIn(r) ? `repository not found, or private and git has no credentials for it (git said: ${shown})` : shown;
 }
 
@@ -420,11 +519,13 @@ async function refreshClone(ref: RepoRef, dir: string, branch: string | undefine
   // above still said the full history was there.
   const probe = await shAsync("git", ["-C", dir, "rev-parse", "--is-shallow-repository"], { timeoutMs: 10_000 });
   const shallow = probe.stdout.trim() !== "false";
+  // A partial clone fetches again to check a commit out, so both get the login.
+  const gitEnv = await originEnv(dir, splitLogin(ref.cloneUrl!));
   // The ref is named rather than left to the configured refspec, so FETCH_HEAD
   // is unambiguously the one this directory holds: its branch, or the remote's HEAD.
   const fetched = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...(shallow ? ["--depth", "1"] : []), "origin", branch ?? "HEAD"], {
     timeoutMs: fetchTimeoutMs(),
-    env: remoteEnv(),
+    env: gitEnv,
   });
   if (!fetched.ok) {
     // `cachedTree` is for a caller that joined this refresh without asking for one.
@@ -432,7 +533,7 @@ async function refreshClone(ref: RepoRef, dir: string, branch: string | undefine
       cachedTree: dir,
     });
   }
-  const reset = await shAsync("git", ["-C", dir, "reset", "--quiet", "--hard", "FETCH_HEAD"], { timeoutMs: fetchTimeoutMs() });
+  const reset = await shAsync("git", ["-C", dir, "reset", "--quiet", "--hard", "FETCH_HEAD"], { timeoutMs: fetchTimeoutMs(), env: gitEnv });
   if (!reset.ok) throw new Error(`refresh of ${dir} fetched ${shownUrl(ref.cloneUrl)} but could not check it out: ${gitSaid(ref, reset)}`);
   return dir;
 }
@@ -470,10 +571,12 @@ async function freshClone(ref: RepoRef, dir: string, branch: string | undefined)
   const staging = join(repoCacheRoot(), ".partial");
   mkdirSync(staging, { recursive: true });
   sweepStaging(staging);
+  const remote = splitLogin(ref.cloneUrl!);
+  const gitEnv = { ...remoteEnv(), ...loginEnv(remote) };
   const attempt = async (filter: boolean) => {
     const tmp = join(staging, `${basename(dir)}-${process.pid}-${randomBytes(4).toString("hex")}`);
-    const args = ["clone", "--depth", "1", ...(filter ? ["--filter=blob:none"] : []), ...(branch ? ["--branch", branch] : []), "--", ref.cloneUrl!, tmp];
-    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs(), env: remoteEnv() });
+    const args = ["clone", "--depth", "1", ...(filter ? ["--filter=blob:none"] : []), ...(branch ? ["--branch", branch] : []), "--", remote.url, tmp];
+    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs(), env: gitEnv });
     if (!r.ok) discard(tmp);
     return { r, tmp };
   };
@@ -510,6 +613,7 @@ async function freshClone(ref: RepoRef, dir: string, branch: string | undefined)
     // Another process finished the same clone first: theirs is as good as ours.
     if (!existsSync(join(dir, ".git"))) throw new Error(`could not move the clone of ${shownUrl(ref.cloneUrl)} into ${dir}: ${(e as Error).message}`);
   }
+  remember(dir, remote);
   return dir;
 }
 
@@ -574,10 +678,11 @@ async function computeHistoryDepth(dir: string, opts: { deepen?: number }): Prom
   // clone with no blobs and nothing saying so: the next call found no filter to
   // undo, and vouched for the full history of a blobless object database.
   const unfiltered = partial ? ["-c", "remote.origin.partialclonefilter="] : [];
+  const gitEnv = await originEnv(dir);
   const full = await shAsync(
     "git",
     ["-C", dir, ...unfiltered, "fetch", "--quiet", ...(partial ? ["--refetch"] : []), ...(shallow ? ["--unshallow"] : []), "origin"],
-    { timeoutMs: historyTimeoutMs(), env: remoteEnv() },
+    { timeoutMs: historyTimeoutMs(), env: gitEnv },
   );
   if (full.ok) {
     if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 10_000 });
@@ -589,7 +694,7 @@ async function computeHistoryDepth(dir: string, opts: { deepen?: number }): Prom
   if (shallow && !partial) {
     const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], {
       timeoutMs: fetchTimeoutMs(),
-      env: remoteEnv(),
+      env: gitEnv,
     });
     return deepen.ok
       ? { ok: true, note: `History deepened to ~${opts.deepen ?? 500} commits (full unshallow failed); older changes may be missing.` }
