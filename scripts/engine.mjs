@@ -7416,13 +7416,15 @@ function dropHidden(html) {
   let out = "";
   let at = 0;
   let next = 0;
+  let dropped = 0;
   for (const r of hidden.sort((a, b) => a.from - b.from)) {
     while (next < reached.length && reached[next].at < r.from) next++;
     if (r.from < at || reached[next] && reached[next].at < r.to || r.text * 2 > text) continue;
     out += `${html.slice(at, r.from)} `;
     at = r.to;
+    dropped += r.text;
   }
-  return at === 0 ? html : out + html.slice(at);
+  return at === 0 || dropped * 2 > text ? html : out + html.slice(at);
 }
 function dropTagCharacters(text) {
   if (!text.includes("\uDB40")) return text;
