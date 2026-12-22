@@ -183,6 +183,53 @@ describe("fetchLocalRun", () => {
     expect(existsSync(runs)).toBe(false);
   });
 
+  describe("with rungs switched off", () => {
+    const read = async (runs = "runs", opts: { lang?: string } = {}) => {
+      const calls: string[][] = [];
+      const r = await fetchLocalRun(join(dir, "clip.mp4"), join(dir, runs), { ...opts, deps: { run: fakeTools(calls) } });
+      return { r, ran: calls.map((c) => c[0]) };
+    };
+    const subtitle = () => writeFileSync(join(dir, "clip.en.vtt"), `WEBVTT\n\n00:01.000 --> 00:50.000\n${words(30)}\n`);
+    beforeEach(() => void video("clip.mp4"));
+
+    it("runs no command at all with VIDEO_ENGINES=none, and still reuses a run on disk", async () => {
+      expect((await read("before")).r.ok).toBe(true);
+      process.env.WEBINDEX_TEST_VIDEO_ENGINES = "none";
+      subtitle();
+      expect(await read()).toEqual({
+        r: { ok: false, id: expect.stringMatching(/^local-clip-/), reason: "every transcript rung is switched off (WEBINDEX_TEST_VIDEO_ENGINES)" },
+        ran: [],
+      });
+      expect(await read("before")).toMatchObject({ r: { ok: true, reused: true }, ran: [] });
+    });
+
+    it("extracts no audio and starts no whisper with WHISPER_MAX=0, but reads the subtitle file", async () => {
+      process.env.WEBINDEX_TEST_WHISPER_MAX = "0";
+      expect(await read()).toMatchObject({
+        r: { ok: false, reason: "no subtitle file beside the video, and whisper is switched off (WEBINDEX_TEST_WHISPER_MAX=0)" },
+        ran: [],
+      });
+      subtitle();
+      expect(await read()).toMatchObject({ r: { ok: true, meta: { via: "manual-subs" } }, ran: ["ffprobe"] });
+      expect(await read("french", { lang: "fr" })).toMatchObject({ r: { ok: false, reason: expect.stringContaining("no fr subtitle file") }, ran: [] });
+    });
+
+    it("runs whisper on a named file whatever the budget left, when there is one", async () => {
+      process.env.WEBINDEX_TEST_WHISPER_MAX = "1";
+      for (const runs of ["one", "two"]) expect(await read(runs)).toMatchObject({ r: { ok: true }, ran: ["ffprobe", "ffmpeg", "uvx"] });
+    });
+
+    it("reads the subtitle file only when manual-subs is a rung, and transcribes only when whisper is", async () => {
+      subtitle();
+      process.env.WEBINDEX_TEST_VIDEO_ENGINES = "whisper";
+      expect(await read("whisper")).toMatchObject({ r: { ok: true, meta: { via: "whisper" } }, ran: ["ffprobe", "ffmpeg", "uvx"] });
+      process.env.WEBINDEX_TEST_VIDEO_ENGINES = "auto-subs";
+      expect(await read("auto")).toMatchObject({ r: { ok: false, reason: "whisper is switched off (WEBINDEX_TEST_VIDEO_ENGINES)" }, ran: [] });
+      process.env.WEBINDEX_TEST_VIDEO_ENGINES = "manual-subs,auto-subs";
+      expect(await read("subs")).toMatchObject({ r: { ok: true, meta: { via: "manual-subs" } }, ran: ["ffprobe"] });
+    });
+  });
+
   it("writes nothing under NO_WRITE, and hands the transcript back instead", async () => {
     setNoWrite(true);
     const r = await fetchLocalRun(video("clip.mp4"), join(dir, "runs"), { deps: { run: fakeTools([]) } });

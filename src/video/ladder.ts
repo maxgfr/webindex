@@ -3,7 +3,7 @@ import { have } from "../exec.js";
 import { enginesFromEnv } from "../pdf/ladder.js";
 import { videoSource } from "./url.js";
 import { mergeSegments, parseVtt, type VideoSegment } from "./vtt.js";
-import { resetWhisperBudget, whisperBudgetLeft, whisperTranscribe } from "./whisper.js";
+import { resetWhisperBudget, whisperBudgetLeft, whisperOff, whisperTranscribe } from "./whisper.js";
 import { defaultVideoRunner, downloadSubtitle, probeVideo, type VideoChapter, type VideoMeta, type VideoRunner } from "./ytdlp.js";
 
 // The transcript ladder, modelled on the PDF one (pdf/ladder.ts): try the
@@ -94,6 +94,9 @@ export function enabledTranscribers(engines?: VideoTranscriberId[]): VideoTransc
   return engines ?? enginesFromEnv("VIDEO_ENGINES", VIDEO_TRANSCRIBERS) ?? VIDEO_TRANSCRIBERS;
 }
 
+/** Why nothing is read when no rung is enabled. */
+export const everyRungOff = (): string => `every transcript rung is switched off (${envName("VIDEO_ENGINES")})`;
+
 const MIN_WORDS_PER_MINUTE = 5;
 
 /**
@@ -175,6 +178,8 @@ async function subtitleRung(auto: boolean, meta: VideoMeta, info: string, opts: 
 }
 
 async function whisperRung(meta: VideoMeta, info: string, opts: VideoLadderOptions, deps: VideoDeps): Promise<RungOutcome> {
+  const off = whisperOff();
+  if (off) return { failure: off };
   const missing = ["uvx", "ffmpeg"].filter((c) => !deps.have(c));
   if (missing.length) return { failure: "whisper needs uvx and ffmpeg", unavailable: true };
   if (whisperBudgetLeft() <= 0) return { failure: `this run's whisper budget is spent (raise ${envName("WHISPER_MAX")})` };
@@ -207,7 +212,7 @@ export async function transcribeVideo(url: string, opts: VideoLadderOptions = {}
   if (!source) return none(`not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${url}`);
   const deps = videoDeps(opts.deps);
   const rungs = enabledTranscribers(opts.engines);
-  if (!rungs.length) return none(`every transcript rung is switched off (${envName("VIDEO_ENGINES")})`);
+  if (!rungs.length) return none(everyRungOff());
 
   const probe = opts.probed ?? (await probeVideo(source.url, deps.run, opts.signal, opts.knownHostsOnly));
   if ("error" in probe) return none(probe.error);

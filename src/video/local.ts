@@ -5,11 +5,11 @@ import { pathToFileURL } from "node:url";
 import { envInt, envName } from "../brand.js";
 import { ensureDir, isNoWrite, writeArtifact } from "../no-write.js";
 import { extractFrames, type FrameEffort, type FramesResult } from "./frames.js";
-import { assessTranscript, videoDeps, type VideoDeps, type VideoTranscript } from "./ladder.js";
+import { assessTranscript, enabledTranscribers, everyRungOff, videoDeps, type VideoDeps, type VideoTranscript } from "./ladder.js";
 import { transcriptMarkdown } from "./markdown.js";
 import { readVideoRun, servesLang, type VideoRunMeta, type VideoRunResult } from "./run.js";
 import { mergeSegments, parseVtt, type VideoSegment } from "./vtt.js";
-import { DEFAULT_TIMEOUT_MS, PYAV_PIN, whisperEnv, whisperLanguage, whisperModel, whisperSegments } from "./whisper.js";
+import { DEFAULT_TIMEOUT_MS, PYAV_PIN, whisperEnv, whisperLanguage, whisperModel, whisperOff, whisperSegments } from "./whisper.js";
 import { type VideoChapter, type VideoMeta, type VideoRunner, withTempDir } from "./ytdlp.js";
 
 // A video already on disk: a recording, a download, a screen capture.
@@ -116,7 +116,8 @@ function sidecarSubtitle(path: string, lang?: string): { file: string; track?: s
  * half-way. Batched inference: a long file is the usual case, and it runs
  * several times faster. Not counted against `<PREFIX>_WHISPER_MAX`: that
  * budget stops a playlist from transcribing for an afternoon, and a file is
- * read only when a caller names it.
+ * read only when a caller names it. A budget of 0 is not a count but the
+ * switch, and fetchLocalRun asks it first.
  */
 async function whisperFile(
   path: string,
@@ -169,7 +170,10 @@ async function whisperFile(
  * Read a video file into `<root>/<key>/` (see localIdentity) — the same run a
  * URL gives — or reuse the run already there, unless `refresh`, or the run
  * was read in another language than `lang` asks. A subtitle file beside the
- * video is read first; whisper transcribes it otherwise. Never throws.
+ * video is read first; whisper transcribes it otherwise. The two are the
+ * `manual-subs` and `whisper` rungs of the ladder, and off when those are
+ * (`<PREFIX>_VIDEO_ENGINES`, `<PREFIX>_WHISPER_MAX=0`): then no command runs.
+ * Never throws.
  *
  * meta.json is written last and records the file (`file`), so localFileOf
  * finds it again for frames. Under NO_WRITE the transcript comes back in
@@ -191,6 +195,15 @@ export async function fetchLocalRun(
     if (kept && existsSync(transcriptPath) && servesLang(kept.meta, opts.lang))
       return { ok: true, id: key, dir, transcript: transcriptPath, reused: true, meta: kept.meta, segments: kept.segments.length };
   }
+  // What may read the file, settled before anything runs on it.
+  const rungs = enabledTranscribers();
+  if (!rungs.length) return { ok: false, id: key, reason: everyRungOff() };
+  const sub = rungs.includes("manual-subs") ? sidecarSubtitle(path, opts.lang) : undefined;
+  if (!sub) {
+    const off = rungs.includes("whisper") ? whisperOff() : `whisper is switched off (${envName("VIDEO_ENGINES")})`;
+    const looked = rungs.includes("manual-subs") ? `no ${opts.lang ? `${opts.lang} ` : ""}subtitle file beside the video, and ` : "";
+    if (off) return { ok: false, id: key, reason: `${looked}${off}` };
+  }
   const probed = await ffprobe(path, run, opts.signal);
   if ("error" in probed) return { ok: false, id: key, reason: probed.error };
   const meta: VideoMeta = {
@@ -209,7 +222,6 @@ export async function fetchLocalRun(
   let segments: VideoSegment[];
   let via: VideoRunMeta["via"];
   let track: string | undefined;
-  const sub = sidecarSubtitle(path, opts.lang);
   if (sub) {
     segments = mergeSegments(parseVtt(readFileSync(sub.file, "utf8")), starts);
     via = "manual-subs";

@@ -478,7 +478,8 @@ ENVIRONMENT
                          manual-subs|auto-subs|whisper, or "none"
   WEBINDEX_WHISPER_MODEL, WEBINDEX_WHISPER_MAX, WEBINDEX_WHISPER_TIMEOUT_MS
                          whisper's model (default small), videos one process may
-                         transcribe (3), one video's budget (1800000)
+                         transcribe (3; 0 is none, files included), one
+                         video's budget (1800000)
   WEBINDEX_YTDLP_ARGS    extra yt-dlp flags on every call: browser cookies, a proxy
   WEBINDEX_VIDEO_DIR     where \`video\` keeps its runs (default <tmp>/webindex-<uid>/video)
   WEBINDEX_OLLAMA        embedding server base URL, or "off"  (default http://localhost:11434)

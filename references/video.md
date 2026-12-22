@@ -59,9 +59,14 @@ whose output passes the quality gate:
   the speaker's words is a misquotation.
 - **Chapters** become `##` headings, and no paragraph straddles a chapter start.
 - **Live streams** are left until they have ended.
-- **Whisper is budgeted**: `WEBINDEX_WHISPER_MAX` videos per process (default 3),
+- **Whisper is budgeted**: `WEBINDEX_WHISPER_MAX` videos per process (default 3;
+  `0` turns it off),
   `WEBINDEX_WHISPER_TIMEOUT_MS` for all of one video (default 30 min). A
   cancelled call kills yt-dlp, ffmpeg and whisper where they stand.
+- **A file on disk** (`fetchLocalRun`) has two of these rungs: the subtitle file
+  beside it (`manual-subs`), then `whisper`. With both off — `none`, or
+  `WEBINDEX_WHISPER_MAX=0` and no subtitle file — no command runs on it. Any
+  other budget does not count files: one is read only when it is named.
 - `WEBINDEX_VIDEO_ENGINES` picks and orders the rungs (`auto-subs,whisper`,
   `none`); `doctor` shows what each will do here and how old yt-dlp is.
 

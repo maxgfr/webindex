@@ -55,6 +55,14 @@ export function whisperBudgetLeft(): number {
   return Math.max(0, envInt("WHISPER_MAX", DEFAULT_MAX) - spent);
 }
 
+/**
+ * Why whisper may not run at all, when `<PREFIX>_WHISPER_MAX` is 0: a budget
+ * of none is the switch, for a file on disk as for a video to download.
+ */
+export function whisperOff(): string | undefined {
+  return envInt("WHISPER_MAX", DEFAULT_MAX) === 0 ? `whisper is switched off (${envName("WHISPER_MAX")}=0)` : undefined;
+}
+
 /** The whisper model to ask for: `<PREFIX>_WHISPER_MODEL`, else `small`. */
 export function whisperModel(): string {
   return env("WHISPER_MODEL") ?? DEFAULT_MODEL;

@@ -308,6 +308,19 @@ describe("transcribeVideo", () => {
     expect(second.reason).toContain("whisper budget is spent (raise WEBINDEX_TEST_WHISPER_MAX)");
   });
 
+  it("downloads nothing for whisper with WHISPER_MAX=0, and says it is off rather than spent", async () => {
+    process.env.WEBINDEX_TEST_WHISPER_MAX = "0";
+    const calls: string[][] = [];
+    const info = { ...INFO, subtitles: {}, automatic_captions: {} };
+    // Said whether or not the tools are there: they are not what is missing.
+    for (const have of [haveAll, haveNone]) {
+      const t = await transcribeVideo(URL, { deps: { run: runner({ info, whisper: talk(130) }, calls), have } });
+      expect(t.reason).toContain("whisper is switched off (WEBINDEX_TEST_WHISPER_MAX=0)");
+      expect(t.reason).not.toContain("raise");
+    }
+    expect(calls).toHaveLength(2); // the two probes
+  });
+
   it("reports the gate's verdict when every rung ran and failed it", async () => {
     const info = { ...INFO, subtitles: { en: [] }, automatic_captions: {} };
     const t = await transcribeVideo(URL, {
