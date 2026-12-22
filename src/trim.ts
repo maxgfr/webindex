@@ -14,3 +14,27 @@ export function trimTrailing(s: string, ch: string): string {
   while (end > 0 && s[end - 1] === ch) end--;
   return s.slice(0, end);
 }
+
+/**
+ * A plain-text body without the blank lines before its first line of text and
+ * after its last — an RFC opens with four, the printed page's top margin.
+ * Everything between, indentation and page breaks included, stays literal, and
+ * so does the newline that ends the last line: that is a terminator, not a line.
+ * Two scans, not a regex: a run of blank lines that ends in text is exactly
+ * what makes an anchored whitespace regex retry from every position.
+ */
+export function trimBlankLines(s: string): string {
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 10) start = i + 1;
+    else if (c !== 32 && c !== 9 && c !== 13) break;
+  }
+  let end = s.length;
+  for (let i = s.length - 1; i >= start; i--) {
+    const c = s.charCodeAt(i);
+    if (c === 10) end = i + 1;
+    else if (c !== 32 && c !== 9 && c !== 13) break;
+  }
+  return start === 0 && end === s.length ? s : s.slice(start, end);
+}

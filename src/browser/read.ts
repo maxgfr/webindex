@@ -38,6 +38,7 @@ import { brand, envInt, envName } from "../brand.js";
 import { type ExtractResult, extractFromHtml } from "../fetch.js";
 import type { CdpHandler } from "./cdp.js";
 import { type Challenge, detectChallenge } from "./challenge.js";
+import { asksForAHuman } from "../human-check.js";
 import { browserDeps, type BrowserDeps } from "./deps.js";
 import { isSameBrowser, type LaunchOptions, socketPath } from "./launch.js";
 import { loopbackSocketUrl } from "./discovery.js";
@@ -287,6 +288,7 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
       finalUrl: first.finalUrl,
       status: code >= 400 ? code : 403,
       extractor: "browser",
+      ...(asksForAHuman(c) ? { humanCheck: { by: c.kind, finalUrl: first.finalUrl, status: code >= 400 ? code : 403, signals: c.signals } } : {}),
       note: `${c.kind} challenge — open it with \`${brand().cli} browser open ${url}\` and let the human solve it`,
     });
     const asIs = challenge?.blocking ? blocked(challenge) : first;

@@ -30,3 +30,6 @@ export const MAX_IDENT = 64;
 export function spentSlackMs(budgetMs: number | undefined): number {
   return budgetMs === undefined ? 0 : Math.min(25, budgetMs / 4);
 }
+
+/** The body cap for a text or JSON response. PDFs and office documents get their own, larger one. */
+export const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
