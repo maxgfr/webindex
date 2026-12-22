@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { brand, env, envInt, envName, MAX_TIMER_MS, userTmpDir } from "./brand.js";
 import { cacheMode, offlineRefusal } from "./cache-mode.js";
@@ -563,6 +563,19 @@ function sweepStaging(staging: string): void {
   }
 }
 
+/**
+ * Make room for a clone where a directory with no `.git` stands: what an
+ * interrupted clone of an older version left — never one in progress, which
+ * lives in staging — or a clone that lost its `.git`. Nothing tells the files
+ * git wrote there from those someone kept beside them, so it is renamed, to a
+ * name that says so and sorts next to the clone, rather than deleted.
+ */
+function setAside(dir: string): void {
+  if (!existsSync(dir) || existsSync(join(dir, ".git"))) return;
+  if (readdirSync(dir).length === 0) rmdirSync(dir);
+  else renameSync(dir, `${dir}.not-a-clone-${randomBytes(4).toString("hex")}`);
+}
+
 async function freshClone(ref: RepoRef, dir: string, branch: string | undefined): Promise<string> {
   if (offlineRemote(ref.cloneUrl)) throw new Error(`offline: ${shownUrl(ref.cloneUrl)} is not in the clone cache, and was not cloned`);
   // Cloned into a staging directory and renamed into place, so `dir` only ever
@@ -603,10 +616,8 @@ async function freshClone(ref: RepoRef, dir: string, branch: string | undefined)
   }
   if (!existsSync(done.tmp) || readdirSync(done.tmp).length === 0) throw new Error(`clone produced an empty tree for ${shownUrl(ref.cloneUrl)}`);
 
-  // A directory with no .git is what an interrupted clone of an older version
-  // left behind — never a clone in progress, which now lives in staging.
-  if (existsSync(dir) && !existsSync(join(dir, ".git"))) rmSync(dir, { recursive: true, force: true });
   try {
+    setAside(dir);
     renameSync(done.tmp, dir);
   } catch (e) {
     discard(done.tmp);

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { brand, envName } from "../src/brand.js";
 import { have, resetHaveCache, sh, shAsync } from "../src/exec.js";
@@ -764,6 +764,33 @@ describe("cloning, against a real local repository", () => {
     writeFileSync(join(dir, "MARKER"), "x");
     expect(await ensureClone(ref)).toBe(dir);
     expect(existsSync(join(dir, "MARKER"))).toBe(true);
+  });
+
+  it("clones again over one that lost its .git, and keeps what was in it under another name", async () => {
+    const ref = resolveRepo(`file://${origin}`);
+    const dir = await ensureClone(ref);
+    writeFileSync(join(dir, "ANSWER.md"), "three hours of notes");
+    rmSync(join(dir, ".git"), { recursive: true });
+    expect(await ensureClone(ref)).toBe(dir);
+    expect(existsSync(join(dir, ".git"))).toBe(true);
+    expect(existsSync(join(dir, "ANSWER.md"))).toBe(false);
+    const beside = readdirSync(cacheDir).filter((n) => n !== ".partial" && n !== basename(dir));
+    expect(beside).toEqual([expect.stringMatching(new RegExp(`^${basename(dir)}\\.not-a-clone-[0-9a-f]{8}$`))]);
+    expect(readFileSync(join(cacheDir, beside[0]!, "ANSWER.md"), "utf8")).toBe("three hours of notes");
+    // An empty directory holds nothing to keep.
+    rmSync(dir, { recursive: true });
+    mkdirSync(dir);
+    expect(await ensureClone(ref)).toBe(dir);
+    expect(readdirSync(cacheDir).filter((n) => n.includes(".not-a-clone-"))).toHaveLength(1);
+  });
+
+  it("leaves a damaged clone where it is when the new one cannot be made", async () => {
+    const ref = resolveRepo(`file://${origin}`);
+    const dir = await ensureClone(ref);
+    rmSync(join(dir, ".git"), { recursive: true });
+    rmSync(origin, { recursive: true });
+    await expect(ensureClone(ref)).rejects.toThrow(/git clone failed/);
+    expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("# fixture\n");
   });
 
   it("leaves a clone that already has everything alone", async () => {
