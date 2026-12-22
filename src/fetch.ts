@@ -45,6 +45,7 @@ import { knownVideo, transcribeVideo, transcriptMarkdown } from "./video.js";
 import { type BrowserFetchMode, browserFetchModeFor, type HumanHandoff, type HumanOutcome, humanWall, worthRendering } from "./browser/mode.js";
 import { challengePage, looksLikeJunkExtraction, readFellShort } from "./junk.js";
 import { challengeUrl, usefulChars } from "./walls.js";
+import { type ReadObstacle, readObstacle, signInPage, unknownDoi } from "./obstacle.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
 import { declaresPaidContent } from "./structured.js";
 import { trimBlankLines } from "./trim.js";
@@ -1313,6 +1314,12 @@ export interface ExtractResult {
    * status, which is the check's.
    */
   humanCheck?: HumanCheck;
+  /**
+   * What stood between this read and the page, when something lasting did: a
+   * human check, a sign-in, a paywall, a dead link, or a refusal nobody
+   * explained. The one field to branch on (see readObstacle).
+   */
+  obstacle?: ReadObstacle;
   /** The text was brought by the host (readHostPage), not fetched by this engine. */
   provided?: ProvidedBy;
   /** Document type detected from the URL or response, independent of converter. */
@@ -1548,24 +1555,51 @@ export async function fetchAndExtract(
   const handoff = (got: { handoff?: HumanOutcome }) => (got.handoff ? { handoff: got.handoff } : {});
   if (browser === "always") {
     const got = await renderInBrowser(url, opts);
-    if (got.result) return got.result;
-    const res = await readWithoutBrowser(url, opts, wantsPdf, wantsDoc, { page: false });
+    if (got.result) return named(url, got.result, opts);
+    const res = await named(url, await readWithoutBrowser(url, opts, wantsPdf, wantsDoc, { page: false }), opts);
     return { ...res, note: [`${got.note}; read without it.`, got.detail, res.note].filter(Boolean).join(" "), ...handoff(got) };
   }
   const seen = { page: false };
-  const res = await readWithoutBrowser(url, opts, wantsPdf, wantsDoc, seen);
+  const res = await named(url, await readWithoutBrowser(url, opts, wantsPdf, wantsDoc, seen), opts);
+  // Known to be no page at all: a browser would show the same check, and a person would be asked to pass it for nothing.
+  if (res.obstacle?.kind === "dead") return res;
   const walled = opts.human && res.status >= 200 && res.status < 300 ? humanWall(res.text) : undefined;
   const why = browser === "fallback" && seen.page && !opts.signal?.aborted ? (worthRendering(res) ?? (walled ? `read a ${walled}` : undefined)) : undefined;
   if (!why) return res;
   const got = await renderInBrowser(url, opts);
   // The browser's read, unless it is no better: empty, or a challenge it was not let through.
   if (got.result?.text.trim())
-    return { ...got.result, note: [`Read ${url} in the browser: the built-in fetch ${why}.`, got.result.note].filter(Boolean).join(" ") };
+    return { ...(await named(url, got.result, opts)), note: [`Read ${url} in the browser: the built-in fetch ${why}.`, got.result.note].filter(Boolean).join(" ") };
+  // The browser may have found out what the plain refusal was.
+  const seenByBrowser = got.result && res.obstacle?.kind !== "check" ? readObstacle(got.result) : undefined;
   return {
     ...res,
+    ...(seenByBrowser?.kind === "check" ? { obstacle: seenByBrowser, humanCheck: got.result?.humanCheck } : {}),
     note: [res.note, got.result ? got.result.note : `${got.note}.`, got.detail].filter(Boolean).join(" ") || undefined,
     ...handoff(got.result ?? got),
   };
+}
+
+/**
+ * A read with its obstacle named. A check or a bare refusal on an address made
+ * of a DOI is looked up first: one the registry does not know is a dead link
+ * behind a site that answers everybody the same, and is reported as that.
+ */
+async function named(url: string, res: ExtractResult, opts: FetchOptions): Promise<ExtractResult> {
+  const obstacle = readObstacle(res);
+  if (!obstacle) return res;
+  if ((obstacle.kind === "check" || obstacle.kind === "refused") && !res.text.trim()) {
+    const doi = await unknownDoi(url, opts);
+    if (doi) {
+      const { humanCheck: _check, ...read } = res;
+      return {
+        ...read,
+        note: `${url} is a dead link: no such DOI is registered (${doi}). Its site answered with status ${res.status}, as it does for every address.`,
+        obstacle: { ...obstacle, kind: "dead", signals: [...obstacle.signals, "DOI not registered"] },
+      };
+    }
+  }
+  return { ...res, obstacle };
 }
 
 type FetchOptions = NonNullable<Parameters<typeof fetchAndExtract>[1]>;
@@ -1759,6 +1793,7 @@ async function readNatively(
   if (res.status === 304) {
     return { text: "", finalUrl: res.url, status: 304, etag: res.etag ?? opts.headers?.["if-none-match"], lastModified: res.lastModified };
   }
+  const door = signInPage(url, res);
   if (!res.ok) {
     // A 2xx refused unread is a document or media declared over its cap
     // (httpGet): not a page, and nothing a browser would read better.
@@ -1769,7 +1804,8 @@ async function readNatively(
       text: "",
       finalUrl: res.url,
       status: res.status,
-      note: `Could not fetch ${url} (${why}).`,
+      note: `Could not fetch ${url} (${why}).${door ? " It asks for an account." : ""}`,
+      ...(door ? { obstacle: door } : {}),
       ...(res.rateLimited ? { rateLimited: true } : {}),
       ...(res.retryAfterMs !== undefined ? { retryAfterMs: res.retryAfterMs } : {}),
     };
@@ -1903,13 +1939,15 @@ async function readNatively(
       : undefined;
   const paid =
     extracted.paywalled && extracted.text ? `${url} declares itself paid content, so this text may be only the part shown before its paywall.` : undefined;
+  const led = isHtml && door ? `${url} led to a sign-in page (${res.url}): this is that page's text, not the one asked for.` : undefined;
   const { paywalled, ...read } = extracted;
   return {
     ...read,
     ...(paywalled ? { paywalled } : {}),
     finalUrl: res.url,
     status: res.status,
-    note: [firecrawlNote, notDocument, cut, blank, paid].filter(Boolean).join(" ") || undefined,
+    note: [firecrawlNote, notDocument, cut, blank, led, paid].filter(Boolean).join(" ") || undefined,
+    ...(led ? { obstacle: door } : {}),
     ...(res.truncated ? { truncated: true } : {}),
     ...validators,
   };

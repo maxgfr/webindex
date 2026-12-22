@@ -2384,6 +2384,7 @@ async function dispatch(argv: string[]): Promise<void> {
       cached: r.cached === true,
       chars: r.text.length,
       note: r.note,
+      ...(r.obstacle ? { obstacle: r.obstacle } : {}),
       ...(r.humanCheck ? { humanCheck: r.humanCheck } : {}),
       ...(r.provided ? { provided: r.provided } : {}),
       ...(r.paywalled ? { paywalled: true } : {}),

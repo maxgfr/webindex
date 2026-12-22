@@ -134,6 +134,8 @@ export * from "./walls.js";
 // detectHumanCheck tells a check from a page whatever its status; readHostPage
 // takes the page's text from the agent running this engine, cleaned and marked.
 export { detectHumanCheck, type HumanCheck, type HumanCheckInput, type HumanCheckVendor } from "./human-check.js";
+// Why a read did not bring the page, as one field: check, sign-in, paywall, dead or refused.
+export { type ObstacleInput, readObstacle, type ReadObstacle, type ReadObstacleKind } from "./obstacle.js";
 export { type HostPage, type HostPageOptions, type ProvidedBy, readHostPage } from "./host-page.js";
 
 // ── Is this URL worth citing, and where does its text live? ─────────────────

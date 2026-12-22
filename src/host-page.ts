@@ -9,6 +9,7 @@
 
 import { extractFromHtml, type ExtractResult, firecrawlText } from "./fetch.js";
 import { detectHumanCheck, humanCheckNote } from "./human-check.js";
+import { readObstacle } from "./obstacle.js";
 import { DEFAULT_MAX_RESPONSE_BYTES } from "./shared.js";
 import { trimBlankLines } from "./trim.js";
 
@@ -80,7 +81,8 @@ export function readHostPage(page: HostPage, opts: HostPageOptions = {}): Extrac
   const type = page.contentType ?? (HTML_START.test(raw) ? "text/html" : "text/plain");
   const check = detectHumanCheck({ url: finalUrl, status: 200, body: raw, contentType: type });
   if (check) {
-    return { text: "", finalUrl, status: 200, humanCheck: check, note: humanCheckNote(`${by} was stopped too at ${finalUrl}`, check) };
+    const stopped = { finalUrl, status: 200, humanCheck: check };
+    return { text: "", ...stopped, obstacle: readObstacle(stopped), note: humanCheckNote(`${by} was stopped too at ${finalUrl}`, check) };
   }
   // A NUL is a cut-off binary or a hostile byte: never text, and it ends strings elsewhere.
   const clean = raw.split("\u0000").join("");
