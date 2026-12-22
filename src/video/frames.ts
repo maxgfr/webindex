@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { isNoWrite, writeArtifact, writeFileAtomic } from "../no-write.js";
+import { allOrNothing, isNoWrite, writeArtifact } from "../no-write.js";
 import { withRunLock } from "../run-lock.js";
 import { alignFrames, framesMarkdown, type FrameKind, type VideoFrame } from "./align.js";
 import { DHASH_SAME, dhashStream, hamming } from "./dhash.js";
@@ -120,11 +120,6 @@ function replaceFrames(runDir: string, staged: string, files: string[], describe
   const earlier = earlierFrames(runDir);
   const taken = files.find((f) => lstat(join(runDir, f)) && !earlier.includes(f));
   if (taken) throw new Error(`${join(runDir, taken)} is already there, and no extraction listed it: move it away first`);
-  const described = ["frames.json", "FRAMES.md"].map((name) => {
-    const path = join(runDir, name);
-    const was = lstat(path);
-    return { path, there: was !== undefined, content: was?.isFile() ? readFileSync(path) : undefined };
-  });
 
   const own = `${framesDir}.${process.pid}.${randomUUID()}`;
   const incoming = `${own}.new`;
@@ -146,16 +141,12 @@ function replaceFrames(runDir: string, staged: string, files: string[], describe
       renameSync(join(incoming, basename(f)), join(runDir, f));
       placed.push(f);
     }
-    describe();
+    allOrNothing([join(runDir, "frames.json"), join(runDir, "FRAMES.md")], describe);
   } catch (e) {
     keepAside = true;
     try {
       for (const f of placed) rmSync(join(runDir, f), { force: true });
       for (const f of moved) renameSync(join(aside, basename(f)), join(runDir, f));
-      for (const d of described) {
-        if (d.content !== undefined) writeFileAtomic(d.path, d.content);
-        else if (!d.there) rmSync(d.path, { force: true });
-      }
       if (!existed) rmSync(framesDir, { recursive: true, force: true });
       keepAside = false;
     } catch {

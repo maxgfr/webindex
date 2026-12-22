@@ -44,6 +44,7 @@ export {
   listVideoRuns,
   readVideoRun,
   searchVideoRuns,
+  unreadInCorpus,
   videoRoot,
   type VideoHit,
   type VideoRunMeta,

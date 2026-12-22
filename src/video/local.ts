@@ -3,11 +3,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { envInt, envName } from "../brand.js";
-import { ensureDir, isNoWrite, writeArtifact } from "../no-write.js";
+import { isNoWrite } from "../no-write.js";
 import { extractFrames, type FrameEffort, type FramesResult } from "./frames.js";
 import { assessTranscript, enabledTranscribers, everyRungOff, videoDeps, type VideoDeps, type VideoTranscript } from "./ladder.js";
 import { transcriptMarkdown } from "./markdown.js";
-import { readVideoRun, servesLang, type VideoRunMeta, type VideoRunResult } from "./run.js";
+import { readVideoRun, servesLang, type VideoRunMeta, type VideoRunResult, withOlderRun, writeRun } from "./run.js";
 import { mergeSegments, parseVtt, type VideoSegment } from "./vtt.js";
 import { DEFAULT_TIMEOUT_MS, PYAV_PIN, whisperEnv, whisperLanguage, whisperModel, whisperOff, whisperSegments } from "./whisper.js";
 import { type VideoChapter, type VideoMeta, type VideoRunner, withTempDir } from "./ytdlp.js";
@@ -190,13 +190,22 @@ async function whisperFile(
  *
  * meta.json is written last and records the file (`file`), so localFileOf
  * finds it again for frames. Under NO_WRITE the transcript comes back in
- * `markdown` and nothing is written.
+ * `markdown` and nothing is written. A refresh that fails leaves the run there
+ * was, and says so (see fetchVideoRun).
  */
-export async function fetchLocalRun(
-  file: string,
-  root: string,
-  opts: { refresh?: boolean; lang?: string; deps?: Partial<VideoDeps>; signal?: AbortSignal } = {},
-): Promise<VideoRunResult> {
+export async function fetchLocalRun(file: string, root: string, opts: LocalRunOptions = {}): Promise<VideoRunResult> {
+  const r = await readLocalRun(file, root, opts);
+  return !r.ok && r.id && opts.refresh ? withOlderRun(r, join(root, r.id)) : r;
+}
+
+interface LocalRunOptions {
+  refresh?: boolean;
+  lang?: string;
+  deps?: Partial<VideoDeps>;
+  signal?: AbortSignal;
+}
+
+async function readLocalRun(file: string, root: string, opts: LocalRunOptions): Promise<VideoRunResult> {
   const path = resolve(file);
   const { key, title, youtubeId } = localIdentity(path);
   if (!isLocalVideo(path)) return { ok: false, id: key, reason: `no video file at ${path}` };
@@ -260,10 +269,7 @@ export async function fetchLocalRun(
   const done = { ok: true as const, id: key, dir, transcript: transcriptPath, reused: false, meta: runMeta, segments: segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    ensureDir(dir);
-    writeArtifact(join(dir, "segments.json"), `${JSON.stringify(segments, null, 1)}\n`);
-    writeArtifact(transcriptPath, markdown);
-    writeArtifact(join(dir, "meta.json"), `${JSON.stringify(runMeta, null, 2)}\n`);
+    writeRun(dir, segments, markdown, runMeta);
   } catch (e) {
     return { ok: false, id: key, reason: `cannot write the run in ${dir}: ${(e as Error).message}` };
   }

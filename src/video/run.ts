@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { env, envName, userTmpDir } from "../brand.js";
-import { ensureDir, isNoWrite, writeArtifact } from "../no-write.js";
+import { allOrNothing, ensureDir, isNoWrite, writeArtifact } from "../no-write.js";
 import { openPrivateTmpDir } from "../private-dir.js";
 import { redactUrls } from "../redact.js";
 import { bm25Score, buildBm25Index, type Bm25Doc } from "../rank.js";
@@ -60,7 +60,13 @@ export type VideoRunResult =
       /** The transcript itself, when nothing was written (NO_WRITE): `transcript` then names a file that does not exist. */
       markdown?: string;
     }
-  | { ok: false; id?: string; reason: string };
+  | {
+      ok: false;
+      id?: string;
+      reason: string;
+      /** A refresh failed, and the run read before it is still there: what searches and frames go on using, as old as its `fetchedAt`. */
+      older?: { dir: string; transcript: string; meta: VideoRunMeta; segments: number };
+    };
 
 const baseLang = (tag: string) =>
   tag
@@ -94,6 +100,36 @@ export function readVideoRun(dir: string): { meta: VideoRunMeta; segments: Video
   return { meta: webpageUrl && webpageUrl !== meta.webpageUrl ? { ...meta, webpageUrl, signed: true } : meta, segments };
 }
 
+/** Write a run's three files, meta.json last; when one cannot be, the run that was there is left whole. */
+export function writeRun(dir: string, segments: VideoSegment[], markdown: string, meta: VideoRunMeta): void {
+  ensureDir(dir);
+  const [segmentsPath, transcriptPath, metaPath] = ["segments.json", "TRANSCRIPT.md", "meta.json"].map((f) => join(dir, f)) as [string, string, string];
+  allOrNothing([segmentsPath, transcriptPath, metaPath], () => {
+    writeArtifact(segmentsPath, `${JSON.stringify(segments, null, 1)}\n`);
+    writeArtifact(transcriptPath, markdown);
+    writeArtifact(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+  });
+}
+
+/** The day a run was read, for a reader. */
+export const readOn = (meta: VideoRunMeta): string => (typeof meta.fetchedAt === "string" ? meta.fetchedAt.slice(0, 10) : "a day it does not say");
+
+/**
+ * What a failed refresh answers: why, and that the run in `dir`, read earlier,
+ * is what is left to use. Unchanged when there is no such run.
+ */
+export function withOlderRun(r: VideoRunResult, dir: string | undefined): VideoRunResult {
+  if (r.ok || !dir) return r;
+  const run = readVideoRun(dir);
+  const transcript = join(dir, "TRANSCRIPT.md");
+  if (!run || !existsSync(transcript)) return r;
+  return {
+    ...r,
+    reason: `${r.reason} — the refresh failed; what is kept is the older copy, read on ${readOn(run.meta)}`,
+    older: { dir, transcript, meta: run.meta, segments: run.segments.length },
+  };
+}
+
 /**
  * Read a video into `<root>/<key>/` — the YouTube id, else `<site>-<id>` —
  * or reuse the run already there —
@@ -105,8 +141,21 @@ export function readVideoRun(dir: string): { meta: VideoRunMeta; segments: Video
  * one. Under NO_WRITE nothing is written, and nothing is collected either —
  * the transcript comes back in `markdown`: a long-lived MCP server would
  * otherwise keep every transcript it ever read in memory.
+ *
+ * A refresh that fails deletes nothing: the run read earlier stays, and comes
+ * back in `older` with its date in the reason.
  */
 export async function fetchVideoRun(url: string, root: string, opts: VideoLadderOptions & { refresh?: boolean } = {}): Promise<VideoRunResult> {
+  const r = await readRun(url, root, opts);
+  if (r.ok || !opts.refresh) return r;
+  if (r.id) return withOlderRun(r, join(root, r.id));
+  // The page was never reached to say which run it is: the one read from it says so.
+  const page = videoSource(url, { anySite: true })?.url;
+  return withOlderRun(r, page && listVideoRuns(root).find((run) => run.meta.webpageUrl === redactUrls(page))?.dir);
+}
+
+/** fetchVideoRun, without what is left of an earlier read when a refresh fails: a corpus says of each video what this read gave. */
+export async function readRun(url: string, root: string, opts: VideoLadderOptions & { refresh?: boolean } = {}): Promise<VideoRunResult> {
   const source = videoSource(url, { anySite: !opts.knownHostsOnly });
   if (!source) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}` };
   const kept = (key: string): VideoRunResult | undefined => {
@@ -146,10 +195,7 @@ export async function fetchVideoRun(url: string, root: string, opts: VideoLadder
   const done = { ok: true as const, id, dir, transcript: transcriptPath, reused: false, meta, segments: t.segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    ensureDir(dir);
-    writeArtifact(join(dir, "segments.json"), `${JSON.stringify(t.segments, null, 1)}\n`);
-    writeArtifact(transcriptPath, markdown);
-    writeArtifact(join(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
+    writeRun(dir, t.segments, markdown, meta);
   } catch (e) {
     return { ok: false, id, reason: `cannot write the run in ${dir}: ${(e as Error).message}` };
   }
@@ -231,6 +277,23 @@ export function corpusLabels(dir: string): Map<string, string> {
   return out;
 }
 
+/**
+ * The runs under `dir` that its last corpus could not read, by id, with the
+ * reason. A transcript left there by an earlier read says nothing of what the
+ * video holds now; one read since that corpus was written does.
+ */
+export function unreadInCorpus(dir: string): Map<string, string> {
+  const c = readJson<{ createdAt?: unknown; videos?: ({ id?: unknown; reason?: unknown } | null)[] }>(join(dir, "corpus.json"));
+  const out = new Map<string, string>();
+  for (const v of Array.isArray(c?.videos) ? c.videos : []) {
+    if (typeof v?.id !== "string" || typeof v.reason !== "string") continue;
+    const readAt = Date.parse(String(readJson<{ fetchedAt?: unknown }>(join(dir, v.id, "meta.json"))?.fetchedAt));
+    // NaN, when either date is missing, is later than nothing.
+    if (!(readAt > Date.parse(String(c!.createdAt)))) out.set(v.id, v.reason);
+  }
+  return out;
+}
+
 // The latest chapter that has started by `t`, whatever order meta.json lists them in.
 const chapterAt = (chapters: VideoChapter[], t: number) => [...chapters].sort((a, b) => b.start - a.start).find((c) => c.start <= t + 0.5)?.title;
 
@@ -238,14 +301,17 @@ const chapterAt = (chapters: VideoChapter[], t: number) => [...chapters].sort((a
  * Search the transcripts under `dir` — one run, or every run in it — for a
  * question: ~45 s passages ranked by BM25F, chapter titles weighted as
  * headings. Each hit is labelled with its video's V# when `dir` is a corpus
- * (see fetchVideoCorpus), or `labels` says so; with its id otherwise.
+ * (see fetchVideoCorpus), or `labels` says so; with its id otherwise. A video
+ * the corpus could not read answers nothing (see unreadInCorpus).
  */
 export function searchVideoRuns(dir: string, query: string, opts: { limit?: number; labels?: Map<string, string> } = {}): VideoHit[] {
   const labels = opts.labels ?? corpusLabels(dir);
   const docs: (Bm25Doc & { parts: VideoSegment[]; meta: VideoRunMeta; key: string; chapter?: string })[] = [];
+  const unread = unreadInCorpus(dir);
   for (const run of listVideoRuns(dir)) {
     const { meta } = run;
     const key = meta.key ?? meta.id;
+    if (unread.has(key)) continue;
     for (const parts of passageGroups(
       run.segments,
       (meta.chapters ?? []).map((c) => c.start).sort((a, b) => a - b),

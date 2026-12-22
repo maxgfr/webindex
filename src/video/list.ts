@@ -4,7 +4,7 @@ import { mapLimit } from "../pool.js";
 import { redactUrls } from "../redact.js";
 import { videoDeps, type VideoDeps, type VideoLadderOptions } from "./ladder.js";
 import { formatStamp } from "./markdown.js";
-import { fetchVideoRun } from "./run.js";
+import { readRun } from "./run.js";
 import { knownVideo, youtubeListKind, youtubeVideoId } from "./url.js";
 import { classifyYtdlpError, runYtdlp, siteOfUrl, str } from "./ytdlp.js";
 
@@ -108,7 +108,18 @@ export interface VideoCorpus {
   videos: CorpusVideo[];
 }
 
-export type CorpusResult = { ok: true; dir: string; corpus: string; videos: CorpusVideo[]; title?: string } | { ok: false; reason: string };
+export type CorpusResult =
+  | {
+      ok: true;
+      dir: string;
+      corpus: string;
+      videos: CorpusVideo[];
+      title?: string;
+      /** How many of the listed videos could not be read; each says why. */
+      unread?: number;
+    }
+  /** When no listed video could be read, the corpus is written all the same, and named here with its rows. */
+  | { ok: false; reason: string; dir?: string; corpus?: string; videos?: CorpusVideo[]; title?: string };
 
 /** CORPUS.md: the V1…Vn table an answer cites from. */
 export function corpusMarkdown(c: VideoCorpus, root: string): string {
@@ -142,7 +153,8 @@ export function corpusMarkdown(c: VideoCorpus, root: string): string {
  * Read a playlist or channel into `root`: every listed video kept as its own
  * run (an existing one reused), then CORPUS.md and corpus.json naming them
  * V1…Vn in listing order. A video that cannot be read keeps its label, with
- * the reason, so the numbering never shifts under an answer.
+ * the reason, so the numbering never shifts under an answer; when that is all
+ * of them the result is not `ok`.
  */
 export async function fetchVideoCorpus(
   url: string,
@@ -157,7 +169,7 @@ export async function fetchVideoCorpus(
   if (!listed.videos.length) return { ok: false, reason: `no videos listed at ${redactUrls(url)}` };
   let done = 0;
   const videos = await mapLimit(listed.videos, CORPUS_CONCURRENCY, async (v, i): Promise<CorpusVideo> => {
-    const r = await fetchVideoRun(v.url, root, { ...opts });
+    const r = await readRun(v.url, root, { ...opts });
     // The video's own title: a flat listing may carry a machine-translated one.
     opts.onVideo?.(++done, listed.videos.length, r.ok ? r.meta.title : v.title);
     // `id` is the run's key — the directory CORPUS.md points at, and check resolves V# through.
@@ -180,5 +192,8 @@ export async function fetchVideoCorpus(
   } catch (e) {
     return { ok: false, reason: `cannot write the corpus in ${root}: ${(e as Error).message}` };
   }
-  return { ok: true, dir: root, corpus: path, videos, ...(listed.title ? { title: listed.title } : {}) };
+  const written = { dir: root, corpus: path, videos, ...(listed.title ? { title: listed.title } : {}) };
+  const unread = videos.filter((v) => !v.dir).length;
+  if (unread === videos.length) return { ok: false, reason: "none of the listed videos had a transcript", ...written };
+  return { ok: true, ...written, unread };
 }

@@ -99,7 +99,9 @@ Nothing throws. Each failure comes back as a note saying which:
 - `meta.json` — title, channel, date, duration, chapters, tracks, the rung, when.
 
 A second `fetch` of the same video runs no yt-dlp at all (`--refresh` to read it
-again). `webindex video search <question>` then ranks ~45 s passages of every
+again). A refresh that fails exits 1 and loses nothing: the reason ends with
+`the refresh failed; what is kept is the older copy, read on <date>`, its path is
+printed (over MCP, its text, marked `NOT refreshed`), and searches still use it. `webindex video search <question>` then ranks ~45 s passages of every
 kept video with BM25F and prints each with its stamp and a link that opens the
 video there — the way to answer a follow-up question without reading the video
 again. The directory is `--out`, else `WEBINDEX_VIDEO_DIR`, else
@@ -141,7 +143,10 @@ refusal, and so is a `frames` that is a link. When it fails, the earlier frames,
 (a channel's `/videos` tab when the URL names none) without reading them, then
 reads each as its own run, two at a time, and writes `CORPUS.md` and
 `corpus.json` naming them `V1`…`Vn` in listing order. A video that cannot be read
-keeps its label with the reason, so the numbering never shifts under an answer.
+keeps its label with the reason, so the numbering never shifts under an answer;
+a search of the directory then skips the transcript an earlier read left of it,
+until the video is read by itself again. A list of which no video could be read
+is a failure (exit 1).
 `video search` on that directory labels its hits `V1`…`Vn`.
 
 ## Over MCP

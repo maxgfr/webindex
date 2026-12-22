@@ -2121,7 +2121,11 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
           signal,
           knownHostsOnly: guarded,
         });
-        if (!r.ok) throw new ToolError(`No transcript for ${redactUrls(url)}: ${r.reason}.`);
+        if (!r.ok) {
+          if (!r.older) throw new ToolError(`No transcript for ${redactUrls(url)}: ${r.reason}.`);
+          const { dir: kept, transcript, meta } = r.older;
+          return { text: `${readFileSync(transcript, "utf8")}\n---\nrun: ${kept}\nvia: ${meta.via} (NOT refreshed: ${r.reason})` };
+        }
         const text = r.markdown ?? readFileSync(r.transcript, "utf8");
         return { text: `${text}\n---\nrun: ${r.dir}\nvia: ${r.meta.via}${r.reused ? " (already on disk)" : ""}` };
       }
@@ -2154,8 +2158,8 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
           knownHostsOnly: guarded,
           onVideo: (done, total, title) => ctx?.progress(done, total, title),
         });
-        if (!r.ok) throw new ToolError(r.reason);
-        return { text: JSON.stringify({ corpus: r.corpus, title: r.title, videos: r.videos }, null, 2) };
+        if (!r.ok) throw new ToolError([r.reason, ...(r.videos ?? []).map((v) => `${v.label} ${v.title}: ${v.reason}`)].join("\n"));
+        return { text: JSON.stringify({ corpus: r.corpus, title: r.title, videos: r.videos, ...(r.unread ? { unread: r.unread } : {}) }, null, 2) };
       }
       throw new ToolError(`unknown tool: ${name}`);
     },
@@ -2953,6 +2957,9 @@ async function dispatch(argv: string[]): Promise<void> {
       const r = await fetchVideoRun(url, root, { refresh: argBool(args, "refresh"), lang: argValue(args, "lang") });
       if (!r.ok) {
         if (asJson) process.stdout.write(jsonLine(r));
+        // The older copy is still what there is to read: named, or printed where
+        // a transcript is, and stderr says that it is not the one asked for.
+        else if (r.older) process.stdout.write(isNoWrite() ? readFileSync(r.older.transcript, "utf8") : `${r.older.transcript}\n`);
         failAfterOutput(`no transcript for ${redactUrls(url)}: ${r.reason}`);
         return;
       }
@@ -2981,13 +2988,13 @@ async function dispatch(argv: string[]): Promise<void> {
         lang: argValue(args, "lang"),
         onVideo: (done, total, title) => process.stderr.write(`  [${done}/${total}] ${title}\n`),
       });
-      if (!r.ok) fail(r.reason);
+      if (!r.ok && !r.videos) fail(r.reason);
       if (asJson) process.stdout.write(jsonLine(r));
       else {
-        const rows = r.videos.map((v) => `  ${v.label.padEnd(4)}${v.dir ? `${v.via?.padEnd(12)}${v.title}` : `not read — ${v.reason}`}`);
+        const rows = r.videos!.map((v) => `  ${v.label.padEnd(4)}${v.dir ? `${v.via?.padEnd(12)}${v.title}` : `not read — ${v.reason}`}`);
         process.stdout.write(`${r.corpus}\n${rows.join("\n")}\n`);
       }
-      if (!r.videos.some((v) => v.dir)) failAfterOutput("none of the listed videos had a transcript");
+      if (!r.ok) failAfterOutput(r.reason);
       return;
     }
 
