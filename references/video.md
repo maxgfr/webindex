@@ -116,6 +116,11 @@ was said from 5 s before it to 10 s after — a slide appears as the speaker sta
 on it — and `frames.json` holds the same as data. Read the images: slides, code
 and diagrams are evidence the transcript does not carry.
 
+A second extraction replaces the frames `frames.json` lists, and nothing else:
+your own files in `frames/` stay, a file already under a name it needs is a
+refusal, and so is a `frames` that is a link. When it fails, the earlier frames,
+`frames.json` and `FRAMES.md` are put back as they were.
+
 ## Several videos
 
 `webindex video list <playlist|channel> [--limit n]` lists the first `n` videos

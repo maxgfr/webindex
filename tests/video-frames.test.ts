@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -308,17 +308,86 @@ describe("extractFrames", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("removes its half-swapped frames when the swap fails", async () => {
     const run = await fetchVideoRun("https://youtu.be/jNQXAC9IVRw", root);
     if (!run.ok) throw new Error(run.reason);
-    // An old frames/ that cannot be removed: the swap fails after the new set was copied in.
-    const locked = join(run.dir, "frames", "locked");
-    mkdirSync(locked, { recursive: true });
+    // A frames/ nothing can be added to: the swap fails after the new set was copied in.
+    const locked = join(run.dir, "frames");
+    mkdirSync(locked);
     writeFileSync(join(locked, "x.jpg"), "old");
     chmodSync(locked, 0o500);
     try {
       expect(await extractFrames(run.dir)).toMatchObject({ ok: false, reason: expect.stringContaining("cannot write the frames") });
-      expect(readdirSync(run.dir).filter((n) => n.endsWith(".new"))).toEqual([]);
+      expect(readdirSync(run.dir).filter((n) => /\.(?:new|old)$/.test(n))).toEqual([]);
     } finally {
       chmodSync(locked, 0o700);
     }
+  });
+
+  const contents = (dir: string): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((e) => e.isFile())
+        .map((e) => [join(e.parentPath, e.name).slice(dir.length + 1), readFileSync(join(e.parentPath, e.name), "utf8")]),
+    );
+
+  it("replaces only the frames it wrote, and leaves whatever else is kept beside them", async () => {
+    const run = await fetchVideoRun("https://youtu.be/jNQXAC9IVRw", root);
+    if (!run.ok) throw new Error(run.reason);
+    const first = await extractFrames(run.dir, { effort: "low" });
+    if (!first.ok) throw new Error(first.reason);
+    expect(first.frames).toHaveLength(5);
+    const mine = { "frames/notes.txt": "mine", "frames/annotated/0001_00-13.jpg": "drawn on", "frames/my shot.jpg": "taken by hand" };
+    mkdirSync(join(run.dir, "frames", "annotated"));
+    for (const [f, text] of Object.entries(mine)) writeFileSync(join(run.dir, f), text);
+    // A frames.json that names one of them does not make it ours.
+    writeFileSync(join(run.dir, "frames.json"), JSON.stringify([...first.frames, { file: "frames/my shot.jpg" }, { file: "../meta.json" }, null]));
+    // One chapter instead of two: fewer frames than the first time.
+    writeFileSync(join(run.dir, "meta.json"), JSON.stringify({ ...run.meta, chapters: [{ start: 100, end: 300, title: "Elephants" }] }));
+    const second = await extractFrames(run.dir);
+    if (!second.ok) throw new Error(second.reason);
+    expect(second.frames).toHaveLength(3);
+    const kept = Object.keys(contents(run.dir)).filter((f) => f.startsWith("frames/"));
+    expect(kept.sort()).toEqual([...Object.keys(mine), ...second.frames.map((f) => f.file)].sort());
+    for (const [f, text] of Object.entries(mine)) expect(readFileSync(join(run.dir, f), "utf8")).toBe(text);
+    expect(readdirSync(run.dir).filter((n) => /\.(?:new|old)$/.test(n))).toEqual([]);
+  });
+
+  it("gives back the earlier set, byte for byte, when the new one cannot be described", async () => {
+    const run = await fetchVideoRun("https://youtu.be/jNQXAC9IVRw", root);
+    if (!run.ok) throw new Error(run.reason);
+    expect((await extractFrames(run.dir, { effort: "low" })).ok).toBe(true);
+    // FRAMES.md cannot be written: a directory is in its place.
+    rmSync(join(run.dir, "FRAMES.md"));
+    mkdirSync(join(run.dir, "FRAMES.md"));
+    writeFileSync(join(run.dir, "FRAMES.md", "kept"), "");
+    for (const f of readdirSync(join(run.dir, "frames"))) writeFileSync(join(run.dir, "frames", f), `first ${f}`);
+    writeFileSync(join(run.dir, "meta.json"), JSON.stringify({ ...run.meta, chapters: [] }));
+    const before = contents(run.dir);
+    expect(await extractFrames(run.dir)).toMatchObject({ ok: false, reason: expect.stringContaining("cannot write the frames") });
+    expect(contents(run.dir)).toEqual(before);
+  });
+
+  it("overwrites no file of the same name that no extraction listed", async () => {
+    const run = await fetchVideoRun("https://youtu.be/jNQXAC9IVRw", root);
+    if (!run.ok) throw new Error(run.reason);
+    const first = await extractFrames(run.dir);
+    if (!first.ok) throw new Error(first.reason);
+    rmSync(join(run.dir, "frames.json"));
+    const before = contents(run.dir);
+    expect(await extractFrames(run.dir)).toMatchObject({ ok: false, reason: expect.stringContaining("no extraction listed it") });
+    expect(contents(run.dir)).toEqual(before);
+  });
+
+  it.skipIf(process.platform === "win32")("neither writes nor deletes through a frames/ that is a link", async () => {
+    const run = await fetchVideoRun("https://youtu.be/jNQXAC9IVRw", root);
+    if (!run.ok) throw new Error(run.reason);
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, "photo.jpg"), "mine");
+    symlinkSync(elsewhere, join(run.dir, "frames"));
+    calls.length = 0;
+    expect(await extractFrames(run.dir)).toMatchObject({ ok: false, reason: expect.stringContaining("is a link") });
+    expect(calls).toEqual([]); // said before anything is downloaded
+    expect(contents(elsewhere)).toEqual({ "photo.jpg": "mine" });
+    expect(lstatSync(join(run.dir, "frames")).isSymbolicLink()).toBe(true);
   });
 
   it("runs two extractions of the same video one after the other", async () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { isNoWrite, writeArtifact } from "../no-write.js";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { isNoWrite, writeArtifact, writeFileAtomic } from "../no-write.js";
 import { withRunLock } from "../run-lock.js";
 import { alignFrames, framesMarkdown, type FrameKind, type VideoFrame } from "./align.js";
 import { DHASH_SAME, dhashStream, hamming } from "./dhash.js";
@@ -81,6 +81,92 @@ interface Candidate {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const fileStamp = (t: number) => formatStamp(t).replace(/:/g, "-");
+/** The names this module gives a frame, and no other: see `placed` below. */
+const FRAME_FILE = /^frames\/\d{4,}_(?:\d+-)?\d{2}-\d{2}\.jpg$/;
+
+const lstat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
+
+/** The frames an earlier extraction wrote: those its frames.json lists, under a name of ours, that are still files. */
+function earlierFrames(runDir: string): string[] {
+  let listed: unknown;
+  try {
+    listed = JSON.parse(readFileSync(join(runDir, "frames.json"), "utf8"));
+  } catch {
+    return [];
+  }
+  const files = (Array.isArray(listed) ? listed : []).map((f) => (f as { file?: unknown } | null)?.file);
+  return [...new Set(files)].filter((f): f is string => typeof f === "string" && FRAME_FILE.test(f) && lstat(join(runDir, f))?.isFile() === true);
+}
+
+/** Why frames cannot be put in `runDir`, when they cannot: what a link leads to is not this run's to write in. */
+function framesRefused(runDir: string): string | undefined {
+  const path = join(runDir, "frames");
+  const at = lstat(path);
+  return at && !at.isDirectory() ? `${path} is ${at.isSymbolicLink() ? "a link" : "not a directory"}: move it away first` : undefined;
+}
+
+/**
+ * Put a new set of frames in place of the one an earlier extraction wrote,
+ * then `describe` it (frames.json, FRAMES.md). `frames/` is a folder a reader
+ * opens and keeps things in: only the files the earlier set lists go, and they
+ * are set aside until everything is written, so a failure gives back the
+ * folder and its two files as they were. Throws what went wrong.
+ */
+function replaceFrames(runDir: string, staged: string, files: string[], describe: () => void): void {
+  const framesDir = join(runDir, "frames");
+  const refused = framesRefused(runDir);
+  if (refused) throw new Error(refused);
+  const existed = existsSync(framesDir);
+  const earlier = earlierFrames(runDir);
+  const taken = files.find((f) => lstat(join(runDir, f)) && !earlier.includes(f));
+  if (taken) throw new Error(`${join(runDir, taken)} is already there, and no extraction listed it: move it away first`);
+  const described = ["frames.json", "FRAMES.md"].map((name) => {
+    const path = join(runDir, name);
+    const was = lstat(path);
+    return { path, there: was !== undefined, content: was?.isFile() ? readFileSync(path) : undefined };
+  });
+
+  const own = `${framesDir}.${process.pid}.${randomUUID()}`;
+  const incoming = `${own}.new`;
+  const aside = `${own}.old`;
+  const placed: string[] = [];
+  const moved: string[] = [];
+  let keepAside = false;
+  try {
+    // The slow part first: from here on, only renames separate the two sets.
+    mkdirSync(incoming);
+    for (const f of files) copyFileSync(join(staged, basename(f)), join(incoming, basename(f)), constants.COPYFILE_EXCL);
+    mkdirSync(aside);
+    mkdirSync(framesDir, { recursive: true });
+    for (const f of earlier) {
+      renameSync(join(runDir, f), join(aside, basename(f)));
+      moved.push(f);
+    }
+    for (const f of files) {
+      renameSync(join(incoming, basename(f)), join(runDir, f));
+      placed.push(f);
+    }
+    describe();
+  } catch (e) {
+    keepAside = true;
+    try {
+      for (const f of placed) rmSync(join(runDir, f), { force: true });
+      for (const f of moved) renameSync(join(aside, basename(f)), join(runDir, f));
+      for (const d of described) {
+        if (d.content !== undefined) writeFileAtomic(d.path, d.content);
+        else if (!d.there) rmSync(d.path, { force: true });
+      }
+      if (!existed) rmSync(framesDir, { recursive: true, force: true });
+      keepAside = false;
+    } catch {
+      throw new Error(`${(e as Error).message}; the earlier frames are in ${aside}`);
+    }
+    throw e;
+  } finally {
+    rmSync(incoming, { recursive: true, force: true });
+    if (!keepAside) rmSync(aside, { recursive: true, force: true });
+  }
+}
 
 /**
  * Extract the frames of a video already fetched into `runDir` (see
@@ -113,6 +199,8 @@ export async function extractFrames(
   if (!run) return { ok: false, reason: `no video run in ${runDir} — fetch the video first` };
   const deps = videoDeps(opts.deps);
   if (!deps.have("ffmpeg")) return { ok: false, reason: "frames need ffmpeg" };
+  const refused = framesRefused(runDir);
+  if (refused) return { ok: false, reason: `cannot write the frames in ${runDir}: ${refused}` };
   const effort = opts.effort ?? "med";
   const { meta, segments } = run;
   // Absolute, so ffmpeg can never read the path as an option or a protocol.
@@ -206,9 +294,8 @@ export async function extractFrames(
     }
 
     // 4. Capped, renamed by time, written beside the transcript. The new set is
-    // laid out in the temp directory and swapped in whole, so a failure — or a
-    // concurrent call on the same video — never leaves FRAMES.md pointing at
-    // a half-replaced set.
+    // laid out in the temp directory and swapped in at the end (replaceFrames),
+    // so a failure never leaves FRAMES.md pointing at a half-replaced set.
     const chosen = capFrames(kept, FRAME_EFFORT[effort]);
     const staged = join(tmp, "frames");
     mkdirSync(staged);
@@ -224,17 +311,19 @@ export async function extractFrames(
     const sceneNote = scenes.ok ? "" : `; scene detection failed (${lastLine(scenes.stderr)})`;
     const note = `${plural(frames.length, "frame")} (effort ${effort}: at most ${FRAME_EFFORT[effort]}) from ${plural(candidates.length, "candidate")} — scene changes above ${SCENE_THRESHOLD}, one per chapter start, ${plural(dropped, "near-duplicate")} dropped${sceneNote}`;
     const framesDir = join(runDir, "frames");
-    const incoming = `${framesDir}.${process.pid}.${randomUUID()}.new`;
+    const markdown = join(runDir, "FRAMES.md");
     try {
-      cpSync(staged, incoming, { recursive: true });
-      rmSync(framesDir, { recursive: true, force: true });
-      renameSync(incoming, framesDir);
-      writeArtifact(join(runDir, "frames.json"), `${JSON.stringify(frames, null, 2)}\n`);
-      const markdown = writeArtifact(join(runDir, "FRAMES.md"), framesMarkdown(meta, frames, note));
+      replaceFrames(
+        runDir,
+        staged,
+        placed.map((p) => p.file),
+        () => {
+          writeArtifact(join(runDir, "frames.json"), `${JSON.stringify(frames, null, 2)}\n`);
+          writeArtifact(markdown, framesMarkdown(meta, frames, note));
+        },
+      );
       return { ok: true, dir: framesDir, markdown, frames, candidates: candidates.length, duplicates: dropped, effort, note };
     } catch (e) {
-      // A copy that never got swapped in is nobody's: left behind, every failed run would add one.
-      rmSync(incoming, { recursive: true, force: true });
       return { ok: false, reason: `cannot write the frames in ${runDir}: ${(e as Error).message}` };
     }
   };
