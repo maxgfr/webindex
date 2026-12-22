@@ -9,7 +9,8 @@
 
 import { extractFromHtml, type ExtractResult, firecrawlText } from "./fetch.js";
 import { detectHumanCheck, humanCheckNote } from "./human-check.js";
-import { readObstacle } from "./obstacle.js";
+import { dropTagCharacters } from "./html.js";
+import { paidNote, readObstacle, signInPage } from "./obstacle.js";
 import { DEFAULT_MAX_RESPONSE_BYTES } from "./shared.js";
 import { trimBlankLines } from "./trim.js";
 import { domainOf } from "./url.js";
@@ -92,23 +93,33 @@ export function readHostPage(page: HostPage, opts: HostPageOptions = {}): Extrac
     const stopped = { finalUrl, status: 200, humanCheck: check };
     return { text: "", ...stopped, obstacle: readObstacle(stopped), note: humanCheckNote(`${by} was stopped too at ${finalUrl}`, check) };
   }
+  // The page's own site may have asked the host's tool to sign in: that is not the page either.
+  const door = signInPage(page.url, { url: finalUrl, status: 200, body: type === "text/html" ? raw : "" });
+  if (door) return { text: "", finalUrl, status: 200, obstacle: door, note: `${by} was led to a sign-in page (${finalUrl}), not to ${page.url}.` };
   // A NUL is a cut-off binary or a hostile byte: never text, and it ends strings elsewhere.
   const clean = raw.split("\u0000").join("");
   const read =
     type === "text/html"
       ? extractFromHtml(clean, finalUrl, opts)
-      : { text: type === "text/markdown" ? firecrawlText(clean, opts.format) : trimBlankLines(clean), consentDropped: 0 };
+      : { text: type === "text/markdown" ? firecrawlText(clean, opts.format) : dropTagCharacters(trimBlankLines(clean)), consentDropped: 0 };
   // Markup with nothing in it (an application its scripts draw) is no text either: marked
   // `provided`, it read as the page, empty.
   if (!read.text.trim()) return refuse(`What ${by} supplied for ${page.url} holds no text.`);
-  const title = page.title?.replace(/\s+/g, " ").trim() || ("title" in read ? read.title : undefined);
+  const title =
+    dropTagCharacters(page.title ?? "")
+      .replace(/\s+/g, " ")
+      .trim() || ("title" in read ? read.title : undefined);
+  const paid = "paywalled" in read && read.paywalled;
   return {
     ...read,
     ...(title ? { title } : {}),
     finalUrl,
     status: 200,
     provided,
-    note: [providedNote(page.url, provided, finalUrl), cut ? `Only its first ${max} bytes were kept.` : ""].filter(Boolean).join(" "),
+    ...(paid ? { obstacle: readObstacle({ status: 200, finalUrl, paywalled: true }) } : {}),
+    note: [providedNote(page.url, provided, finalUrl), cut ? `Only its first ${max} bytes were kept.` : "", paid ? paidNote(page.url) : ""]
+      .filter(Boolean)
+      .join(" "),
     ...(cut ? { truncated: true } : {}),
   };
 }
