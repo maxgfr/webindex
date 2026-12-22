@@ -18,6 +18,14 @@ export class CdpError extends Error {
   }
 }
 
+/**
+ * The browser no longer knows the session: its tab was closed, or replaced under
+ * another id. Unlike a page that is only busy or mid-navigation, asking again
+ * can never work.
+ */
+export const SESSION_GONE = -32001;
+export const isSessionGone = (e: unknown): boolean => e instanceof CdpError && e.code === SESSION_GONE;
+
 /** What the client needs from a socket; `WsClient` satisfies it, tests may inject their own. */
 export type CdpSocket = Pick<WsClient, "send" | "on" | "terminate"> & { close(code?: number, reason?: string): Promise<void> | void };
 export type CdpConnector = (url: string, opts: { timeoutMs: number }) => Promise<CdpSocket>;

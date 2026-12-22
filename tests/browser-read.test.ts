@@ -247,6 +247,73 @@ describe("readRenderedPage", () => {
     expect(fake.requests).toContain("GET /json/close/T1");
   });
 
+  describe("a page that takes its tab away while it loads", () => {
+    const URL = "https://moves.test/";
+    const navigations = () => fake.calls.filter((c) => c.method === "Page.navigate").length;
+    /** The browser forgets the session of a tab, and with `closed` the tab as well. */
+    const drop = (sessionId: string | undefined, closed: boolean) => {
+      const targetId = script.sessions.get(sessionId as string);
+      script.sessions.delete(sessionId as string);
+      if (closed)
+        fake.targets.splice(
+          fake.targets.findIndex((t) => t.id === targetId),
+          1,
+        );
+      fake.emit("Target.detachedFromTarget", { sessionId, targetId });
+    };
+    /** Drop the session the first `times` times the document is asked for. */
+    const dropAtRead = (times: number, closed: boolean) => {
+      const page = fake.handlerOf("Runtime.evaluate") as FakeHandler;
+      fake.handle("Runtime.evaluate", (p: { expression: string }, s) => {
+        if (p.expression.includes("outerHTML") && times-- > 0) drop(s, closed);
+        if (!script.sessions.has(s as string)) throw { code: -32001, message: "Session with given id not found." };
+        return page(p, s);
+      });
+    };
+    const read = () => readRenderedPage(URL, { cdp: fake.port, waitUntil: "load", deps: deps() });
+    beforeEach(() => {
+      fake.addTarget("https://agent.test/");
+      pages[URL] = { html: ARTICLE, status: 200 };
+    });
+
+    it("is read from the same tab when only its session is gone, without loading it again", async () => {
+      dropAtRead(1, false);
+      const r = await read();
+      expect(r).toMatchObject({ extractor: "browser", status: 200, finalUrl: URL });
+      expect(r.text).toContain("Inserted by script");
+      expect(navigations()).toBe(1);
+      expect(ids()).toEqual(["T1"]);
+    });
+
+    it("is loaded once more in a new tab when the tab is gone too", async () => {
+      dropAtRead(1, true);
+      expect((await read()).text).toContain("Inserted by script");
+      expect(navigations()).toBe(2);
+      expect(ids()).toEqual(["T1"]);
+    });
+
+    it("fails in words the second time, and leaves no tab behind", async () => {
+      dropAtRead(5, true);
+      await expect(read()).rejects.toThrow("the page closed or replaced its own tab while it loaded, twice");
+      expect(navigations()).toBe(2);
+      expect(ids()).toEqual(["T1"]);
+    });
+
+    it("does not wait for the load of a tab that is gone", async () => {
+      let first = true;
+      fake.handle("Page.navigate", (p, s) => {
+        if (!first) return navigate(p, s);
+        first = false;
+        const frameId = script.sessions.get(s as string);
+        setTimeout(() => drop(s, true), 5);
+        return { frameId, loaderId: "GONE" };
+      });
+      const started = Date.now();
+      expect((await read()).text).toContain("Inserted by script");
+      expect(Date.now() - started).toBeLessThan(4000);
+    });
+  });
+
   it("launches the dedicated browser when none is running", async () => {
     pages["https://spa.test/"] = { html: ARTICLE };
     fake.addTarget();
@@ -738,6 +805,35 @@ describe("readRenderedPage handing a walled page to the human", () => {
     expect(told).toHaveLength(2);
     expect(told[1]).toBe("webindex-tests: https://walled.test/ is still behind a cloudflare challenge after 5 s — read without it.");
     expect(clock.at() - 1000).toBeGreaterThanOrEqual(5000);
+  });
+
+  it.each([
+    ["not solved", CHALLENGE, { text: "", handoff: "timeout" }],
+    ["solved first", { html: ARTICLE, status: 200 }, { status: 200, handoff: "cleared" }],
+  ])("shows no second tab to a person who closed the first: %s", async (_, then, expected) => {
+    pages["https://walled.test/"] = CHALLENGE;
+    const clock = fakeClock((t) => {
+      if (t < 5000 || !fake.targets.some((x) => x.id === "T1")) return;
+      fake.targets.splice(0, 1);
+      script.sessions.clear();
+      pages["https://walled.test/"] = then;
+    });
+    const evaluate = fake.handlerOf("Runtime.evaluate") as FakeHandler;
+    fake.handle("Runtime.evaluate", (p, s) => {
+      if (!script.sessions.has(s as string)) throw { code: -32001, message: "Session with given id not found." };
+      return evaluate(p, s);
+    });
+    const r = await readRenderedPage("https://walled.test/", {
+      cdp: fake.port,
+      waitUntil: "load",
+      human: { timeoutMs: 60_000, tell },
+      deps: deps({ platform: "darwin", now: clock.now, sleep: clock.sleep }),
+    });
+    expect(r).toMatchObject(expected);
+    expect(activations()).toHaveLength(1);
+    expect(navigations()).toBe(2);
+    expect(clock.at()).toBeLessThan(10_000);
+    expect(ids()).toEqual([]);
   });
 
   it("waits for nobody where no window can be shown: no display, or a CI run", async () => {

@@ -4,7 +4,7 @@
 // detectChallenge is the thin collector that builds that probe. Nothing here is
 // specific to a site: the signatures are those of the vendors themselves.
 
-import type { CdpSession } from "./cdp.js";
+import { type CdpSession, isSessionGone } from "./cdp.js";
 
 export type ChallengeKind = "datadome" | "cloudflare" | "recaptcha" | "hcaptcha" | "arkose" | "perimeterx" | "akamai" | "imperva" | "generic";
 
@@ -334,8 +334,8 @@ function frameUrls(node: FrameNode | undefined, out: string[] = []): string[] {
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
-/** What one look at the page found; `ok: false` when the probe could not run (timed out, mid-navigation, a page error). */
-export type ChallengeProbe = { ok: true; challenge: Challenge | null } | { ok: false };
+/** What one look at the page found; `ok: false` when the probe could not run (timed out, mid-navigation, a page error), with `gone` when none ever will. */
+export type ChallengeProbe = { ok: true; challenge: Challenge | null } | { ok: false; gone?: Error };
 
 /**
  * Look at the current page for a challenge, telling a page without one from a
@@ -368,8 +368,8 @@ export async function probeChallenge(session: { page: CdpSession }): Promise<Cha
       status: typeof p.status === "number" ? p.status : undefined,
     });
     return { ok: true, challenge };
-  } catch {
-    return { ok: false };
+  } catch (e) {
+    return isSessionGone(e) ? { ok: false, gone: e as Error } : { ok: false };
   }
 }
 
