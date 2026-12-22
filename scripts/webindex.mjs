@@ -6260,18 +6260,28 @@ ${why}` : ""}`,
     };
   }
   const profiles = spec.profiles.flatMap((p) => ["--profile", p]);
+  const pluginMissing = () => run("docker", ["compose", "version"], { timeoutMs: DAEMON_PROBE_TIMEOUT_MS, capture: true }).ok ? void 0 : {
+    message: `${tag}: docker is running but its Compose plugin is not installed (\`docker compose version\` fails) \u2014 install Docker Compose v2 (https://docs.docker.com/compose/install/) and retry. The stack is optional \u2014 everything it provides degrades to a note.`,
+    code: 1
+  };
   if (action === "down") {
     const r = run("docker", ["compose", "-f", file, ...profiles, "down"], { timeoutMs: DOWN_TIMEOUT_MS, capture: true });
+    const missing = r.ok ? void 0 : pluginMissing();
+    if (missing) return missing;
     return { message: r.ok ? `${tag}: stopped.` : `${tag}: down failed.
 ${r.stderr}`, code: r.ok ? 0 : 1 };
   }
   if (action === "status") {
     const r = run("docker", ["compose", "-f", file, ...profiles, "ps"], { timeoutMs: PS_TIMEOUT_MS, capture: true });
+    const missing = r.ok ? void 0 : pluginMissing();
+    if (missing) return missing;
     return { message: r.ok ? r.stdout.trim() || `${tag}: no services running.` : `${tag}: status failed.
 ${r.stderr}`, code: r.ok ? 0 : 1 };
   }
   const pulled = run("docker", ["compose", "-f", file, ...profiles, "pull"], { timeoutMs: pullTimeoutMs() });
   if (!pulled.ok) {
+    const missing = pulled.timedOut ? void 0 : pluginMissing();
+    if (missing) return missing;
     const why = pulled.timedOut ? ` after ${pullTimeoutMs()}ms (the images are large \u2014 raise ${envName("DOCKER_PULL_TIMEOUT_MS")})` : " \u2014 docker's output above says why";
     return { message: `${tag}: pulling the images failed${why}.${pulled.stderr ? `
 ${pulled.stderr}` : ""}`, code: 1 };

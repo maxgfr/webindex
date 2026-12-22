@@ -711,14 +711,26 @@ export function stackControl(service: string | string[], action: string, deps: S
   }
 
   const profiles = spec.profiles.flatMap((p) => ["--profile", p]);
+  // Asked only once a compose command has failed: the working case pays nothing.
+  const pluginMissing = (): StackResult | undefined =>
+    run("docker", ["compose", "version"], { timeoutMs: DAEMON_PROBE_TIMEOUT_MS, capture: true }).ok
+      ? undefined
+      : {
+          message: `${tag}: docker is running but its Compose plugin is not installed (\`docker compose version\` fails) — install Docker Compose v2 (https://docs.docker.com/compose/install/) and retry. The stack is optional — everything it provides degrades to a note.`,
+          code: 1,
+        };
 
   if (action === "down") {
     const r = run("docker", ["compose", "-f", file, ...profiles, "down"], { timeoutMs: DOWN_TIMEOUT_MS, capture: true });
+    const missing = r.ok ? undefined : pluginMissing();
+    if (missing) return missing;
     return { message: r.ok ? `${tag}: stopped.` : `${tag}: down failed.\n${r.stderr}`, code: r.ok ? 0 : 1 };
   }
 
   if (action === "status") {
     const r = run("docker", ["compose", "-f", file, ...profiles, "ps"], { timeoutMs: PS_TIMEOUT_MS, capture: true });
+    const missing = r.ok ? undefined : pluginMissing();
+    if (missing) return missing;
     // "Nothing is running" is a legitimate answer to a question, so an empty
     // listing is a zero exit. A listing that could not be read is not one.
     return { message: r.ok ? r.stdout.trim() || `${tag}: no services running.` : `${tag}: status failed.\n${r.stderr}`, code: r.ok ? 0 : 1 };
@@ -729,6 +741,8 @@ export function stackControl(service: string | string[], action: string, deps: S
   // partway through a multi-gigabyte pull and reports it as a failed start.
   const pulled = run("docker", ["compose", "-f", file, ...profiles, "pull"], { timeoutMs: pullTimeoutMs() });
   if (!pulled.ok) {
+    const missing = pulled.timedOut ? undefined : pluginMissing();
+    if (missing) return missing;
     // Only a pull that ran out of time is fixed by more time. The rest —
     // an unknown tag, a registry that refused — are in docker's own output,
     // which streamed to the terminal above.

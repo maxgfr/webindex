@@ -269,6 +269,26 @@ describe("stackControl", () => {
     }
   });
 
+  it("names the missing Compose plugin instead of docker's flag error, whatever the action", () => {
+    // Without the plugin, `docker compose -f x ps` is parsed by docker itself:
+    // "unknown shorthand flag: 'f' in -f", exit 125.
+    for (const action of ["up", "down", "status"]) {
+      const calls: string[][] = [];
+      const run: NonNullable<StackDeps["run"]> = (cmd, args) => {
+        calls.push([cmd, ...args]);
+        return args[0] === "compose" ? { ok: false, stdout: "", stderr: "unknown shorthand flag: 'f' in -f" } : { ok: true, stdout: "29.0.0", stderr: "" };
+      };
+      const r = stackControl("semantic", action, { run, has: () => true });
+      expect(r.code, action).toBe(1);
+      expect(r.message, action).toMatch(/Compose plugin is not installed/);
+      expect(r.message, action).not.toContain("shorthand flag");
+      expect(
+        calls.some((c) => c.includes("up")),
+        action,
+      ).toBe(false);
+    }
+  });
+
   it("fails a status that could not be read, rather than reporting it as data", () => {
     const { deps } = fake({ fails: "ps" });
     const r = stackControl("searxng", "status", deps);
