@@ -590,6 +590,21 @@ describe("extractMainHtml: what the page says it does not show", () => {
     expect(extractFromHtml(`<main><p>${prose}</p><p hidden>${planted}</p></main>`, "https://a.test/", { fullPage: true }).text).toContain(planted);
   });
 
+  it("keeps a page made of parts shown one at a time, whether one is shown already or none", () => {
+    const part = (name: string, hide: boolean) =>
+      `<section${hide ? ' style="display:none"' : ""}><h2>${name}</h2><p>${`${name} word `.repeat(40)}</p></section>`;
+    for (const first of [true, false]) {
+      const text = extractFromHtml(
+        `<body>${["one", "two", "three", "four", "five"].map((n, i) => part(n, first || i > 0)).join("")}</body>`,
+        "https://a.test/",
+      ).text;
+      for (const n of ["one", "two", "three", "four", "five"]) expect(text, `${first} ${n}`).toContain(`${n} word`);
+    }
+    // Several small ones are still parts of a page that shows the rest.
+    const modals = "<div hidden><p>Subscribe to our newsletter</p></div>".repeat(5);
+    expect(extractFromHtml(`<body><p>${prose}</p>${modals}</body>`, "https://a.test/").text).not.toContain("newsletter");
+  });
+
   it("stays linear on hidden elements nested or left open by the thousand", () => {
     for (const page of [
       `<div hidden>`.repeat(40_000),
