@@ -70,6 +70,23 @@ describe("a one-letter word is read with its neighbour", () => {
     expect(keywords("vitamin D deficiency")).toEqual(["vitamin", "deficiency"]);
   });
 
+  it("reads each word before a label once, a long one included", () => {
+    // Timed against the same text with no label in it: looked for from each of
+    // its 63 letters, the word before "(d)" cost hundreds of times that.
+    const time = (s: string) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < 4; i++) {
+        const from = performance.now();
+        qualifiedKeysIn(s, ["vitamin d"]);
+        best = Math.min(best, performance.now() - from);
+      }
+      return best;
+    };
+    const run = "a".repeat(63);
+    expect(time(`${run}(d) `.repeat(4000))).toBeLessThan(Math.max(1, time(`${run}(e) `.repeat(4000))) * 25);
+    expect(qualifiedKeysIn("low vitamin D, not vitamin (D) nor a d", ["vitamin d"])).toEqual(["vitamin d"]);
+  });
+
   it("stays linear", () => {
     const start = performance.now();
     for (const s of ["d ".repeat(200_000), `${"a".repeat(1_000_000)} d`, "vitamin d ".repeat(50_000)]) {

@@ -14,8 +14,19 @@ const LABEL = new RegExp(`${LABEL_BEFORE}([A-Za-z\\d])${LABEL_AFTER}`, "gu");
 // How far a neighbour is looked for. Longer is no word.
 const NEIGHBOUR_CHARS = 64;
 const CJK = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u;
-const WORD_BEFORE = /([\p{L}\p{M}\p{N}_]*\p{L}[\p{L}\p{M}\p{N}_]*)[ \t\u00a0-]$/u;
-const WORD_AFTER = /^[ \t\u00a0-]([\p{L}\p{M}\p{N}_]*\p{L}[\p{L}\p{M}\p{N}_]*)/u;
+// Each is asked at one place and reads one run of letters away from it: searched
+// for in the text before a label, the word was looked for from every letter of it.
+const WORD_BEFORE = new RegExp(`(?<=([\\p{L}\\p{M}\\p{N}_]{1,${NEIGHBOUR_CHARS}}))[ \\t\\u00a0-]`, "uy");
+const WORD_AFTER = new RegExp(`[ \\t\\u00a0-]([\\p{L}\\p{M}\\p{N}_]{1,${NEIGHBOUR_CHARS}})`, "uy");
+const LETTER = /\p{L}/u;
+
+/** The word a separator at `at` keeps apart from a label, on one side of it. */
+function wordAt(side: RegExp, text: string, at: number): string | undefined {
+  if (at < 0) return undefined;
+  side.lastIndex = at;
+  const word = side.exec(text)?.[1];
+  return word && LETTER.test(word) ? word : undefined;
+}
 
 /** A one-character word and the neighbour it qualifies. */
 interface Label {
@@ -31,21 +42,18 @@ const LABEL_LOWER = /[b-df-hj-np-tvx]/;
 
 function labelsIn(question: string): Label[] {
   const out: Label[] = [];
-  const neighbour = (m: RegExpExecArray | null): string | undefined => {
-    const word = m?.[1];
-    return word && [...word].length > 1 && !isStopword(word) && !CJK.test(word) ? word : undefined;
-  };
+  const neighbour = (word: string | undefined): string | undefined => (word && [...word].length > 1 && !isStopword(word) && !CJK.test(word) ? word : undefined);
   for (const m of question.matchAll(LABEL)) {
     const label = m[1]!;
     // "I" is the pronoun, and "Type I" is lost with it.
     if (label === "I" || (/[a-z]/.test(label) && !LABEL_LOWER.test(label))) continue;
-    const before = neighbour(WORD_BEFORE.exec(question.slice(Math.max(0, m.index - NEIGHBOUR_CHARS), m.index)));
+    const before = neighbour(wordAt(WORD_BEFORE, question, m.index - 1));
     if (before) {
       out.push({ word: before, label, first: false });
       continue;
     }
     // Before its noun only as a capital: "5 ways", "A guide" and "b sides" are not names.
-    const after = /[B-Z]/.test(label) ? neighbour(WORD_AFTER.exec(question.slice(m.index + 1, m.index + 1 + NEIGHBOUR_CHARS))) : undefined;
+    const after = /[B-Z]/.test(label) ? neighbour(wordAt(WORD_AFTER, question, m.index + 1)) : undefined;
     if (after) out.push({ word: after, label, first: true });
   }
   return out;
@@ -84,14 +92,9 @@ export function qualifiedKeysIn(text: string, keys: readonly string[]): string[]
     const at = key.indexOf(" ");
     const first = at === 1;
     const [label, word] = first ? [key[0]!, key.slice(2)] : [key.slice(at + 1), key.slice(0, at)];
-    const found = (m: RegExpExecArray | null) => m !== null && foldTerm(m[1]!.normalize("NFC")) === word;
     for (const m of text.matchAll(new RegExp(`${LABEL_BEFORE}${label}${LABEL_AFTER}`, "giu"))) {
-      if (
-        first
-          ? found(WORD_AFTER.exec(text.slice(m.index + 1, m.index + 1 + NEIGHBOUR_CHARS)))
-          : found(WORD_BEFORE.exec(text.slice(Math.max(0, m.index - NEIGHBOUR_CHARS), m.index)))
-      )
-        out.push(key);
+      const found = first ? wordAt(WORD_AFTER, text, m.index + 1) : wordAt(WORD_BEFORE, text, m.index - 1);
+      if (found !== undefined && foldTerm(found.normalize("NFC")) === word) out.push(key);
     }
   }
   return out;
