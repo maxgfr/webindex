@@ -364,6 +364,10 @@ function displaysNone(style: string): boolean {
 const HIDDEN_ATTR = /\shidden(?=[\s/>=])/i;
 // What names the element it opens: a tab, an accordion's button, a link to a note.
 const OPENER_ATTRS = ["aria-controls", "aria-owns", "data-target", "data-bs-target", "popovertarget", "commandfor", "href"];
+// A tag that may carry one, and one that may hide: reading the attributes of
+// every tag of the page was most of this pass, and few hold either.
+const MAY_OPEN = /aria-(?:controls|owns)|data-(?:bs-)?target|popovertarget|commandfor|href\s*=\s*["']?#/i;
+const MAY_HIDE = /hidden|display/i;
 // Holding one of these, an element is the page rather than a part of it put
 // away: hidden until a script has run, against a flash or a frame.
 const PAGE_ELEMENTS: ReadonlySet<string> = new Set(["html", "body", "main", "article", "h1"]);
@@ -400,8 +404,8 @@ export function dropHidden(html: string): string {
   interface Open {
     name: string;
     from: number;
-    /** How much text the page had shown before it. */
-    text: number;
+    /** Where its text starts in `gaps`. */
+    gap: number;
     hides: boolean;
     keep: boolean;
   }
@@ -411,28 +415,31 @@ export function dropHidden(html: string): string {
   const hiding: Open[] = [];
   const opened = new Set<string>();
   const ids: { at: number; id: string }[] = [];
-  const hidden: { from: number; to: number; text: number }[] = [];
-  let text = 0;
+  const hidden: { from: number; to: number; gap: number; gapEnd: number }[] = [];
+  // The text between the tags, as pairs of offsets: counted at the end, and only
+  // as far as a hidden element asks.
+  const gaps: number[] = [];
   let last = 0;
   for (const m of html.matchAll(TAG_RE)) {
-    text += countVisible(html, last, m.index);
+    gaps.push(last, m.index);
     const tag = m[0];
     last = m.index + tag.length;
     const name = tagName(tag);
     if (!name) continue;
     if (tag[1] !== "/") {
-      const attrs = tag.includes("=") ? htmlAttributes(tag) : undefined;
-      for (const a of attrs ? OPENER_ATTRS : []) {
+      const hides = MAY_HIDE.test(tag) && saysHidden(tag);
+      const opens = MAY_OPEN.test(tag);
+      const attrs = opens || hides || (hiding.length && tag.includes("=")) ? htmlAttributes(tag) : undefined;
+      for (const a of opens ? OPENER_ATTRS : []) {
         const v = attrs!.get(a);
         if (v && (a !== "href" || v[0] === "#")) for (const ref of v.split(/\s+/)) opened.add(ref.replace(/^#/, ""));
       }
-      const hides = saysHidden(tag);
       const id = attrs?.get("id");
       if (id && (hides || hiding.length)) ids.push({ at: m.index, id });
       // Told to the nearest hiding element, which tells the one around it as it closes.
       if (hiding.length && (name === "math" || PAGE_ELEMENTS.has(name))) hiding.at(-1)!.keep = true;
       if (VOID_ELEMENTS.has(name) || tag.endsWith("/>")) continue;
-      const el = { name, from: m.index, text, hides, keep: PAGE_ELEMENTS.has(name) || attrs?.get("role")?.toLowerCase() === "tabpanel" };
+      const el = { name, from: m.index, gap: gaps.length, hides, keep: PAGE_ELEMENTS.has(name) || attrs?.get("role")?.toLowerCase() === "tabpanel" };
       stack.push(el);
       if (hides) hiding.push(el);
       open.set(name, (open.get(name) ?? 0) + 1);
@@ -449,9 +456,21 @@ export function dropHidden(html: string): string {
       hiding.pop();
       if (el.keep && hiding.length) hiding.at(-1)!.keep = true;
     } while (el.name !== name);
-    if (el.hides && !el.keep) hidden.push({ from: el.from, to: last, text: text - el.text });
+    if (el.hides && !el.keep) hidden.push({ from: el.from, to: last, gap: el.gap, gapEnd: gaps.length });
   }
-  text += countVisible(html, last, html.length);
+  gaps.push(last, html.length);
+  const shown = (from: number, to: number) => {
+    let n = 0;
+    for (let g = from; g < to; g += 2) n += countVisible(html, gaps[g]!, gaps[g + 1]!);
+    return n;
+  };
+  let counted = 0;
+  let pageText = 0;
+  /** Whether the page holds at least `n` characters of text. */
+  const holds = (n: number) => {
+    for (; pageText < n && counted < gaps.length; counted += 2) pageText += shown(counted, counted + 2);
+    return pageText >= n;
+  };
 
   const reached = ids.filter((i) => opened.has(i.id));
   let out = "";
@@ -460,7 +479,7 @@ export function dropHidden(html: string): string {
   for (const r of hidden.sort((a, b) => a.from - b.from)) {
     while (next < reached.length && reached[next]!.at < r.from) next++;
     // Most of the page is not a part of it: it waits for a script.
-    if (r.from < at || (reached[next] && reached[next]!.at < r.to) || r.text * 2 > text) continue;
+    if (r.from < at || (reached[next] && reached[next]!.at < r.to) || !holds(shown(r.gap, r.gapEnd) * 2)) continue;
     out += `${html.slice(at, r.from)} `;
     at = r.to;
   }
@@ -495,7 +514,7 @@ const EDIT_LINKS = "mw-editsection";
 export function dropInlineControls(html: string): string {
   let s = html;
   if (s.includes(EDIT_LINKS)) {
-    const marked = (open: string) => (htmlAttributes(open).get("class") ?? "").split(/\s+/).includes(EDIT_LINKS);
+    const marked = (open: string) => open.includes(EDIT_LINKS) && (htmlAttributes(open).get("class") ?? "").split(/\s+/).includes(EDIT_LINKS);
     s = cut(s, balancedRegions(s, "span", marked));
   }
   if (!/<button(?=[\s/>])/i.test(s)) return s;
