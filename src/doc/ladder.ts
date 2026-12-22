@@ -1,4 +1,5 @@
 import { envFlag } from "../brand.js";
+import { whenOnlineAgain } from "../cache-mode.js";
 import { dropTagCharacters } from "../html.js";
 import { ANYDOC_SPEC } from "../pdf/exec.js";
 import { enginesFromEnv } from "../pdf/ladder.js";
@@ -63,6 +64,7 @@ export interface DocLadderOptions {
 // 1 on any malformed file, and one truncated .docx used to cost every later
 // document its converter — see ../pdf/npx.ts.
 const dead = new Map<DocExtractorId, { failure?: string }>();
+whenOnlineAgain(() => dead.clear());
 
 /** Test seam: forget which rungs were found unavailable. */
 export function resetDocLadderCache(): void {

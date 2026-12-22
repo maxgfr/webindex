@@ -24,9 +24,26 @@ export interface CacheMode {
 
 let mode: CacheMode = { refresh: false, offline: false };
 
+const onlineAgain: (() => void)[] = [];
+
+/**
+ * Run `forget` each time offline mode is left: what a memo learned while no
+ * network could be asked ("npm holds no such package") says nothing of after,
+ * and a server that read one document offline would do without for good.
+ */
+export function whenOnlineAgain(forget: () => void): void {
+  onlineAgain.push(forget);
+}
+
+function change(next: CacheMode): void {
+  const left = mode.offline && !next.offline;
+  mode = next;
+  if (left) for (const forget of onlineAgain) forget();
+}
+
 /** Declare `--refresh` / `--offline` for this process. */
 export function setCacheMode(next: Partial<CacheMode>): void {
-  mode = { ...mode, ...next };
+  change({ ...mode, ...next });
 }
 
 /** What the two switches are set to right now. */
@@ -36,7 +53,7 @@ export function cacheMode(): CacheMode {
 
 /** Test seam: back to plain caching. */
 export function resetCacheMode(): void {
-  mode = { refresh: false, offline: false };
+  change({ refresh: false, offline: false });
 }
 
 const LOOPBACK_HOST = /^(?:localhost|(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;

@@ -35,6 +35,8 @@ import {
 import { envName } from "../src/brand.js";
 import { resetHaveCache } from "../src/exec.js";
 import { resetNpxState } from "../src/pdf/npx.js";
+import { resetPdfLadderCache } from "../src/pdf/ladder.js";
+import { extractDocument, resetDocLadderCache } from "../src/doc/ladder.js";
 import { firecrawlReady, probeFirecrawl, resetFirecrawlProbeCache } from "../src/firecrawl.js";
 import { readVia, searchVia } from "../src/harness.js";
 import { readRenderedPage } from "../src/browser/read.js";
@@ -253,6 +255,28 @@ describe("offline mode, beyond this engine's own HTTP client", () => {
       vi.stubEnv(envName("PDF_ENGINE"), "pdf-inspector");
       await extractPdf(Buffer.from("%PDF-1.4\n%%EOF"), {});
       expect(log()).toMatch(/^(?:npx offline=true\n)+$/);
+    });
+
+    it("asks npx again once offline mode is left, for a document as for a PDF", async () => {
+      standIn("npx", `echo "offline=$npm_config_offline" >> "${join(dir, "log")}"; echo "npm error code ENOTCACHED" >&2; exit 1`);
+      vi.stubEnv(envName("NO_NPX"), "");
+      vi.stubEnv(envName("PDF_ENGINE"), "pdf-inspector");
+      const pdf = () => extractPdf(Buffer.from("%PDF-1.4\n%%EOF"), {});
+      const doc = () => extractDocument(Buffer.from("PK"), { format: "docx", textFallback: false }, { engines: ["anydoc"] });
+      for (const read of [pdf, doc]) {
+        resetPdfLadderCache();
+        resetDocLadderCache();
+        writeFileSync(join(dir, "log"), "");
+        setCacheMode({ offline: true });
+        await read();
+        const once = log();
+        expect(once).toMatch(/^(?:offline=true\n)+$/);
+        await read(); // still remembered while offline: one probe for a whole run
+        expect(log()).toBe(once);
+        setCacheMode({ offline: false });
+        await read();
+        expect(log().slice(once.length)).toMatch(/^(?:offline=\n)+$/);
+      }
     });
   });
 });

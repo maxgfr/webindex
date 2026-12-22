@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { envInt, envName } from "../brand.js";
-import { cacheMode } from "../cache-mode.js";
+import { cacheMode, whenOnlineAgain } from "../cache-mode.js";
 import { runWithInput, type RunResult } from "./exec.js";
 
 // Running the ladders' npm-published rungs (pdf-inspector, anydoc) — and
@@ -65,6 +65,9 @@ const NETWORK_CODES = new Set([
 const proven = new Set<string>();
 // The network code npm reported once the registry proved unreachable.
 let registryDown: string | undefined;
+whenOnlineAgain(() => {
+  registryDown = undefined;
+});
 
 /** Test seam: forget what npx runs have shown about this machine. */
 export function resetNpxState(): void {

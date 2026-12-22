@@ -1,4 +1,5 @@
 import { env, envFlag, envName } from "../brand.js";
+import { whenOnlineAgain } from "../cache-mode.js";
 import { dropTagCharacters } from "../html.js";
 import { runWithInput, ANYDOC_SPEC, PDF_INSPECTOR_SPEC } from "./exec.js";
 import { failureDetail, resetNpxState, runNpx, skipNpxHint } from "./npx.js";
@@ -75,6 +76,7 @@ const PDFTOTEXT_TIMEOUT_MS = 60_000;
 // says something about a document (it rejected a truncated file, a scan) must
 // not cost every later document its best rung — see ./npx.ts.
 const dead = new Map<PdfExtractorId, Unread>();
+whenOnlineAgain(() => dead.clear());
 
 /** Test seam: forget which rungs and OCR binaries were found, and refill the OCR budget. */
 export function resetPdfLadderCache(): void {
