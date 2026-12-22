@@ -532,6 +532,26 @@ describe("figures as other scripts and countries write them", () => {
     expect(extractNumerals("3.14159, 1,234.56")).toEqual(["3.14159", "1234.56"]);
   });
 
+  it("reads a raised point, and one with nothing before it, as decimal points", () => {
+    expect(extractNumerals("HR 0·94 (95% CI 0·89–1·02)")).toEqual(["0.94", "95", "0.89", "1.02"]);
+    expect(extractNumerals("sensitivity .86, p=.04, (.5)")).toEqual(["0.86", "0.04", "0.5"]);
+    expect(extractNumerals("about 25·10⁵ cells, 25·10^5")).toEqual(["25", "10"]);
+    expect(extractNumerals("see v.12 and 10.5.2")).toEqual(["12", "10.5"]);
+  });
+
+  it("keeps two neighbouring figures apart when their separators differ", () => {
+    expect(extractNumerals("84 200,000")).toEqual(["84", "200000"]);
+    expect(extractNumerals("1,234 567")).toEqual(["1234", "567"]);
+    expect(extractNumerals("in 2019 150,000 people")).toEqual(["2019", "150000"]);
+    // Groups that cannot be figures of their own, then a decimal comma.
+    expect(extractNumerals("1 000 000,500 km")).toEqual(["1000000.500"]);
+    expect(extractNumerals("84 200 000 and 84,200,000")).toEqual(["84200000"]);
+  });
+
+  it("reads every thin space as a group separator", () => {
+    for (const gap of ["\u2006", "\u2008", "\u2009", "\u200a"]) expect(extractNumerals(`84${gap}200${gap}000`)).toEqual(["84200000"]);
+  });
+
   it("stays linear on a long run of groups", () => {
     const started = performance.now();
     normalizeNumeralText(`1${".000".repeat(20_000)}x`);

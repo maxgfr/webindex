@@ -635,7 +635,7 @@ export function normalizeNumeralText(text: string): string {
       .replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1")
       // A figure or thin space and a typographic apostrophe group digits too,
       // but also stand between two figures: only before a group of three.
-      .replace(/(\d)[\u2007\u2009\u2019](?=\d{3}(?!\d))/g, "$1")
+      .replace(/(\d)[\u2006-\u200A\u2019](?=\d{3}(?!\d))/g, "$1")
       // Dots group digits in German, Spanish or Italian. One dot is a decimal
       // point as often ("1.234"), so only two of them, or one before a decimal
       // comma, say which it is.
@@ -648,11 +648,24 @@ export function normalizeNumeralText(text: string): string {
       .replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
         // "2019 150 000": the year stands alone, and what follows it is a figure of its own.
         const year = /^(\d{4,}) (.*)$/s.exec(run);
-        if (year) return `${year[1]} ${(year[2] as string).replace(/[, ]/g, "")}`;
-        return run.replace(/^\d{4,}/.test(run) ? /,/g : /[, ]/g, "");
+        if (year) return `${year[1]} ${ungroup(year[2] as string)}`;
+        return /^\d{4,}/.test(run) ? run.replace(/,/g, "") : ungroup(run);
       })
+      // The decimal point of the Lancet and of older British print, and one with
+      // nothing before it (p = .04). "2·10⁵" is a product, "v.12" and "10.5.2" are not decimals.
+      .replace(/(\d)[\u00B7\u2219](?=\d)(?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))/g, "$1.")
+      .replace(/(?<![\p{L}\p{N}_.)\]])\.(?=\d)/gu, "0.")
       .replace(/(\d),(?=\d)/g, "$1.")
   );
+}
+
+// The figures of a run of three-digit groups. One number keeps one separator, so
+// a run with both is two table cells ("84 200,000": 84, then 200,000), or groups
+// closed by a decimal comma, when a group could not stand alone ("1 000 000,500").
+function ungroup(run: string): string {
+  if (!run.includes(" ") || !run.includes(",")) return run.replace(/[, ]/g, "");
+  if (/^\d{1,3}(?: \d{3})+,\d{3}$/.test(run) && / 0| .* /.test(run)) return run.replace(/ /g, "");
+  return run.replace(/,/g, "");
 }
 
 // `[text](url)` → `text`. By hand, for the reason bracketTokens is.
