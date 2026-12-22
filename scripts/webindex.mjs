@@ -544,6 +544,32 @@ var init_exec = __esm({
   }
 });
 
+// src/cache-mode.ts
+function setCacheMode(next) {
+  mode = { ...mode, ...next };
+}
+function cacheMode() {
+  return { ...mode };
+}
+function offlineRefusal(url) {
+  if (!mode.offline) return void 0;
+  let host;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return void 0;
+  }
+  return LOOPBACK_HOST.test(host) ? void 0 : `offline: ${host} was not asked`;
+}
+var mode, LOOPBACK_HOST;
+var init_cache_mode = __esm({
+  "src/cache-mode.ts"() {
+    "use strict";
+    mode = { refresh: false, offline: false };
+    LOOPBACK_HOST = /^(?:localhost|(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+  }
+});
+
 // src/pdf/npx.ts
 import { isAbsolute as isAbsolute2 } from "path";
 function npxTimeoutMs() {
@@ -554,6 +580,7 @@ function npxEnv() {
   for (const [key, value] of Object.entries(FAIL_FAST)) {
     if (env2[key] === void 0 && env2[key.toUpperCase()] === void 0) env2[key] = value;
   }
+  if (cacheMode().offline) env2.npm_config_offline = "true";
   return env2;
 }
 function unavailability(r, spec) {
@@ -581,6 +608,7 @@ function findInstalled(spec) {
       const r = await runWithInput("npx", probe, Buffer.alloc(0), npxTimeoutMs(), { env: npxEnv() });
       if (!r.ok) {
         const why = unavailability(r, spec);
+        if (why && cacheMode().offline) installed.delete(spec);
         return why ? { unavailable: { ...r, unavailable: why } } : {};
       }
       const path = r.stdout.trim().split("\n").pop()?.trim();
@@ -643,6 +671,7 @@ var init_npx = __esm({
   "src/pdf/npx.ts"() {
     "use strict";
     init_brand();
+    init_cache_mode();
     init_exec();
     FAIL_FAST = {
       npm_config_fetch_retries: "1",
@@ -2451,6 +2480,7 @@ function ytdlpExtraArgs() {
   return (env("YTDLP_ARGS") ?? "").split(/\s+/).filter(Boolean);
 }
 function runYtdlp(args, opts = {}) {
+  if (cacheMode().offline) return Promise.resolve({ ok: false, status: 1, stdout: "", stderr: YTDLP_OFFLINE });
   const strict = opts.knownOnly ? ["--use-extractors", "default,-generic"] : [];
   const argv = [...strict, ...args, ...ytdlpExtraArgs(), ...opts.url ? ["--", opts.url] : []];
   return (opts.run ?? defaultVideoRunner)("yt-dlp", argv, { timeoutMs: opts.timeoutMs ?? PROBE_TIMEOUT_MS, signal: opts.signal });
@@ -2521,6 +2551,7 @@ async function probeVideo(url, run = defaultVideoRunner, signal, knownOnly = fal
 }
 function classifyYtdlpError(stderr) {
   const s = stderr || "";
+  if (s === YTDLP_OFFLINE) return s;
   const unblock = `update yt-dlp (\`${brand().cli} doctor\` shows how old it is) or set ${envName("YTDLP_ARGS")}="--cookies-from-browser firefox"`;
   if (/private video/i.test(s)) return "private video";
   if (/logged-in|log(?:ged)? ?in (?:is )?required|login required|requires? (?:a )?login|--username and --password|account credentials/i.test(s)) {
@@ -2601,16 +2632,18 @@ async function downloadMedia(args, dir, stem, opts) {
   }
   return { error: classifyYtdlpError(stderr) };
 }
-var defaultVideoRunner, PROBE_TIMEOUT_MS, SUBTITLE_TIMEOUT_MS, str, httpUrl, num;
+var defaultVideoRunner, PROBE_TIMEOUT_MS, SUBTITLE_TIMEOUT_MS, YTDLP_OFFLINE, str, httpUrl, num;
 var init_ytdlp = __esm({
   "src/video/ytdlp.ts"() {
     "use strict";
     init_brand();
+    init_cache_mode();
     init_exec2();
     init_url2();
     defaultVideoRunner = (cmd, args, opts) => shAsync(cmd, args, opts);
     PROBE_TIMEOUT_MS = 12e4;
     SUBTITLE_TIMEOUT_MS = 12e4;
+    YTDLP_OFFLINE = "offline: yt-dlp was not run";
     str = (v) => typeof v === "string" && v.trim() ? v.trim() : void 0;
     httpUrl = (v) => v && /^https?:\/\//i.test(v) ? v : void 0;
     num = (v) => typeof v === "number" && Number.isFinite(v) ? v : void 0;
@@ -4371,32 +4404,6 @@ var init_video = __esm({
     init_frames();
     init_local();
     init_list();
-  }
-});
-
-// src/cache-mode.ts
-function setCacheMode(next) {
-  mode = { ...mode, ...next };
-}
-function cacheMode() {
-  return { ...mode };
-}
-function offlineRefusal(url) {
-  if (!mode.offline) return void 0;
-  let host;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    return void 0;
-  }
-  return LOOPBACK_HOST.test(host) ? void 0 : `offline: ${host} was not asked`;
-}
-var mode, LOOPBACK_HOST;
-var init_cache_mode = __esm({
-  "src/cache-mode.ts"() {
-    "use strict";
-    mode = { refresh: false, offline: false };
-    LOOPBACK_HOST = /^(?:localhost|(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
   }
 });
 
@@ -7314,6 +7321,7 @@ function firecrawlEngine(base2) {
 async function runFirecrawlCrawl(base2, body, opts) {
   const headers = authHeaders();
   const errors = [];
+  if (cacheMode().offline) return { started: false, status: 0, docs: 0, errors, why: "offline" };
   const started = await httpJson("POST", `${base2}/v2/crawl`, body, { timeoutMs: CRAWL_START_TIMEOUT_MS, retries: 0, headers, signal: opts.signal });
   const id = typeof started.data?.id === "string" ? started.data.id : "";
   if (!started.ok || !id || started.data?.success === false) {
@@ -7512,6 +7520,7 @@ function mapSearchResponse(json2) {
 async function scrapeViaFirecrawl(url, opts = {}) {
   const base2 = firecrawlBase(opts);
   if (!base2) return {};
+  if (cacheMode().offline) return { why: "Firecrawl was not asked: offline." };
   if (!await firecrawlReady(base2, opts)) {
     return firecrawlIsExplicit(opts) ? { why: `Firecrawl not reachable at ${base2} \u2014 used the built-in extractor.` } : {};
   }
@@ -11863,7 +11872,7 @@ async function authorizedGet(url, init, authorize) {
   let body = init.body;
   for (let redirects = 0; ; redirects++) {
     try {
-      if (!await authorize(target)) return fail2(`URL not authorized: ${target}`);
+      if (!await authorize(target)) return fail2(offlineRefusal(target) ?? `URL not authorized: ${target}`);
     } catch (e) {
       return fail2(`URL authorization failed for ${target}: ${e.message}`);
     }
@@ -11930,11 +11939,12 @@ async function httpGet(url, opts = {}) {
       };
       if (!opts.authorizeUrl) resumeTimeout();
       const requested = opts.authorizeUrl ? await authorizedGet(url, init, async (target) => {
+        if (offlineRefusal(target)) return false;
         pauseTimeout();
         const allowed = await opts.authorizeUrl(target);
         if (allowed) resumeTimeout();
         return allowed;
-      }) : carriesCredential(headers) ? await authorizedGet(url, init, anyUrl) : { response: await fetch(url, init) };
+      }) : carriesCredential(headers) || cacheMode().offline ? await authorizedGet(url, init, notOffline) : { response: await fetch(url, init) };
       if ("failure" in requested) return requested.failure;
       const res = requested.response;
       const meta = {
@@ -12037,7 +12047,7 @@ async function httpJson(method, url, body, opts = {}) {
       if (opts.acceptLanguage) headers["accept-language"] = opts.acceptLanguage;
       for (const [k, v] of Object.entries(opts.headers ?? {})) headers[k.toLowerCase()] = v;
       const init = { method, signal: ctrl.signal, headers, body: body === void 0 ? void 0 : JSON.stringify(body) };
-      const requested = carriesCredential(headers) ? await authorizedGet(url, init, anyUrl) : { response: await fetch(url, init) };
+      const requested = carriesCredential(headers) || cacheMode().offline ? await authorizedGet(url, init, notOffline) : { response: await fetch(url, init) };
       if ("failure" in requested) {
         last = { ok: false, status: 0, data: void 0, error: requested.failure.error };
         break;
@@ -12667,7 +12677,7 @@ function metaDescriptionOf(html) {
   }
   return og;
 }
-var DEFAULT_BROWSER_UA, RETRY_STATUS, defaultTimeoutMs2, DEFAULT_MAX_RESPONSE_BYTES, mimeOf, namesDocument, CREDENTIAL_HEADERS, carriesCredential, anyUrl, INLINE_FORMAT, INLINE_FORMAT_TAG, NUL2, PRE_SLOT, PRE_SLOT_INLINE, HEADING_OPEN, HEADING_BOUNDARY, PERMALINK, visibleLength, ROLE_MAIN, ROLE_MAIN_TAG, CONTENT_WORDS, CHROME_WORDS, CLOSES_P, isLinkList, MIN_PROSE, PDF_URL_RE, PDF_ROUTE_RE, NON_PDF_TAIL_RE, PDF_FETCH_OPTS, DOC_FETCH_OPTS, PURE_VIDEO_HOSTS, HTML_TYPE_RE, NON_TEXT_TYPE_RE, CONSENT_PATTERNS, CONSENT_ACTIONS, BANNER_VOICE, BUTTON_LABEL, BUTTON_LENGTH, NOTICE_LENGTH, MD_FENCE, MD_LINE_START, MD_DESTINATION, MD_MARKUP;
+var DEFAULT_BROWSER_UA, RETRY_STATUS, defaultTimeoutMs2, DEFAULT_MAX_RESPONSE_BYTES, mimeOf, namesDocument, CREDENTIAL_HEADERS, carriesCredential, notOffline, INLINE_FORMAT, INLINE_FORMAT_TAG, NUL2, PRE_SLOT, PRE_SLOT_INLINE, HEADING_OPEN, HEADING_BOUNDARY, PERMALINK, visibleLength, ROLE_MAIN, ROLE_MAIN_TAG, CONTENT_WORDS, CHROME_WORDS, CLOSES_P, isLinkList, MIN_PROSE, PDF_URL_RE, PDF_ROUTE_RE, NON_PDF_TAIL_RE, PDF_FETCH_OPTS, DOC_FETCH_OPTS, PURE_VIDEO_HOSTS, HTML_TYPE_RE, NON_TEXT_TYPE_RE, CONSENT_PATTERNS, CONSENT_ACTIONS, BANNER_VOICE, BUTTON_LABEL, BUTTON_LENGTH, NOTICE_LENGTH, MD_FENCE, MD_LINE_START, MD_DESTINATION, MD_MARKUP;
 var init_fetch = __esm({
   "src/fetch.ts"() {
     "use strict";
@@ -12698,7 +12708,7 @@ var init_fetch = __esm({
     namesDocument = (filename) => filename !== void 0 && (PDF_URL_RE.test(filename) || docFormatForUrl(filename) !== void 0);
     CREDENTIAL_HEADERS = ["authorization", "cookie", "proxy-authorization", "x-api-key", "api-key", "private-token", "x-auth-token"];
     carriesCredential = (headers) => CREDENTIAL_HEADERS.some((h) => headers[h] !== void 0);
-    anyUrl = async () => true;
+    notOffline = async (url) => offlineRefusal(url) === void 0;
     INLINE_FORMAT = /* @__PURE__ */ new Set([...INLINE_TAGS, "br", "scp"]);
     INLINE_FORMAT_TAG = /<(\/?)([a-zA-Z][\w.-]*(?::[\w.-]+)?)(?=[\s/>])([^<>]*)>/g;
     NUL2 = "\0";
@@ -13621,7 +13631,7 @@ var init_snapshot = __esm({
 });
 
 // src/browser/actions.ts
-import { isAbsolute as isAbsolute5 } from "path";
+import { isAbsolute as isAbsolute6 } from "path";
 async function resolveRef(session, ref2) {
   checkRef(ref2);
   const table = readRefs(session.targetId);
@@ -13986,7 +13996,7 @@ async function upload(session, ref2, files, opts = {}) {
   if (files.length === 0) throw new UsageError("upload needs at least one file");
   const { fs } = browserDeps(opts.deps);
   for (const f of files) {
-    if (!isAbsolute5(f)) throw new UsageError(`upload takes absolute paths, not ${JSON.stringify(f)}`);
+    if (!isAbsolute6(f)) throw new UsageError(`upload takes absolute paths, not ${JSON.stringify(f)}`);
     let st;
     try {
       st = await fs.stat(f);
@@ -15630,7 +15640,7 @@ init_brand();
 init_charset();
 import { existsSync as existsSync17, mkdirSync as mkdirSync9, readFileSync as readFileSync21, readSync, realpathSync as realpathSync5, statSync as statSync13 } from "fs";
 import { isIP as isIP2 } from "net";
-import { basename as basename6, extname as extname2, isAbsolute as isAbsolute6, join as join30, relative as relative4, resolve as resolve13, sep as sep5 } from "path";
+import { basename as basename6, extname as extname2, isAbsolute as isAbsolute7, join as join30, relative as relative4, resolve as resolve13, sep as sep5 } from "path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "url";
 
 // src/version.ts
@@ -15816,6 +15826,7 @@ function clip(text, max) {
 
 // src/crawl.ts
 init_brand();
+init_cache_mode();
 init_fetch();
 
 // src/feed.ts
@@ -16499,7 +16510,7 @@ function whole(n, fallback, min) {
 }
 var seconds2 = (ms) => `${ms / 1e3} s`;
 async function localCrawlTarget(opts, maxPages) {
-  if (opts.crossOrigin || opts.authorizeUrl || opts.signal?.aborted || !Number.isFinite(maxPages)) return void 0;
+  if (opts.crossOrigin || opts.authorizeUrl || opts.signal?.aborted || !Number.isFinite(maxPages) || cacheMode().offline) return void 0;
   if (typeof opts.maxRequests === "number" && Number.isFinite(opts.maxRequests)) return void 0;
   const base2 = firecrawlBase(opts);
   if (!base2 || !await firecrawlReady(base2, opts)) return void 0;
@@ -18087,6 +18098,7 @@ function resolveUrl2(url, base2) {
 
 // src/repo.ts
 init_brand();
+init_cache_mode();
 init_exec2();
 init_forge_host();
 init_private_dir();
@@ -18094,7 +18106,7 @@ init_text();
 init_shared();
 import { createHash as createHash6, randomBytes as randomBytes2 } from "crypto";
 import { existsSync as existsSync14, mkdirSync as mkdirSync7, readdirSync as readdirSync10, renameSync as renameSync4, rmSync as rmSync8, statSync as statSync10 } from "fs";
-import { basename as basename4, join as join25, resolve as resolve7 } from "path";
+import { basename as basename4, isAbsolute as isAbsolute4, join as join25, resolve as resolve7 } from "path";
 function resolveRepo(raw, opts = {}) {
   const trimmed = raw.trim();
   if (trimmed && opts.local !== false) {
@@ -18459,7 +18471,7 @@ function canonicalLookup(ref2, opts) {
   let hit = canonCache.get(key);
   if (!hit) {
     const lookup2 = (async () => {
-      if (ghUsable(ref2.host)) {
+      if (ghUsable(ref2.host) && !offlineRefusal(`https://${ref2.host}/`)) {
         const r2 = await shAsync("gh", ["api", path, "--jq", ".full_name"], { timeoutMs: opts.timeoutMs ?? 15e3 });
         if (r2.ok && r2.stdout.includes("/")) return splitSlug(r2.stdout.trim(), fallback);
       }
@@ -19770,7 +19782,7 @@ import { resolve as resolve12 } from "path";
 import { lookup as dnsLookup } from "dns/promises";
 import { realpathSync as realpathSync4 } from "fs";
 import { isIP } from "net";
-import { isAbsolute as isAbsolute4, relative as relative3, resolve as resolve10, sep as sep4 } from "path";
+import { isAbsolute as isAbsolute5, relative as relative3, resolve as resolve10, sep as sep4 } from "path";
 var V4_NON_PUBLIC = [
   ["0.0.0.0", 8],
   // "this network" — 0.0.0.0 itself reaches the local host
@@ -19870,7 +19882,7 @@ function confinePath(root, requested) {
   const rootReal = realpathSync4(root);
   const under = (base2, p) => {
     const rel = relative3(base2, p);
-    return !isAbsolute4(rel) && rel !== ".." && !rel.startsWith(`..${sep4}`);
+    return !isAbsolute5(rel) && rel !== ".." && !rel.startsWith(`..${sep4}`);
   };
   const outside = new Error(`${requested} is outside ${rootLex}, the only directory this server reads files from`);
   const target = resolve10(rootLex, requested);
@@ -20544,6 +20556,7 @@ function createBrowserToolHost(opts = {}) {
 
 // src/harness.ts
 init_brand();
+init_cache_mode();
 init_fetch();
 init_exec();
 init_walls();
@@ -20773,6 +20786,7 @@ function harnessWorthReading(read3) {
 }
 async function rescueViaHarnesses(url, read3, use, opts = {}) {
   if (!use.length || !harnessWorthReading(read3)) return { notes: [] };
+  if (offlineRefusal(url)) return { notes: ["No other agent was asked: offline."] };
   const notes = [];
   for (const h of use) {
     const got = await readVia(h, url, opts);
@@ -21740,7 +21754,7 @@ function webindexAdapter(policy = {}) {
   const repoRef = (raw, kind) => {
     if (root === void 0 && localFiles2) return resolveRepo(raw, kind);
     const named = raw.trim();
-    if (isAbsolute6(named) || /^(?:\.{1,2}|~)(?:[\\/]|$)/.test(named)) return resolveRepo(localPath(named), kind);
+    if (isAbsolute7(named) || /^(?:\.{1,2}|~)(?:[\\/]|$)/.test(named)) return resolveRepo(localPath(named), kind);
     if (named && root !== void 0) {
       try {
         const under = confinePath(root, named);
@@ -21764,7 +21778,7 @@ function webindexAdapter(policy = {}) {
   const videoDir = (raw) => {
     if (raw === void 0 || raw === null || raw === "") return videoRoot();
     const named = String(raw);
-    if (!guarded && isAbsolute6(named)) return named;
+    if (!guarded && isAbsolute7(named)) return named;
     const base2 = videoRoot();
     if (!guarded) return resolve13(base2, named);
     if (!/^[A-Za-z0-9._-]+$/.test(named) || named === "." || named === "..") {
@@ -21773,7 +21787,7 @@ function webindexAdapter(policy = {}) {
     mkdirSync9(base2, { recursive: true });
     const target = join30(base2, named);
     const rel = existsSync17(target) ? relative4(realpathSync5(base2), realpathSync5(target)) : "";
-    if (rel === ".." || rel.startsWith(`..${sep5}`) || isAbsolute6(rel)) {
+    if (rel === ".." || rel.startsWith(`..${sep5}`) || isAbsolute7(rel)) {
       throw new ToolError(`${named} leads outside ${base2}, the only directory this server writes videos to.`);
     }
     return target;

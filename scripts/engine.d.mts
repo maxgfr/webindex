@@ -4320,9 +4320,11 @@ interface CacheMode {
      * cannot distinguish from "this URL has nothing on it" is worse than a refusal.
      *
      * It holds for every HTTP client of this engine (httpGet, httpJson,
-     * fetchAndExtract, the search rungs, the forge client), not only for the page
-     * cache. A service on this machine (Ollama, Qdrant) is not the network and is
-     * still asked.
+     * fetchAndExtract, the search rungs, the forge client) and every program it
+     * runs to reach the network (git, gh, yt-dlp, npx, another agent's reader),
+     * not only for the page cache. A service on this machine (Ollama, Qdrant) is
+     * not the network and is still asked; one that answers from the web (SearXNG,
+     * Firecrawl) is not.
      */
     offline: boolean;
 }
