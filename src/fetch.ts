@@ -9,6 +9,7 @@ import {
   canonicalHref,
   closeTagRe,
   dropElements,
+  dropInlineControls,
   dropLandmarks,
   dropLanguageSelectors,
   firstElementText,
@@ -827,7 +828,7 @@ export function htmlToText(html: string, opts: { fullPage?: boolean } = {}): str
   let s = dropElements(html.includes(NUL) ? html.split(NUL).join("\uFFFD") : html, hidden, RAW_TEXT_ELEMENTS);
   // The same chrome marked up as ARIA landmarks: a breadcrumb, a wiki's table
   // of contents, a docs theme's prev/next bar.
-  if (!opts.fullPage) s = dropLanguageSelectors(dropLandmarks(s, CHROME_ROLES));
+  if (!opts.fullPage) s = dropInlineControls(dropLanguageSelectors(dropLandmarks(s, CHROME_ROLES)));
   const pre: string[] = [];
   // A newline in the source is whitespace, as a browser renders it: only block
   // tags break a line. Kept, a paragraph hard-wrapped in its HTML (the Rust

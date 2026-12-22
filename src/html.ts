@@ -301,6 +301,59 @@ export function dropLandmarks(html: string, roles: readonly string[]): string {
   return last === 0 ? html : out + html.slice(last);
 }
 
+const PRE_BUTTON = /<pre(?=[\s/>])|<\/pre\s*>|<button(?=[\s/>])/gi;
+const EDIT_LINKS = "mw-editsection";
+
+/**
+ * Take out the controls a page plants INSIDE its text: the copy button of a
+ * code block, whose label ran on from the last line of code (`}copy`), and
+ * MediaWiki's section edit links, which ended every heading of a Wikipedia
+ * article in `[edit]`, `[modifier | modifier le code]` or `[编辑]`.
+ *
+ * A button anywhere else stays: an accordion's is the title of what it opens.
+ */
+export function dropInlineControls(html: string): string {
+  let s = html;
+  if (s.includes(EDIT_LINKS)) {
+    const marked = (open: string) => (htmlAttributes(open).get("class") ?? "").split(/\s+/).includes(EDIT_LINKS);
+    s = cut(s, balancedRegions(s, "span", marked));
+  }
+  if (!/<button(?=[\s/>])/i.test(s)) return s;
+  const close = closeTagRe("button");
+  const buttons: Pick<Region, "from" | "to">[] = [];
+  let inPre = false;
+  let c: RegExpExecArray | null = null; // the next </button>, searched for once per close
+  PRE_BUTTON.lastIndex = 0;
+  for (let m = PRE_BUTTON.exec(s); m; m = PRE_BUTTON.exec(s)) {
+    const name = m[0].toLowerCase();
+    if (name !== "<button") inPre = name === "<pre";
+    else if (inPre) {
+      if (!c || c.index < m.index) {
+        close.lastIndex = PRE_BUTTON.lastIndex;
+        c = close.exec(s);
+      }
+      if (!c) break; // no </button> anywhere after
+      // One that never closes must not take the code after it along.
+      if (/<\/pre\s*>/i.test(s.slice(m.index, c.index))) continue;
+      buttons.push({ from: m.index, to: c.index + c[0].length });
+      PRE_BUTTON.lastIndex = c.index + c[0].length;
+    }
+  }
+  return cut(s, buttons);
+}
+
+/** `html` without these spans, given in page order; one inside another goes with it. */
+function cut(html: string, spans: readonly Pick<Region, "from" | "to">[]): string {
+  let out = "";
+  let last = 0;
+  for (const r of [...spans].sort((a, b) => a.from - b.from)) {
+    if (r.from < last) continue;
+    out += html.slice(last, r.from);
+    last = r.to;
+  }
+  return last === 0 ? html : out + html.slice(last);
+}
+
 // The elements a language selector is built from.
 const SELECTOR_CONTAINERS: ReadonlySet<string> = new Set(["div", "ul", "ol", "menu", "nav", "section", "aside", "details"]);
 // Content no selector holds: a container with one of these is more than a selector.

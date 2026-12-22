@@ -188,6 +188,45 @@ describe("extractMainHtml (readability-lite)", () => {
 // XenForo, Discourse, GitHub, a shop, MediaWiki, a Next.js app, consent
 // managers). Every assertion is a substring a reader would quote or a piece of
 // chrome that must not be quoted instead.
+describe("controls planted inside the text", () => {
+  const both = (html: string) => [htmlToText(html), htmlToMarkdown(html)] as const;
+
+  it("a code block's copy button is not its last line of code", () => {
+    // nodejs.org's markup.
+    const html =
+      '<pre class="with-37-chars"><code class="language-mjs"><span>import</span> fs;\nrun();</code><button class=copy-button>copy</button></pre><p>After.</p>';
+    for (const out of both(html)) {
+      expect(out).toContain("import fs;\nrun();\n");
+      expect(out).not.toContain("copy");
+      expect(out).toContain("After.");
+    }
+  });
+
+  it.each([
+    ["edit", '<span class="mw-editsection"><span class="mw-editsection-bracket">[</span><a href="/w/index.php?action=edit"><span>edit</span></a><span>]</span></span>'],
+    ["modifier", '<span class="mw-editsection"><span>[</span><a href="?veaction=edit">modifier</a><span> | </span><a href="?action=edit">modifier le code</a><span>]</span></span>'],
+  ])("a wiki heading does not end in its %s link", (word, link) => {
+    const html = `<div class="mw-heading"><h2 id="History">History</h2>${link}</div><p>It began.</p><h3>Sources${link}</h3><p>Two.</p>`;
+    for (const out of both(html)) {
+      expect(out.split("\n")).toEqual(expect.arrayContaining(["## History", "### Sources"]));
+      expect(out).not.toContain(word);
+    }
+  });
+
+  it("keeps a button that is content, an unclosed one, and everything under fullPage", () => {
+    for (const out of both("<h3><button>How do I return an item?</button></h3><p>By post.</p>")) expect(out).toContain("How do I return an item?");
+    for (const out of both("<pre>one <button>copy\ntwo</pre><p>Middle.</p><button>x</button>")) expect(out).toMatch(/two[\s\S]*Middle/);
+    expect(htmlToText("<pre>run()<button>copy</button></pre>", { fullPage: true })).toContain("copy");
+  });
+
+  it("stays linear on thousands of unclosed buttons", () => {
+    const html = `${"<pre><button></pre>".repeat(40_000)}</button>`;
+    const start = performance.now();
+    htmlToText(html);
+    expect(performance.now() - start).toBeLessThan(4000);
+  });
+});
+
 describe("extraction on realistic pages", () => {
   const page = (name: string) => readFileSync(join(__dirname, "fixtures", "html", `${name}.html`), "utf8");
   const extract = (name: string) => htmlToText(extractMainHtml(page(name)));
