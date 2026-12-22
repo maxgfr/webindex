@@ -1188,6 +1188,52 @@ function headlineProse(clean: string, stats: (from: number, to: number) => TextS
   return out + clean.slice(last, region.end);
 }
 
+// The blocks whose prose is not the page's own: asides, forms, and what readers
+// or the site wrote around the text. A page is not judged by its comments.
+const SIDE_TAGS = ["aside", "nav", "header", "footer", "form", "dialog"];
+const SIDE_WORDS = /comment|repl(?:y|ies)|respon[ds]|discuss|review|related|sidebar|footer|cookie|consent|banner|promo|newsletter/i;
+
+/**
+ * Whether the page says much more outside `kept` than inside it: the candidate
+ * was a part with a telling name, not the content. A specification anchors its
+ * sections by their titles, so that `<div id="content">` is the section ABOUT
+ * content, one page out of two hundred; a report has one `<article>` that is a
+ * boxed quotation. Counted in prose, side blocks aside (see SIDE_TAGS).
+ */
+function leavesMostOut(clean: string, kept: readonly Region[], stats: (from: number, to: number) => TextStats, factor: number): boolean {
+  let own = 0;
+  let outside = stats(0, clean.length).prose;
+  for (const r of kept) {
+    const s = stats(r.start, r.end);
+    own += s.len - s.link;
+    outside -= s.prose;
+  }
+  const limit = Math.max(MIN_PROSE, own * factor);
+  // Most pages stop here, on two figures already at hand.
+  if (outside <= limit) return false;
+  const named = (open: string) => {
+    const attrs = htmlAttributes(open);
+    return SIDE_WORDS.test(`${attrs.get("id") ?? ""} ${attrs.get("class") ?? ""}`);
+  };
+  const side = [
+    ...SIDE_TAGS.flatMap((tag) => balancedRegions(clean, tag, () => true)),
+    ...["div", "section", "ol", "ul"].flatMap((tag) => balancedRegions(clean, tag, named)),
+  ].sort((a, b) => a.start - b.start);
+  let reach = -1;
+  let next = 0;
+  for (const r of side) {
+    if (r.start < reach) continue;
+    // One that holds a kept region is the page's own wrapper, one inside it is
+    // counted already. Both lists are in page order: they are walked together.
+    while (next < kept.length && kept[next]!.end <= r.start) next++;
+    if (next < kept.length && kept[next]!.start < r.end) continue;
+    reach = r.end;
+    outside -= stats(r.start, r.end).prose;
+    if (outside <= limit) return false;
+  }
+  return true;
+}
+
 /**
  * The main content region of `html`, or `html` itself when none is found with
  * confidence.
@@ -1214,10 +1260,13 @@ export function extractMainHtml(html: string): string {
   const roleMainTags = new Set(["main", ...elementsWith(clean, ROLE_MAIN_ANY)]);
   const stats = textProfile(clean);
   // Strongest tier first; the first tier with a candidate decides.
-  const tiers: { tags: string[]; isCandidate: (open: string) => boolean }[] = [
-    { tags: [...roleMainTags], isCandidate: (open) => /^<main[\s/>]/i.test(open) || ROLE_MAIN.test(open) },
-    { tags: ["article"], isCandidate: () => true },
-    { tags: ["div", "section"], isCandidate: isContentContainer },
+  // `most` is how many times its own text a tier's pick may leave out (see
+  // leavesMostOut): <main> is the author's word, an <article> can be one box of
+  // the page, and a class name is only a hint.
+  const tiers: { tags: string[]; isCandidate: (open: string) => boolean; most: number }[] = [
+    { tags: [...roleMainTags], isCandidate: (open) => /^<main[\s/>]/i.test(open) || ROLE_MAIN.test(open), most: Number.POSITIVE_INFINITY },
+    { tags: ["article"], isCandidate: () => true, most: 3 },
+    { tags: ["div", "section"], isCandidate: isContentContainer, most: 1 },
   ];
   for (const tier of tiers) {
     const regions = tier.tags.flatMap((tag) => balancedRegions(clean, tag, tier.isCandidate)).sort((a, b) => a.start - b.start);
@@ -1258,6 +1307,7 @@ export function extractMainHtml(html: string): string {
     // is probably a wrong match — fall back to the full document. The whole
     // page is only measured when the region is short enough for it to matter.
     if (keptLen < 500 && keptLen < visibleLength(clean) * 0.3) return whole;
+    if (Number.isFinite(tier.most) && leavesMostOut(clean, kept, stats, tier.most)) return whole;
     if (kept.length === 1) return clean.slice(best.start, best.end);
     return kept.map((r) => `<div>${clean.slice(r.start, r.end)}</div>`).join("\n");
   }
