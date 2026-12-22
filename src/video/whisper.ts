@@ -97,7 +97,7 @@ export async function whisperTranscribe(
   return withTempDir("whisper", async (dir) => {
     const infoPath = join(dir, "info.json");
     writeFileSync(infoPath, info);
-    const dl = await downloadMedia(["--load-info-json", infoPath, "-f", AUDIO_FORMAT], dir, "audio", { run, timeoutMs: left, signal, knownOnly });
+    const dl = await downloadMedia(["--load-info-json", infoPath, "-f", AUDIO_FORMAT], dir, "audio", { run, timeoutMs: left, signal, knownOnly, info });
     if (signal?.aborted) return refund({ failed: "whisper: cancelled" });
     // Timed out before any transcription ran: the budget counts transcriptions.
     if ("timedOut" in dl) return refund(timedOut);

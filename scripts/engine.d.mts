@@ -480,9 +480,10 @@ declare function probeVideo(url: string, run?: VideoRunner, signal?: AbortSignal
 /**
  * yt-dlp's failure, said the way a reader can act on it. The order matters:
  * YouTube's own wording names the most specific cause, and a 403 is the least
- * specific of them.
+ * specific of them. `site` (as siteOf spells it) names who refused when the
+ * message does not; without either it is YouTube.
  */
-declare function classifyYtdlpError(stderr: string): string;
+declare function classifyYtdlpError(stderr: string, site?: string): string;
 /**
  * One subtitle track, as WebVTT text. Fed the probe's own JSON through
  * `--load-info-json`, so the page is not extracted a second time.

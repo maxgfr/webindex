@@ -5,7 +5,7 @@ import { videoDeps, type VideoDeps, type VideoLadderOptions } from "./ladder.js"
 import { formatStamp } from "./markdown.js";
 import { fetchVideoRun } from "./run.js";
 import { knownVideo, youtubeListKind, youtubeVideoId } from "./url.js";
-import { classifyYtdlpError, runYtdlp } from "./ytdlp.js";
+import { classifyYtdlpError, runYtdlp, siteOfUrl, str } from "./ytdlp.js";
 
 // Several videos at once: a playlist or a channel listed without reading any
 // of them (`--flat-playlist`), each video then kept as its own run, and a
@@ -59,7 +59,7 @@ export async function listVideos(
     knownOnly: opts.knownHostsOnly,
   });
   if (r.missing) return { error: "install yt-dlp (https://github.com/yt-dlp/yt-dlp) to read videos" };
-  if (!r.ok) return { error: classifyYtdlpError(r.stderr) };
+  if (!r.ok) return { error: classifyYtdlpError(r.stderr, siteOfUrl(url)) };
   try {
     const info = JSON.parse(r.stdout) as { title?: string; entries?: Record<string, unknown>[] };
     const videos = (info.entries ?? []).flatMap((e): ListedVideo[] => {
@@ -67,7 +67,7 @@ export async function listVideos(
       const ie = typeof e.ie_key === "string" ? e.ie_key : "";
       // A channel tab, a nested playlist or a user page is not a video, whatever its id looks like.
       if (!id || e._type === "playlist" || /tab|playlist|channel|user|album|showcase/i.test(ie)) return [];
-      const title = typeof e.title === "string" ? e.title : id;
+      const title = str(e.title) ?? id;
       const duration = typeof e.duration === "number" ? { duration: e.duration } : {};
       if (youtubeListKind(url)) {
         // A YouTube listing: only YouTube videos, by the id YouTube gave them.
@@ -81,7 +81,8 @@ export async function listVideos(
     });
     // A playlist can hold one video twice: read once, labelled once.
     const unique = videos.filter((v, i) => videos.findIndex((w) => w.url === v.url) === i);
-    return { ...(info.title ? { title: info.title } : {}), videos: unique.slice(0, limit) };
+    const listTitle = str(info.title);
+    return { ...(listTitle ? { title: listTitle } : {}), videos: unique.slice(0, limit) };
   } catch {
     return { error: "yt-dlp returned an unreadable listing" };
   }
