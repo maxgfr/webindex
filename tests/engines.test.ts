@@ -449,6 +449,24 @@ describe("an engine that refuses to answer says so, rather than reporting an emp
     expect(r.note).toMatch(/returned no results/);
   });
 
+  it("does not call a result page it can no longer read an empty one", async () => {
+    // The day DuckDuckGo renames its classes, every search would have found nothing.
+    installFetchMock(() => ({ status: 200, body: DDG_LITE.replaceAll("result-link", "r2-link") }));
+    const r = await searchViaKeyless("ddglite", "token bucket");
+    expect(r).toMatchObject({ hits: [], status: 200 });
+    expect(r.answered).toBeFalsy();
+    expect(r.note).toMatch(/layout is not recognised \(3 links left unread\)/);
+    expect((await search("token bucket", { engines: ["ddglite"] })).searched).toBe(false);
+  });
+
+  it("does not call another host's page an answer", async () => {
+    // A captive portal or a company proxy answers every address with its own page, and a 200.
+    installFetchMock(() => ({ status: 200, body: "<html><h1>Sign in to the guest network</h1></html>", url: "https://portal.hotel.test/login" }));
+    const r = await searchViaKeyless("mojeek", "x");
+    expect(r.answered).toBeFalsy();
+    expect(r.note).toContain("portal.hotel.test");
+  });
+
   it("still calls a 404 unreachable — that one really is the host, not the bot policy", async () => {
     installFetchMock(() => ({ status: 404, body: "" }));
     const r = await searchViaKeyless("ddg", "x");

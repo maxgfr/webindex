@@ -281,6 +281,16 @@ describe("searchViaSearxng", () => {
     expect(r.notes).toEqual(["SearXNG returned no results."]);
   });
 
+  it.each(["null", "7", "{}", '{"results":{}}', '{"error":"no such\\nroute"}'])("reads %s as a failure, not as an empty web", async (body) => {
+    // Something else on that port, or a proxy in front of it, answering 200 with JSON of its own.
+    const base = nextBase();
+    installFetchMock(routes([["/search", { body, contentType: "application/json" }]]));
+    const r = await searchViaSearxng("q", { searxng: base });
+    expect(r.rungs?.[0]?.outcome).toBe("error");
+    expect(r.searched).toBe(false);
+    expect(r.notes).toEqual([expect.stringMatching(/^SearXNG answered with no result list(?: — |: no such route$)/)]);
+  });
+
   it("names rate limiting rather than reporting no results", async () => {
     const base = nextBase();
     const spy = installFetchMock((url) => (url.includes("/search") ? { status: 429, body: "slow down" } : { body: "ok" }));

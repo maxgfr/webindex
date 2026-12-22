@@ -260,7 +260,7 @@ export async function searchViaSearxng(query: string, opts: SearchOptions = {}):
       }
       break;
     }
-    let data: { results?: unknown[]; unresponsive_engines?: unknown[] };
+    let data: { results?: unknown; unresponsive_engines?: unknown; error?: unknown } | null;
     try {
       data = JSON.parse(r.body);
     } catch {
@@ -270,14 +270,26 @@ export async function searchViaSearxng(query: string, opts: SearchOptions = {}):
       }
       break;
     }
-    for (const e of data.unresponsive_engines ?? []) {
+    // SearXNG always sends its list, an empty one included. JSON without it is
+    // something else on that port (or a proxy's error), and says nothing about
+    // the web: it was read as "no results", or threw.
+    const results = data?.results;
+    if (!Array.isArray(results)) {
+      if (p === 0) {
+        failed = "error";
+        const said = typeof data?.error === "string" ? `: ${data.error.replace(/\s+/g, " ").slice(0, 200)}` : " — is that address a SearXNG instance?";
+        notes.push(`SearXNG answered with no result list${said}`);
+      }
+      break;
+    }
+    for (const e of Array.isArray(data?.unresponsive_engines) ? data.unresponsive_engines : []) {
       const pair = Array.isArray(e) ? e : [];
       if (typeof pair[0] === "string") suspended.set(pair[0], typeof pair[1] === "string" ? pair[1] : "unavailable");
     }
     const before = hits.length;
-    for (const raw of data.results ?? []) {
-      const it = raw as { url?: unknown; title?: unknown; content?: unknown };
-      if (typeof it.url !== "string") continue;
+    for (const raw of results) {
+      const it = raw as { url?: unknown; title?: unknown; content?: unknown } | null;
+      if (typeof it?.url !== "string") continue;
       const key = canonicalizeUrl(it.url);
       if (seen.has(key)) continue;
       seen.add(key);
