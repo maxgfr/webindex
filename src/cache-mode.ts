@@ -13,7 +13,8 @@ export interface CacheMode {
    *
    * It holds for every HTTP client of this engine (httpGet, httpJson,
    * fetchAndExtract, the search rungs, the forge client) and every program it
-   * runs to reach the network (git, gh, yt-dlp, npx, another agent's reader),
+   * runs to reach the network (git, gh, yt-dlp, npx, docker, a browser on a
+   * public page, another agent's search or reader),
    * not only for the page cache. A service on this machine (Ollama, Qdrant) is
    * not the network and is still asked; one that answers from the web (SearXNG,
    * Firecrawl) is not.

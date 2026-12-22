@@ -16,6 +16,7 @@
 
 import { join } from "node:path";
 import { brand } from "../brand.js";
+import { cacheMode, offlineRefusal } from "../cache-mode.js";
 import { UsageError } from "../cli-kit.js";
 import { CdpError, type CdpClient, type CdpHandler, type CdpSession, SESSION_GONE } from "./cdp.js";
 import { type BrowserDeps, browserDeps } from "./deps.js";
@@ -186,7 +187,8 @@ function tabList(map: Record<string, string>, pages: TargetInfo[], current: stri
 /**
  * Only http(s) pages (and about:blank) are opened: `javascript:` runs in the page,
  * `data:` renders what a link says, and `file:` would show local files to an agent
- * a page may be steering. Local files are for `extract`.
+ * a page may be steering. Local files are for `extract`. Offline, only this
+ * machine's own pages.
  */
 export function assertOpenableUrl(url: string): void {
   const u = url.trim();
@@ -200,6 +202,13 @@ export function assertOpenableUrl(url: string): void {
     }
   }
   if (!ok) throw new UsageError(`only http(s) URLs (and about:blank) can be opened — use \`${brand().cli} extract <path>\` for local files`);
+  assertOnline(u);
+}
+
+/** Offline mode holds for the browser too: nothing public is asked for. */
+function assertOnline(url: string): void {
+  const offline = offlineRefusal(url);
+  if (offline) throw new UsageError(offline);
 }
 
 /**
@@ -673,9 +682,10 @@ export class BrowserSession {
   }
 
   private async history(step: -1 | 1, timeoutMs?: number): Promise<NavigationResult> {
-    const h = await this.page.send<{ currentIndex: number; entries: { id: number }[] }>("Page.getNavigationHistory");
+    const h = await this.page.send<{ currentIndex: number; entries: { id: number; url?: string }[] }>("Page.getNavigationHistory");
     const entry = h.entries[h.currentIndex + step];
     if (!entry) throw new Error(step < 0 ? "no previous page in this tab's history" : "no next page in this tab's history");
+    assertOnline(entry.url ?? "");
     return this.settle(
       step < 0 ? "going back" : "going forward",
       (t) => this.page.send("Page.navigateToHistoryEntry", { entryId: entry.id }, { timeoutMs: t }),
@@ -691,7 +701,8 @@ export class BrowserSession {
     return this.history(1, opts.timeoutMs);
   }
 
-  reload(opts: { timeoutMs?: number } = {}): Promise<NavigationResult> {
+  async reload(opts: { timeoutMs?: number } = {}): Promise<NavigationResult> {
+    if (cacheMode().offline) assertOnline(await this.currentUrl());
     return this.settle("reloading", (t) => this.page.send("Page.reload", undefined, { timeoutMs: t }), opts.timeoutMs);
   }
 
@@ -838,6 +849,8 @@ export class BrowserSession {
  * the saved one if it still exists, else the first page, else a fresh one.
  */
 export async function openBrowserSession(opts: OpenOptions = {}): Promise<BrowserSession> {
+  // Before a browser is started for it.
+  if (opts.url !== undefined) assertOpenableUrl(opts.url);
   const deps = browserDeps(opts.deps);
   // A scratch tab is a read's: a browser it has to start is started out of the way.
   const endpoint = await resolveEndpoint({ ...opts, deps, quiet: opts.quiet ?? opts.scratch === true });

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { envName } from "../src/brand.js";
+import { resetCacheMode, setCacheMode } from "../src/cache-mode.js";
 import type { BrowserDeps } from "../src/browser/deps.js";
 import * as discovery from "../src/browser/discovery.js";
 import { assertOpenableUrl, type BrowserSession, browserStatus, closeBrowser, openBrowserSession, withPage } from "../src/browser/session.js";
@@ -586,6 +587,22 @@ describe("detach, shutdown and status", () => {
     expect(methods()).not.toContain("Browser.close");
     expect(fake.targets).toHaveLength(1);
     expect(readSession()?.targetId).toBe("T1");
+  });
+
+  it("opens nothing public offline, and starts no browser for it", async () => {
+    setCacheMode({ offline: true });
+    try {
+      const spawned = fakeSpawn({ port: fake.port });
+      await expect(openBrowserSession({ url: "https://a.test/", deps: deps({ spawn: spawned.spawn }) })).rejects.toThrow("offline: a.test was not asked");
+      expect(spawned.calls).toEqual([]);
+      const s = await attach();
+      await expect(s.navigate("https://a.test/")).rejects.toThrow("offline: a.test was not asked");
+      await expect(s.newTab("https://a.test/")).rejects.toThrow("offline: a.test was not asked");
+      expect(methods()).not.toContain("Page.navigate");
+      expect(() => assertOpenableUrl("http://127.0.0.1:3000/")).not.toThrow();
+    } finally {
+      resetCacheMode();
+    }
   });
 
   it("shutdown closes a browser we launched and clears our state", async () => {

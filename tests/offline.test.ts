@@ -35,7 +35,11 @@ import {
 import { envName } from "../src/brand.js";
 import { resetHaveCache } from "../src/exec.js";
 import { resetNpxState } from "../src/pdf/npx.js";
-import { resetFirecrawlProbeCache } from "../src/firecrawl.js";
+import { firecrawlReady, probeFirecrawl, resetFirecrawlProbeCache } from "../src/firecrawl.js";
+import { readVia, searchVia } from "../src/harness.js";
+import { readRenderedPage } from "../src/browser/read.js";
+import { probeSearxng, resetSearxngProbeCache } from "../src/search.js";
+import { stackControl } from "../src/stack.js";
 
 let asked: string[];
 
@@ -139,6 +143,39 @@ describe("offline mode, beyond this engine's own HTTP client", () => {
     expect(await rescueViaHarnesses("https://example.org/a", { status: 403, text: "" }, ["claude"])).toEqual({ notes: ["No other agent was asked: offline."] });
   });
 
+  it("does not probe a remote service, and does not remember it as down", async () => {
+    resetFirecrawlProbeCache();
+    resetSearxngProbeCache();
+    const start = vi.fn();
+    expect(await probeFirecrawl("https://fc.example.org", true)).toBe(false);
+    expect(await firecrawlReady("https://fc.example.org", { firecrawl: "https://fc.example.org" })).toBe(false);
+    expect(await firecrawlReady("http://localhost:3002", {}, start, start)).toBe(false);
+    expect(await probeSearxng("https://sx.example.org", true)).toBe(false);
+    expect(start).not.toHaveBeenCalled();
+    expect(asked).toEqual([]);
+    setCacheMode({ offline: false });
+    expect(await probeFirecrawl("https://fc.example.org", true)).toBe(true);
+    expect(await probeSearxng("https://sx.example.org", true)).toBe(true);
+    resetFirecrawlProbeCache();
+    resetSearxngProbeCache();
+  });
+
+  it("renders no public page in the browser", async () => {
+    const spawn = vi.fn();
+    await expect(readRenderedPage("https://example.org/a", { deps: { spawn } })).rejects.toThrow("offline: example.org was not asked");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("does not bring the stack up: that pulls images", () => {
+    const run = vi.fn(() => ({ ok: true, status: 0, stdout: "", stderr: "" }));
+    for (const service of ["searxng", "firecrawl", "semantic"]) {
+      const r = stackControl(service, "up", { run, has: () => true });
+      expect(r.code, service).toBe(1);
+      expect(r.message, service).toContain("offline");
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("does not run yt-dlp", async () => {
     const run = vi.fn();
     expect(await probeVideo("https://www.youtube.com/watch?v=dQw4w9WgXcQ", run)).toEqual({ error: "offline: yt-dlp was not run" });
@@ -167,6 +204,16 @@ describe("offline mode, beyond this engine's own HTTP client", () => {
       resetHaveCache();
       resetNpxState();
       rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("does not start another agent to search or to read", async () => {
+      standIn("claude", `echo "claude $*" >> "${join(dir, "log")}"; echo '{}'`);
+      expect(await searchVia("claude", ["whales"])).toEqual({ harness: "claude", hits: [], notes: ["claude was not asked to search: offline."] });
+      expect(await readVia("claude", "https://example.org/a")).toMatchObject({
+        status: "failed",
+        note: "claude was not asked to read https://example.org/a: offline.",
+      });
+      expect(log()).toBe("");
     });
 
     it("does not look a repository's name up through gh", async () => {

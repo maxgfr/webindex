@@ -35,6 +35,7 @@
 
 import { type HumanAnswer, humanAskMode, humanAskTimeoutMs } from "../ask.js";
 import { brand, envInt, envName } from "../brand.js";
+import { offlineRefusal } from "../cache-mode.js";
 import { type ExtractResult, extractFromHtml } from "../fetch.js";
 import { hiddenNote } from "../html.js";
 import { type CdpHandler, isSessionGone } from "./cdp.js";
@@ -470,6 +471,8 @@ async function read(url: string, opts: ReadPageOptions): Promise<ExtractResult> 
   const cancelled = () => new Error(`reading ${url} in the browser was cancelled`);
   const { signal } = opts;
   if (signal?.aborted) throw cancelled();
+  const offline = offlineRefusal(url);
+  if (offline) throw new Error(offline);
   const deps = browserDeps(opts.deps);
   const timeoutMs = opts.timeoutMs ?? envInt("BROWSER_TIMEOUT_MS", 30_000, 5000, 300_000);
   // A handoff waits for the human on top of the render: the load before it, the read after it.

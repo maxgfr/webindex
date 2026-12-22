@@ -1,5 +1,5 @@
 import { brand, env, envName } from "./brand.js";
-import { cacheMode } from "./cache-mode.js";
+import { cacheMode, offlineRefusal } from "./cache-mode.js";
 import { cleanInline, httpJson, readCappedBytes, sleep } from "./fetch.js";
 import { baseLang, resolveRegion } from "./locale.js";
 import { type AutostartResult, autostartFirecrawlLocal, keepFirecrawlLocalCurrent, resetFirecrawlAutostart, type UpkeepResult } from "./stack.js";
@@ -215,6 +215,7 @@ const engineCache = new Map<string, { verdict: Promise<FirecrawlEngine>; failedA
  * behaviour is the default everywhere else.
  */
 export function firecrawlEngine(base: string): Promise<FirecrawlEngine> {
+  if (offlineRefusal(base)) return Promise.resolve({ kind: "self-hosted" });
   const hit = engineCache.get(base);
   if (hit && (hit.failedAt === undefined || Date.now() - hit.failedAt < PROBE_DOWN_TTL_MS)) return hit.verdict;
   const entry: { verdict?: Promise<FirecrawlEngine>; failedAt?: number } = {};
@@ -420,6 +421,8 @@ export function looksLikeFirecrawl(contentType: string | null, body: string): bo
  * a single shot.
  */
 export function probeFirecrawl(base: string, explicit = false): Promise<boolean> {
+  // Not memoised: it says nothing about the server.
+  if (offlineRefusal(base)) return Promise.resolve(false);
   return probeCache.get(`${base}|${explicit}`, async () => {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
@@ -474,6 +477,8 @@ export async function firecrawlReady(
   start: () => Promise<AutostartResult> = () => autostartFirecrawlLocal(),
   upkeep: () => Promise<UpkeepResult> = () => keepFirecrawlLocalCurrent(),
 ): Promise<boolean> {
+  // Even one on this machine reads from the web, and its upkeep downloads.
+  if (cacheMode().offline) return false;
   const explicit = firecrawlIsExplicit(opts);
   const mayStart = !explicit && opts.autostart !== false && base === FIRECRAWL_DEFAULT_BASE;
   if (await probeFirecrawl(base, explicit)) {

@@ -1,5 +1,5 @@
 import { brand, countOption, env, envName } from "./brand.js";
-import { cacheMode } from "./cache-mode.js";
+import { cacheMode, offlineRefusal } from "./cache-mode.js";
 import { httpGet, pageDelayMs, readCappedBytes, sleep } from "./fetch.js";
 import { firecrawlBase, ProbeMemo, searchViaFirecrawl, type FirecrawlHit } from "./firecrawl.js";
 import { acceptLanguageHeader, searxngLanguage } from "./locale.js";
@@ -157,6 +157,8 @@ export function resetSearxngProbeCache(): void {
  * ceiling into roughly 4.6s on a blackholed host. A probe wants a single shot.
  */
 export function probeSearxng(base: string, explicit = false): Promise<boolean> {
+  // Not memoised: it says nothing about the server.
+  if (offlineRefusal(base)) return Promise.resolve(false);
   return probeCache.get(`${base}|${explicit}`, async () => {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { envName } from "./brand.js";
-import { offlineRefusal } from "./cache-mode.js";
+import { cacheMode } from "./cache-mode.js";
 import { htmlToText, mainContent } from "./fetch.js";
 import { hiddenNote } from "./html.js";
 import { runWithInput } from "./pdf/exec.js";
@@ -348,6 +348,7 @@ function httpUrl(raw: unknown): string | undefined {
 
 /** Run `queries` through one harness's own web search. Hits are http(s)-checked and de-duplicated. Never throws. */
 export async function searchVia(h: HarnessName, queries: string[], opts: { perQuery?: number; timeoutMs?: number } = {}): Promise<HarnessSearch> {
+  if (cacheMode().offline) return { harness: h, hits: [], notes: [`${h} was not asked to search: offline.`] };
   const r = await call(h, searchPrompt(queries, opts.perQuery ?? 8), SEARCH_SCHEMA, opts.timeoutMs ?? harnessTimeoutMs());
   if (!r.ok) return { harness: h, hits: [], notes: [`Harness search via ${r.error}.`] };
   const obj = firstJsonObject(r.answer) as { hits?: unknown } | undefined;
@@ -399,6 +400,8 @@ function asText(raw: string): { text: string; note?: string } {
 
 /** Ask one harness to read `url`. Never throws. */
 export async function readVia(h: HarnessName, url: string, opts: { timeoutMs?: number } = {}): Promise<HarnessRead> {
+  // Another agent works through its own service, whatever the page's address.
+  if (cacheMode().offline) return { harness: h, status: "failed", relayed: true, note: `${h} was not asked to read ${url}: offline.` };
   const r = await call(h, readPrompt(url), READ_SCHEMA, opts.timeoutMs ?? harnessTimeoutMs());
   if (!r.ok) return { harness: h, status: "failed", relayed: true, note: `Harness read of ${url} via ${r.error}.` };
   const raw = r.fetched.get(url) ?? [...r.fetched.values()][0];
@@ -459,7 +462,7 @@ export async function rescueViaHarnesses(
   opts: { timeoutMs?: number } = {},
 ): Promise<HarnessRescue> {
   if (!use.length || !harnessWorthReading(read)) return { notes: [] };
-  if (offlineRefusal(url)) return { notes: ["No other agent was asked: offline."] };
+  if (cacheMode().offline) return { notes: ["No other agent was asked: offline."] };
   const notes: string[] = [];
   for (const h of use) {
     const got = await readVia(h, url, opts);

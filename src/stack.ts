@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { brand, env, envFlag, envInt, envName } from "./brand.js";
 import { cacheDir } from "./cache.js";
+import { cacheMode } from "./cache-mode.js";
 import { engineFromHealth, looksLikeFirecrawl } from "./firecrawl.js";
 import {
   FIRECRAWL_IMAGE_DIGEST,
@@ -675,6 +676,9 @@ export function stackControl(service: string | string[], action: string, deps: S
   }
   if (action !== "up" && action !== "down" && action !== "status") {
     return { message: `${tag}: unknown action "${action}" (use: up | down | status)`, code: 1 };
+  }
+  if (action === "up" && cacheMode().offline) {
+    return { message: `${tag}: not started: offline. \`up\` pulls images and models, and what it starts answers from the web.`, code: 1 };
   }
 
   // Firecrawl alone may be the one binary rather than the five containers.
@@ -1495,6 +1499,7 @@ let upkeepAttempt: { at: number; result: Promise<UpkeepResult> } | undefined;
  * never prints.
  */
 export function keepFirecrawlLocalCurrent(deps: AutostartDeps = {}): Promise<UpkeepResult> {
+  if (cacheMode().offline) return Promise.resolve({ why: "offline" });
   const setting = firecrawlAutoupdateSetting();
   if (!setting.enabled) return Promise.resolve({ why: `auto-update is off (${setting.why})` });
   if (upkeepAttempt && Date.now() - upkeepAttempt.at < UPKEEP_RETRY_MS) return upkeepAttempt.result;
