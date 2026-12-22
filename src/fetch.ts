@@ -51,7 +51,7 @@ import { knownVideo, transcribeVideo, transcriptMarkdown } from "./video.js";
 import { type BrowserFetchMode, browserFetchModeFor, type HumanHandoff, type HumanOutcome, humanWall, worthRendering } from "./browser/mode.js";
 import { challengePage, looksLikeJunkExtraction, readFellShort } from "./junk.js";
 import { challengeUrl, usefulChars } from "./walls.js";
-import { type ReadObstacle, readObstacle, signInPage, unknownDoi } from "./obstacle.js";
+import { paidNote, type ReadObstacle, readObstacle, signInPage, unknownDoi } from "./obstacle.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
 import { declaresPaidContent } from "./structured.js";
 import { trimBlankLines } from "./trim.js";
@@ -1641,7 +1641,7 @@ export async function fetchAndExtract(
     const got = await renderInBrowser(url, opts);
     if (got.result) return named(url, got.result, opts);
     const res = await named(url, await readWithoutBrowser(url, opts, wantsPdf, wantsDoc, { page: false }), opts);
-    return { ...res, note: [`${got.note}; read without it.`, got.detail, res.note].filter(Boolean).join(" "), ...handoff(got) };
+    return { ...res, ...stoppedInBrowser(res, got), note: [`${got.note}; read without it.`, got.detail, res.note].filter(Boolean).join(" "), ...handoff(got) };
   }
   const seen = { page: false };
   const res = await named(url, await readWithoutBrowser(url, opts, wantsPdf, wantsDoc, seen), opts);
@@ -1657,11 +1657,9 @@ export async function fetchAndExtract(
       ...(await named(url, got.result, opts)),
       note: [`Read ${url} in the browser: the built-in fetch ${why}.`, got.result.note].filter(Boolean).join(" "),
     };
-  // The browser may have found out what the plain refusal was.
-  const seenByBrowser = got.result && res.obstacle?.kind !== "check" ? readObstacle(got.result) : undefined;
   return {
     ...res,
-    ...(seenByBrowser?.kind === "check" ? { obstacle: seenByBrowser, humanCheck: got.result?.humanCheck } : {}),
+    ...stoppedInBrowser(res, got),
     note: [res.note, got.result ? got.result.note : `${got.note}.`, got.detail].filter(Boolean).join(" ") || undefined,
     ...handoff(got.result ?? got),
   };
@@ -1689,6 +1687,17 @@ async function named(url: string, res: ExtractResult, opts: FetchOptions): Promi
   return { ...res, obstacle };
 }
 
+/**
+ * The check the browser was stopped at, for a read that could only say it was
+ * refused: some sites show theirs to a browser alone. Not for a read that has a
+ * text, which a check on the second look takes nothing from.
+ */
+function stoppedInBrowser(res: ExtractResult, got: { humanCheck?: HumanCheck }): Pick<ExtractResult, "humanCheck" | "obstacle"> {
+  const { humanCheck } = got;
+  if (!humanCheck || res.text.trim() || res.obstacle?.kind === "check" || res.obstacle?.kind === "dead") return {};
+  return { humanCheck, obstacle: readObstacle({ status: humanCheck.status, finalUrl: humanCheck.finalUrl, humanCheck }) };
+}
+
 type FetchOptions = NonNullable<Parameters<typeof fetchAndExtract>[1]>;
 
 /**
@@ -1701,15 +1710,20 @@ async function renderInBrowser(
   url: string,
   opts: FetchOptions,
 ): Promise<
-  | { result: ExtractResult; note?: undefined; detail?: undefined; handoff?: undefined }
-  | { result?: undefined; note: string; detail?: string; handoff?: HumanOutcome }
+  | { result: ExtractResult; note?: undefined; detail?: undefined; handoff?: undefined; humanCheck?: undefined }
+  | { result?: undefined; note: string; detail?: string; handoff?: HumanOutcome; humanCheck?: HumanCheck }
 > {
   try {
     const { readRenderedPage } = await import("./browser/read.js");
     const { format, fullPage, stripConsent, keepHtml, signal, timeoutMs, human } = opts;
     const result = await readRenderedPage(url, { format, fullPage, stripConsent, keepHtml, signal, timeoutMs, ...(human ? { human } : {}) });
     if (result.status >= 400)
-      return { note: `The browser got HTTP ${result.status} for ${url}`, detail: result.note, ...(result.handoff ? { handoff: result.handoff } : {}) };
+      return {
+        note: `The browser got HTTP ${result.status} for ${url}`,
+        detail: result.note,
+        ...(result.handoff ? { handoff: result.handoff } : {}),
+        ...(result.humanCheck ? { humanCheck: result.humanCheck } : {}),
+      };
     return { result };
   } catch (e) {
     return { note: `The browser could not read ${url} (${e instanceof Error ? e.message : String(e)})` };
@@ -1801,10 +1815,6 @@ async function rescueWithFirecrawl(url: string, opts: FetchOptions, res: Extract
 }
 
 /**
- * The built-in fetch and its document ladders. `firecrawlNote` is what a
- * Firecrawl that read first and failed has to say, carried on the answer.
- */
-/**
  * An answer with its page as text. One asked for as a document keeps its bytes
  * undecoded, and a site that checks its visitors answers a PDF's address with
  * the same HTML page as any other: unread, it was a plain refusal.
@@ -1814,6 +1824,10 @@ function readable(res: HttpResult): HttpResult {
   return { ...res, body: decodeBody(res.bytes.subarray(0, DEFAULT_MAX_RESPONSE_BYTES), res.contentType) };
 }
 
+/**
+ * The built-in fetch and its document ladders. `firecrawlNote` is what a
+ * Firecrawl that read first and failed has to say, carried on the answer.
+ */
 async function readNatively(
   url: string,
   opts: FetchOptions,
@@ -2048,8 +2062,7 @@ async function readNatively(
     isHtml && !extracted.text.trim()
       ? `Read ${url} but its HTML holds no text${/<script[\s>]/i.test(body) ? ": its scripts draw the page, and only a browser runs them" : ""}.`
       : undefined;
-  const paid =
-    extracted.paywalled && extracted.text ? `${url} declares itself paid content, so this text may be only the part shown before its paywall.` : undefined;
+  const paid = extracted.paywalled && extracted.text ? paidNote(url) : undefined;
   const led = isHtml && door ? `${url} led to a sign-in page (${res.url}): this is that page's text, not the one asked for.` : undefined;
   const { paywalled, ...read } = extracted;
   return {

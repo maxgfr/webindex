@@ -198,6 +198,22 @@ describe("fetchAndExtract with browser: fallback", () => {
     expect(failed.note).toBe("Could not fetch https://x.test/a (status 403). The browser could not read https://x.test/a (launch failed).");
   });
 
+  it("reports a check only the browser was shown, where the fetch got a bare refusal", async () => {
+    const url = "https://x.test/a";
+    const humanCheck = { by: "cloudflare", finalUrl: url, status: 403, signals: ["title"] } as const;
+    read.mockResolvedValue(rendered(url, { text: "", status: 403, note: "cloudflare challenge — open it", humanCheck: { ...humanCheck, signals: ["title"] } }));
+    installFetchMock(routes([["x.test", { status: 403, body: "Forbidden" }]]));
+    for (const browser of ["fallback", "always"] as const) {
+      const r = await fetchAndExtract(url, { browser });
+      expect(r, browser).toMatchObject({ text: "", humanCheck, obstacle: { kind: "check", by: "cloudflare", status: 403 } });
+    }
+    // A text the fetch did read is the page: what the browser met takes nothing from it.
+    installFetchMock(routes([["x.test", { body: SHORT }]]));
+    const thin = await fetchAndExtract(url, { browser: "fallback" });
+    expect(thin.text).toBe("Loading…");
+    expect(thin.humanCheck ?? thin.obstacle).toBeUndefined();
+  });
+
   it("never retries a document, a non-text answer, a 304, a public-only caller or a cancelled fetch", async () => {
     installFetchMock(
       routes([
