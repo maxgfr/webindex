@@ -10,8 +10,10 @@ import {
   canonicalHref,
   closeTagRe,
   dropElements,
+  dropHidden,
   dropLandmarks,
   dropLanguageSelectors,
+  dropTagCharacters,
   firstElementText,
   HIDDEN_ELEMENTS,
   htmlAttributes,
@@ -1179,13 +1181,19 @@ function headlineProse(clean: string, stats: (from: number, to: number) => TextS
  * widget's JSON outscored the article, and a `__NEXT_DATA__` blob outside
  * `<main>` inflated the page until the size gate refused the real region.
  *
+ * What the page says it does not show is out too, whichever way this returns
+ * (see dropHidden): it is found here, on the whole page, because the button that
+ * opens a panel is often outside the region that holds it.
+ *
  * A candidate that is mostly link text — a row of related-article cards, which
  * news sites mark up as `<article>`s while the story itself sits in a plain
  * `<div>` — does not win on length alone: the prose under the page's `<h1>`
  * does, those lists cut out, when there is enough of it.
  */
 export function extractMainHtml(html: string): string {
-  const clean = dropElements(html, ["script", "style", "template", "svg"]);
+  const rendered = dropElements(html, ["script", "style", "template", "svg"]);
+  const clean = dropHidden(rendered);
+  const whole = clean === rendered ? html : clean;
   const roleMainTags = new Set(["main"]);
   for (const m of clean.matchAll(ROLE_MAIN_TAG)) roleMainTags.add(m[1]!.toLowerCase());
   const stats = textProfile(clean);
@@ -1233,11 +1241,11 @@ export function extractMainHtml(html: string): string {
     // Size gate: a tiny region (short absolutely AND a small share of the page)
     // is probably a wrong match — fall back to the full document. The whole
     // page is only measured when the region is short enough for it to matter.
-    if (keptLen < 500 && keptLen < visibleLength(clean) * 0.3) return html;
+    if (keptLen < 500 && keptLen < visibleLength(clean) * 0.3) return whole;
     if (kept.length === 1) return clean.slice(best.start, best.end);
     return kept.map((r) => `<div>${clean.slice(r.start, r.end)}</div>`).join("\n");
   }
-  return html;
+  return whole;
 }
 
 export const PDF_URL_RE = /\.pdf($|[?#])/i;
@@ -1890,7 +1898,7 @@ async function readNatively(
   seen.page = isHtml;
   const extracted = isHtml
     ? extractFromHtml(body, res.url, opts)
-    : { text: trimBlankLines(body), consentDropped: 0, title: undefined, canonical: undefined, metaDescription: undefined };
+    : { text: dropTagCharacters(trimBlankLines(body)), consentDropped: 0, title: undefined, canonical: undefined, metaDescription: undefined };
   const notDocument = answeredHtml
     ? `${url} looked like ${claimsPdf ? "a PDF" : "an office document"} but the server returned HTML (a login wall or landing page?), so it was read as a web page.`
     : undefined;
@@ -1931,12 +1939,14 @@ export function extractFromHtml(
   // One copy of the page without its scripts, styles and comments, read for
   // all three: each used to make its own pass over the whole page.
   const clean = dropElements(html, METADATA_HIDDEN);
+  const title = pageTitleIn(clean);
+  const description = metaDescriptionOf(clean);
   return {
-    text: consent.text,
+    text: dropTagCharacters(consent.text),
     consentDropped: consent.dropped,
-    title: pageTitleIn(clean),
+    title: title && dropTagCharacters(title),
     canonical: absoluteCanonical(canonicalHref(clean), finalUrl),
-    metaDescription: metaDescriptionOf(clean),
+    metaDescription: description && dropTagCharacters(description),
     ...(opts.keepHtml ? { html } : {}),
   };
 }

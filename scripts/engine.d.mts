@@ -1763,6 +1763,10 @@ declare function htmlCanonicalUrl(html: string): string | undefined;
  * widget's JSON outscored the article, and a `__NEXT_DATA__` blob outside
  * `<main>` inflated the page until the size gate refused the real region.
  *
+ * What the page says it does not show is out too, whichever way this returns
+ * (see dropHidden): it is found here, on the whole page, because the button that
+ * opens a panel is often outside the region that holds it.
+ *
  * A candidate that is mostly link text — a row of related-article cards, which
  * news sites mark up as `<article>`s while the story itself sits in a plain
  * `<div>` — does not win on length alone: the prose under the page's `<h1>`
