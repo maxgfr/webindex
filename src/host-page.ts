@@ -12,6 +12,7 @@ import { detectHumanCheck, humanCheckNote } from "./human-check.js";
 import { readObstacle } from "./obstacle.js";
 import { DEFAULT_MAX_RESPONSE_BYTES } from "./shared.js";
 import { trimBlankLines } from "./trim.js";
+import { domainOf } from "./url.js";
 
 export interface HostPage {
   /** The page the text is of: http or https. */
@@ -33,6 +34,8 @@ export interface HostPage {
 export interface ProvidedBy {
   by: string;
   relayed?: boolean;
+  /** The address the text was brought for: storeHostPage files it under that one only. */
+  url?: string;
 }
 
 export interface HostPageOptions {
@@ -52,14 +55,19 @@ function capBytes(text: string, max: number): { text: string; cut: boolean } {
   return { text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: true }), cut: true };
 }
 
-/** The sentence a source of this kind carries. */
-export function providedNote(url: string, p: ProvidedBy): string {
-  return `The text of ${url} was supplied by ${p.by}, not fetched by this engine${p.relayed ? "; a model relayed it, so confirm what you cite" : ""}.`;
+/**
+ * The sentence a source of this kind carries. A tool that ended on another site
+ * read a sign-in or a home page as often as a moved article: said, since nothing
+ * in the text tells them apart.
+ */
+export function providedNote(url: string, p: ProvidedBy, finalUrl = url): string {
+  const elsewhere = domainOf(finalUrl) === domainOf(url) ? "" : ` It came from another site, ${finalUrl}: check that it is the page asked for.`;
+  return `The text of ${url} was supplied by ${p.by}, not fetched by this engine${p.relayed ? "; a model relayed it, so confirm what you cite" : ""}.${elsewhere}`;
 }
 
 /**
  * A host's text for a URL, as the read a fetch would have given. Never throws:
- * an unusable URL, no text, or text that is itself a human check comes back
+ * an unusable URL, no text (or markup that holds none), or text that is itself a human check comes back
  * empty with a note, like a failed fetch. Store it with `storeHostPage`.
  */
 export function readHostPage(page: HostPage, opts: HostPageOptions = {}): ExtractResult {
@@ -74,7 +82,7 @@ export function readHostPage(page: HostPage, opts: HostPageOptions = {}): Extrac
   if (!http(page.url)) return refuse(`Not an http(s) URL: ${page.url}.`);
   const finalUrl = http(page.finalUrl) ? page.finalUrl : page.url;
   const by = page.by.replace(/\s+/g, " ").trim().slice(0, 80) || "the host";
-  const provided: ProvidedBy = { by, ...(page.relayed ? { relayed: true } : {}) };
+  const provided: ProvidedBy = { by, ...(page.relayed ? { relayed: true } : {}), url: page.url };
   const max = opts.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
   const { text: raw, cut } = capBytes(page.text, max);
   if (!raw.trim()) return refuse(`${by} supplied no text for ${page.url}.`);
@@ -90,6 +98,9 @@ export function readHostPage(page: HostPage, opts: HostPageOptions = {}): Extrac
     type === "text/html"
       ? extractFromHtml(clean, finalUrl, opts)
       : { text: type === "text/markdown" ? firecrawlText(clean, opts.format) : trimBlankLines(clean), consentDropped: 0 };
+  // Markup with nothing in it (an application its scripts draw) is no text either: marked
+  // `provided`, it read as the page, empty.
+  if (!read.text.trim()) return refuse(`What ${by} supplied for ${page.url} holds no text.`);
   const title = page.title?.replace(/\s+/g, " ").trim() || ("title" in read ? read.title : undefined);
   return {
     ...read,
@@ -97,7 +108,7 @@ export function readHostPage(page: HostPage, opts: HostPageOptions = {}): Extrac
     finalUrl,
     status: 200,
     provided,
-    note: [providedNote(page.url, provided), cut ? `Only its first ${max} bytes were kept.` : ""].filter(Boolean).join(" "),
+    note: [providedNote(page.url, provided, finalUrl), cut ? `Only its first ${max} bytes were kept.` : ""].filter(Boolean).join(" "),
     ...(cut ? { truncated: true } : {}),
   };
 }

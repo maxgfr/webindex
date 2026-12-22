@@ -96,20 +96,37 @@ function scan(res: HumanCheckInput): PageScan {
   const selectors = new Set<string>();
   const inline: PageScan["inline"] = [];
   let form = false;
-  for (const m of html.matchAll(TAG_RE)) {
+  // As a browser reads it: what a comment or a script holds is no element. Each
+  // is stepped over whole, so none of it is read twice; the close of one that
+  // never comes is looked for once, not once per opener (32,000 `<script>` in
+  // the scanned part cost a second and a half).
+  const next = new RegExp(`<!--|${TAG_RE.source}`, "g");
+  const scriptEnd = /<\/script(?=[\s/>])/gi;
+  let openComment = false;
+  let openScript = false;
+  for (let m = next.exec(html); m; m = next.exec(html)) {
     const tag = m[0];
+    if (tag === "<!--") {
+      const end = openComment ? -1 : html.indexOf("-->", m.index + 2);
+      if (end < 0) openComment = true;
+      else next.lastIndex = end + 3;
+      continue;
+    }
     if (tag[1] === "/" || tag[1] === "!" || tag[1] === "?") continue;
     const name = tagName(tag);
     const attrs = htmlAttributes(tag);
-    if (name === "script") {
+    if (name === "script" && !openScript) {
+      const from = next.lastIndex;
+      scriptEnd.lastIndex = from;
+      const end = scriptEnd.exec(html)?.index;
       const src = attrs.get("src");
       if (src) scriptUrls.push(src);
       else if (!/json/i.test(attrs.get("type") ?? "")) {
-        const from = m.index + tag.length;
-        const end = html.indexOf("</script", from);
-        const code = html.slice(from, end < 0 ? html.length : end);
+        const code = html.slice(from, end);
         for (const [re, by, signal] of INLINE) if (re.test(code)) inline.push({ by, signal });
       }
+      if (end === undefined) openScript = true;
+      else next.lastIndex = end;
     } else if (name === "iframe") frameUrls.push(attrs.get("src") ?? "");
     else if (name === "textarea" || (name === "input" && TYPED_INPUT.has((attrs.get("type") ?? "").toLowerCase()))) form = true;
     const id = attrs.get("id");

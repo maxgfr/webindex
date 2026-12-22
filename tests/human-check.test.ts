@@ -109,6 +109,28 @@ describe("detectHumanCheck", () => {
     for (const s of ["<script>", "<script", '<div class="', "<title", "<", "<iframe src='", "<!--"]) detectHumanCheck(html(s.repeat(60_000)));
     expect(performance.now() - started).toBeLessThan(CPU_BUDGET_MS);
   });
+
+  it("reads each script once, whether it closes or not", () => {
+    const cost = (s: string) => {
+      const from = process.cpuUsage().user;
+      for (let i = 0; i < 5; i++) detectHumanCheck(html(s));
+      return process.cpuUsage().user - from;
+    };
+    // Every opener used to read the rest of the page again: 32,000 of them took a hundred times a plain page of that size.
+    const plain = cost("<strong>".repeat(32_000));
+    for (const s of ["<script>".repeat(32_000), `${"<script>".repeat(31_000)}</script>`, `${"<!--<script>".repeat(20_000)}-->`]) {
+      expect(cost(s), s.slice(-20)).toBeLessThan(plain * 12 + 50_000);
+    }
+  });
+
+  it("takes for elements only what a browser does: not a comment's, nor a script's", () => {
+    const widget = '<h1>Verify you are human</h1><div class="cf-turnstile"></div>';
+    expect(detectHumanCheck(html(`<title>x</title><body>${widget}<script>var t = "<input name=q>";</SCRIPT></body>`))).toMatchObject({ by: "cloudflare" });
+    expect(detectHumanCheck(html(`<title>x</title><body><!-- <input name=q> <script> -->${widget}</body>`))).toMatchObject({ by: "cloudflare" });
+    expect(detectHumanCheck(html("<title>x</title><body><!-- <script>window._cf_chl_opt = {}</script> --><p>Opening hours</p></body>"))).toBeUndefined();
+    // Cut off by the size cap in the middle of the check's own script: still that check.
+    expect(detectHumanCheck(html("<title>x</title><body><script>window._cf_chl_opt = {"))).toMatchObject({ by: "cloudflare" });
+  });
 });
 
 describe("the rendered page's classifier", () => {
@@ -218,6 +240,32 @@ describe("the text a host brings", () => {
     });
     expect(readHostPage({ url: URL_, text: "  \n", by: "x" })).toMatchObject({ text: "", status: 0 });
     expect(readHostPage({ url: "file:///etc/passwd", text: "x", by: "x" })).toMatchObject({ text: "", status: 0 });
+  });
+
+  it("is no page when its markup holds nothing to read", () => {
+    const shell = '<!doctype html><html><head><title>App</title></head><body><div id="root"></div><script src="/app.js"></script></body></html>';
+    const r = readHostPage({ url: URL_, text: shell, by: "WebFetch" });
+    expect(r).toMatchObject({ text: "", status: 0, note: `What WebFetch supplied for ${URL_} holds no text.` });
+    expect(r.provided).toBeUndefined();
+  });
+
+  it("says when it came from another site, read from the cache too", () => {
+    const r = readHostPage({ url: URL_, text: "Welcome", by: "WebFetch", finalUrl: "https://portal.test/home" });
+    expect(r.note).toContain("It came from another site, https://portal.test/home: check that it is the page asked for.");
+    expect(readHostPage({ url: URL_, text: "Welcome", by: "WebFetch", finalUrl: "https://www.journal.test/paper/" }).note).not.toContain("another site");
+  });
+
+  it("is filed under the address it was brought for, and no other", async () => {
+    const read = readHostPage({ url: URL_, text: page, by: "WebFetch", finalUrl: "https://journal.test/paper/full" });
+    expect(storeHostPage("https://journal.test/another-paper", read)).toBe(false);
+    expect(storeHostPage("https://journal.test/another-paper", { ...read, provided: { by: "WebFetch" } })).toBe(false);
+    for (const url of [URL_, "http://www.journal.test/paper/?utm_source=x", "https://journal.test/paper/full"])
+      expect(storeHostPage(url, read), url).toBe(true);
+    const elsewhere = readHostPage({ url: URL_, text: page, by: "WebFetch", finalUrl: "https://portal.test/home" });
+    expect(storeHostPage(URL_, elsewhere)).toBe(true);
+    setCacheMode({ offline: true });
+    expect((await cachedFetchAndExtract(URL_, off)).note).toContain("It came from another site, https://portal.test/home");
+    expect((await cachedFetchAndExtract("https://journal.test/another-paper", off)).text).toBe("");
   });
 
   it("is served from the cache in place of the check, marked, and gives way to a real read", async () => {
