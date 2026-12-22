@@ -1,4 +1,5 @@
 import { countOption, env } from "./brand.js";
+import { cacheMode } from "./cache-mode.js";
 import { decodeEntities, httpGet, pageDelayMs, sleep } from "./fetch.js";
 import { acceptLanguageHeader, baseLang, ddgRegion, resolveRegion } from "./locale.js";
 import { canonicalizeUrl } from "./url.js";
@@ -99,7 +100,8 @@ export interface EngineResult {
   status?: number;
   /**
    * The call stopped before the engine could answer: the caller's signal fired
-   * (before the request or during it), or no budget was left to ask. It says
+   * (before the request or during it), no budget was left to ask, or the run is
+   * offline (setCacheMode). It says
    * nothing about the engine — read as a status 0 it was "unreachable", and a
    * caller that cancelled was told a working engine was down.
    */
@@ -447,6 +449,8 @@ export async function searchViaKeyless(
   const spec = SPECS[engine];
   const q = query.trim();
   if (!q) return { hits: [], note: "Empty query." };
+
+  if (cacheMode().offline) return { hits: [], note: `${spec.label} was not asked: offline.`, stopped: true };
 
   const pages = countOption(opts.pages, 1);
   const limit = countOption(opts.limit, 10);

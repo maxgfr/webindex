@@ -1,4 +1,5 @@
 import { brand, countFetch, env, envFlag, envInt } from "./brand.js";
+import { offlineRefusal } from "./cache-mode.js";
 import { decodeBody } from "./charset.js";
 import { decodeEntities } from "./entities.js";
 import {
@@ -397,6 +398,8 @@ export async function httpGet(
     signal?: AbortSignal;
   } = {},
 ): Promise<HttpResult> {
+  const offline = offlineRefusal(url);
+  if (offline) return { ok: false, status: 0, body: "", contentType: "", url, error: offline };
   const attempts = attemptsFor(opts.retries);
   let last: HttpResult = { ok: false, status: 0, body: "", contentType: "", url };
   const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs();
@@ -608,6 +611,8 @@ export async function httpJson(
   /** Set when the call ended on `timeoutMs` — this caller's own deadline, not the server's failure. */
   timedOut?: boolean;
 }> {
+  const offline = offlineRefusal(url);
+  if (offline) return { ok: false, status: 0, data: undefined, error: offline };
   const attempts = attemptsFor(opts.retries);
   let last: { ok: boolean; status: number; data: any; error?: string; timedOut?: boolean } = { ok: false, status: 0, data: undefined };
   const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs();
@@ -1461,6 +1466,9 @@ export async function fetchAndExtract(
 ): Promise<ExtractResult> {
   const cancelled = (): ExtractResult => ({ text: "", finalUrl: url, status: 0, note: `Fetching ${url} was cancelled.` });
   if (opts.signal?.aborted) return cancelled();
+  // Before every reader: yt-dlp, Firecrawl and the browser reach the network
+  // without going through httpGet.
+  if (offlineRefusal(url)) return { text: "", finalUrl: url, status: 0, note: `Offline: ${url} was not fetched.` };
   // A video — YouTube, Vimeo, Dailymotion and the other hosts knownVideo
   // recognises — is read by the transcript ladder, not as a page: a watch
   // page's HTML holds no transcript, and is often a bot wall. The URL is

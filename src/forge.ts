@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { countFetch, countOption, env, envFlag, envName } from "./brand.js";
+import { offlineRefusal } from "./cache-mode.js";
 import { have, shAsync } from "./exec.js";
 import { contactUa, parseRetryAfter, readCappedBytes, sleep } from "./fetch.js";
 import { configuredForgeHosts, hostForgeKind, normalizeForgeHost } from "./forge-host.js";
@@ -257,6 +258,8 @@ function failureText(e: unknown): string {
 // A URL the caller's authorizer refused, or could not judge, as the failed
 // answer this client returns instead of throwing.
 async function refusal(authorize: ((url: string) => Promise<boolean>) | undefined, url: string): Promise<ForgeResponse | undefined> {
+  const offline = offlineRefusal(url);
+  if (offline) return { ok: false, status: 0, data: undefined, error: offline, permanent: true };
   if (!authorize) return undefined;
   let error: string | undefined;
   try {
