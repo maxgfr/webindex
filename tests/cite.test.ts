@@ -377,8 +377,8 @@ describe("numerals", () => {
     expect(extractNumerals("3.5 seconds")).toEqual(["3.5"]);
   });
 
-  it("caps what it returns", () => {
-    expect(extractNumerals("10 20 30 40 50 60 70 80 90 100")).toHaveLength(8);
+  it("returns every figure, and caps only when asked", () => {
+    expect(extractNumerals("10, 20, 30, 40, 50, 60, 70, 80, 90, 11, 12 and 13")).toHaveLength(12);
     expect(extractNumerals("10 20 30", 2)).toEqual(["10", "20"]);
   });
 
@@ -505,6 +505,38 @@ describe("citations that must not ground a claim", () => {
       collectCitations(hostile, isSource);
       extractNumerals(hostile);
     }
+    expect(performance.now() - started).toBeLessThan(CPU_BUDGET_MS);
+  });
+});
+
+describe("figures as other scripts and countries write them", () => {
+  it("reads full-width digits", () => {
+    expect(extractNumerals("売上は１２３４円、前年比２５％増")).toEqual(["1234", "25"]);
+    expect(extractNumerals("１０，０００人が３．５倍")).toEqual(["10000", "3.5"]);
+    expect(extractNumerals("在2019，150家公司")).toEqual(["2019", "150"]);
+  });
+
+  it("reads a thin space and a typographic apostrophe as group separators", () => {
+    expect(extractNumerals("10\u2009000 habitants")).toEqual(["10000"]);
+    expect(extractNumerals("CHF 1\u2019250\u2019000")).toEqual(["1250000"]);
+    expect(extractNumerals("12\u200950")).toEqual(["12", "50"]);
+  });
+
+  it("reads dots as group separators only where they can be nothing else", () => {
+    expect(extractNumerals("1.000.000 Euro")).toEqual(["1000000"]);
+    expect(extractNumerals("1.234,56 €")).toEqual(["1234.56"]);
+    expect(extractNumerals("12.345.678,9 Stück")).toEqual(["12345678.9"]);
+    // One dot stays a decimal point, and a version or a date stays what it was.
+    expect(extractNumerals("1.234 seconds")).toEqual(["1.234"]);
+    expect(extractNumerals("10.5.2")).toEqual(["10.5"]);
+    expect(extractNumerals("3.14159, 1,234.56")).toEqual(["3.14159", "1234.56"]);
+  });
+
+  it("stays linear on a long run of groups", () => {
+    const started = performance.now();
+    normalizeNumeralText(`1${".000".repeat(20_000)}x`);
+    normalizeNumeralText("1.000,".repeat(15_000));
+    normalizeNumeralText("１，".repeat(30_000));
     expect(performance.now() - started).toBeLessThan(CPU_BUDGET_MS);
   });
 });

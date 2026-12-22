@@ -5221,8 +5221,10 @@ declare function danglingTokens(cited: Iterable<string>, known: Iterable<string>
 /** Known ids that no claim cites. The inverse of the above, same disclaimer. */
 declare function uncitedIds(cited: Iterable<string>, known: Iterable<string>): string[];
 /**
- * Strip digit-group separators — comma, NBSP, narrow NBSP, apostrophe, plain
- * space — so "10,000", "10 000" and "1'000" all read as one number.
+ * Strip digit-group separators — comma, NBSP, narrow and thin spaces,
+ * apostrophe, plain space, and dots where they can only group — so "10,000",
+ * "10 000", "1'000" and "1.000.000" all read as one number, full-width digits
+ * included.
  *
  * Applied to both sides of any containment test, which is the point: a report
  * writing "10,000" and a source writing "10 000" are stating the same figure,
@@ -5255,7 +5257,9 @@ declare function normalizeNumeralText(text: string): string;
  * Digits inside citation tokens, inline code and markdown-link URLs never
  * count — `[S3]` and `/v2/users` are not claims about quantity. A bare single
  * digit is dropped as too weak a signal to check anything with; "two parts" and
- * "3 ways" are prose. Capped at 8, deduped, in order.
+ * "3 ways" are prose. Deduped, in order, every one of them unless `max` says
+ * otherwise: the default used to stop at 8, and the figures after it went
+ * unchecked without a word.
  */
 declare function extractNumerals(text: string, max?: number): string[];
 

@@ -17352,7 +17352,10 @@ function uncitedIds(cited, known) {
   return [...new Set(known)].filter((id) => !used.has(id));
 }
 function normalizeNumeralText(text) {
-  return text.replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
+  return text.replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,").replace(/([０-９])．(?=[０-９])/g, "$1.").replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 65248)).replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(\d)[\u2007\u2009\u2019](?=\d{3}(?!\d))/g, "$1").replace(
+    /(?<![\d.,])\d{1,3}(?:\.\d{3})+(?:,\d+)?(?![\d.,]*\d)/g,
+    (run) => run.includes(",") || run.indexOf(".") !== run.lastIndexOf(".") ? run.replace(/\./g, "") : run
+  ).replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
     const year = /^(\d{4,}) (.*)$/s.exec(run);
     if (year) return `${year[1]} ${year[2].replace(/[, ]/g, "")}`;
     return run.replace(/^\d{4,}/.test(run) ? /,/g : /[, ]/g, "");
@@ -17386,7 +17389,7 @@ function blankTokens(text) {
   }
   return out + text.slice(from);
 }
-function extractNumerals(text, max = 8) {
+function extractNumerals(text, max = Number.POSITIVE_INFINITY) {
   const cleaned = normalizeNumeralText(blankTokens(unlink(stripInlineCode(text))));
   const out = [];
   for (const m of cleaned.matchAll(/\d[\d,\u00A0\u202F']*(?:\.\d+)?%?/g)) {
