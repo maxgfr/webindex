@@ -17303,14 +17303,20 @@ function uncitedIds(cited, known) {
   return [...new Set(known)].filter((id) => !used.has(id));
 }
 function normalizeNumeralText(text) {
-  return text.replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,").replace(/([０-９])．(?=[０-９])/g, "$1.").replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 65248)).replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(\d)[\u2007\u2009\u2019](?=\d{3}(?!\d))/g, "$1").replace(
-    /(?<![\d.,])\d{1,3}(?:\.\d{3})+(?:,\d+)?(?![\d.,]*\d)/g,
-    (run) => run.includes(",") || run.indexOf(".") !== run.lastIndexOf(".") ? run.replace(/\./g, "") : run
-  ).replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
+  return text.replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,").replace(/([０-９])．(?=[０-９])/g, "$1.").replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 65248)).replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(\d)[\u2006-\u200A\u2019](?=\d{3}(?!\d))/g, "$1").replace(/(?<![\d.,])\d[\d.,]*/g, (run) => {
+    const [, groups = "", decimals] = /^(\d{1,3}(?:\.\d{3})+)(,\d+)?[.,]*$/.exec(run) ?? [];
+    const says = decimals || groups.indexOf(".") !== groups.lastIndexOf(".");
+    return says ? groups.replace(/\./g, "") + run.slice(groups.length) : run;
+  }).replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
     const year = /^(\d{4,}) (.*)$/s.exec(run);
-    if (year) return `${year[1]} ${year[2].replace(/[, ]/g, "")}`;
-    return run.replace(/^\d{4,}/.test(run) ? /,/g : /[, ]/g, "");
-  }).replace(/(\d),(?=\d)/g, "$1.");
+    if (year) return `${year[1]} ${ungroup(year[2])}`;
+    return /^\d{4,}/.test(run) ? run.replace(/,/g, "") : ungroup(run);
+  }).replace(/(\d)[\u00B7\u2219](?=\d)(?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))/g, "$1.").replace(/(?<![\p{L}\p{N}_.)\]])\.(?=\d)/gu, "0.").replace(/(\d),(?=\d)/g, "$1.");
+}
+function ungroup(run) {
+  if (!run.includes(" ") || !run.includes(",")) return run.replace(/[, ]/g, "");
+  if (/^\d{1,3}(?: \d{3})+,\d{3}$/.test(run) && / 0| .* /.test(run)) return run.replace(/ /g, "");
+  return run.replace(/,/g, "");
 }
 function unlink(text) {
   let out = "";
