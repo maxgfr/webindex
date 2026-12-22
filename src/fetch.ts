@@ -1650,7 +1650,10 @@ export async function fetchAndExtract(
   const got = await renderInBrowser(url, opts);
   // The browser's read, unless it is no better: empty, or a challenge it was not let through.
   if (got.result?.text.trim())
-    return { ...(await named(url, got.result, opts)), note: [`Read ${url} in the browser: the built-in fetch ${why}.`, got.result.note].filter(Boolean).join(" ") };
+    return {
+      ...(await named(url, got.result, opts)),
+      note: [`Read ${url} in the browser: the built-in fetch ${why}.`, got.result.note].filter(Boolean).join(" "),
+    };
   // The browser may have found out what the plain refusal was.
   const seenByBrowser = got.result && res.obstacle?.kind !== "check" ? readObstacle(got.result) : undefined;
   return {

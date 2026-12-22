@@ -528,7 +528,9 @@ function qualifiedPattern(text: string): string | undefined {
 }
 
 function makeMatcher(expanded: ExpandedKeyword[]): KeywordMatcher {
-  const variants = expanded.flatMap((ek) => ek.variants.map((v) => ({ text: v.text, source: qualifiedPattern(v.text) ?? accentPattern(v.text), canonical: ek.canonical })));
+  const variants = expanded.flatMap((ek) =>
+    ek.variants.map((v) => ({ text: v.text, source: qualifiedPattern(v.text) ?? accentPattern(v.text), canonical: ek.canonical })),
+  );
   const regexes = variants.map(({ text, source, canonical }) => ({ re: lineRegex(source, text), canonical }));
   // Compiled once, not per call: canonicalOf runs per span an external scanner
   // reports, and compiling a pattern each time was 20x the matching.

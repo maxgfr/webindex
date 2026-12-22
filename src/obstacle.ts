@@ -91,7 +91,8 @@ export function signInPage(asked: string, res: { url: string; status: number; bo
   const refused = res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 410 && !TRANSIENT.has(res.status);
   const password = PASSWORD_FIELD.test(res.body ?? "");
   const signals = [door(to) ? "sign-in address" : "", password ? "password field" : ""].filter(Boolean);
-  if (door(to) ? password || refused || SIGN_IN_HOST.test(to.hostname) : refused && password) return { kind: "sign-in", status: res.status, finalUrl: res.url, signals };
+  if (door(to) ? password || refused || SIGN_IN_HOST.test(to.hostname) : refused && password)
+    return { kind: "sign-in", status: res.status, finalUrl: res.url, signals };
   return undefined;
 }
 
@@ -120,7 +121,10 @@ const answers = new Map<string, boolean>();
  * the same 403 for an article and for a mistyped link. Undefined when it
  * exists, when the address holds no DOI, and when the registry did not say.
  */
-export async function unknownDoi(url: string, opts: { authorizeUrl?: (url: string) => Promise<boolean>; signal?: AbortSignal } = {}): Promise<string | undefined> {
+export async function unknownDoi(
+  url: string,
+  opts: { authorizeUrl?: (url: string) => Promise<boolean>; signal?: AbortSignal } = {},
+): Promise<string | undefined> {
   const doi = wholeDoi(url);
   if (!doi || opts.signal?.aborted) return undefined;
   let missing = answers.get(doi);

@@ -389,7 +389,11 @@ function docTokens(doc: Bm25Doc, titleWeight: number, headingWeight: number, que
   // tokens have lost its letter.
   const qualified = queryTerms.filter((t) => t.includes(" "));
   if (qualified.length) {
-    for (const [text, weight] of [[doc.body, 1], [doc.headings, headingWeight], [doc.title, titleWeight]] as const) {
+    for (const [text, weight] of [
+      [doc.body, 1],
+      [doc.headings, headingWeight],
+      [doc.title, titleWeight],
+    ] as const) {
       const found = qualifiedKeysIn(text, qualified);
       for (let r = 0; r < weight; r++) for (const t of found) out.push(t);
     }

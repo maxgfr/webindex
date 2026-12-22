@@ -34,7 +34,7 @@ describe("a one-letter word is read with its neighbour", () => {
     expect(qualifiedTerms(question)).toEqual([]);
   });
 
-  const page = (body: string, title = "") => ({ title, headings: "", body });
+  const page = (body: string, title = "") => ({ id: title + body, title, headings: "", body });
 
   it("ranks the page on vitamin D above a longer match on the other words", () => {
     const docs = [

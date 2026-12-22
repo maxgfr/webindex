@@ -53,7 +53,9 @@ describe("what stood between a read and its page", () => {
 
   it("is a paywall: asked for, or declared above the part everybody is shown", async () => {
     expect((await read({ status: 402, body: "" })).obstacle?.kind).toBe("paywall");
-    const r = await read({ body: `<script type="application/ld+json">{"@type":"NewsArticle","isAccessibleForFree":false}</script><article>${prose}</article>` });
+    const r = await read({
+      body: `<script type="application/ld+json">{"@type":"NewsArticle","isAccessibleForFree":false}</script><article>${prose}</article>`,
+    });
     expect(r.obstacle).toMatchObject({ kind: "paywall", status: 200 });
     expect(r.text).toContain("coastal fisheries");
   });
@@ -104,13 +106,17 @@ describe("a dead link behind a site that checks everybody", () => {
     expect(asked(spy)).toHaveLength(1);
     // Under our own name: the registry turns a browser's away.
     const call = spy.mock.calls.find((c) => String(c[0]).includes("doi.org/api"))!;
-    expect((call[1]?.headers as Record<string, string>)["user-agent"]).not.toMatch(/Mozilla/);
+    expect((call[1]!.headers as Record<string, string>)["user-agent"]).not.toMatch(/Mozilla/);
   });
 
   it("stays a check when the article exists, or when the registry does not say", async () => {
     blocked(answers);
     expect((await fetchAndExtract(ALIVE, off)).obstacle?.kind).toBe("check");
-    for (const silent of [{ status: 503, body: "" }, { status: 404, body: "<html>not JSON</html>" }, { body: "{}", contentType: "application/json" }]) {
+    for (const silent of [
+      { status: 503, body: "" },
+      { status: 404, body: "<html>not JSON</html>" },
+      { body: "{}", contentType: "application/json" },
+    ]) {
       resetUnknownDois();
       blocked(() => silent);
       expect((await fetchAndExtract(DEAD, off)).obstacle?.kind).toBe("check");
@@ -119,7 +125,12 @@ describe("a dead link behind a site that checks everybody", () => {
 
   it("asks about a whole DOI only, for a read that failed, where it may", async () => {
     const spy = blocked(() => ({ status: 404, contentType: "application/json", body: '{"responseCode":100}' }));
-    for (const url of ["https://p.test/doi/10.1002/abc.1/full", "https://p.test/doi/10.1002/abc.1/suppl/a.pdf", "https://p.test/doi/pdf/10.1002/abc.1.pdf", "https://p.test/articles/10.1002/abc"]) {
+    for (const url of [
+      "https://p.test/doi/10.1002/abc.1/full",
+      "https://p.test/doi/10.1002/abc.1/suppl/a.pdf",
+      "https://p.test/doi/pdf/10.1002/abc.1.pdf",
+      "https://p.test/articles/10.1002/abc",
+    ]) {
       expect((await fetchAndExtract(url, off)).obstacle?.kind, url).toBe("check");
     }
     expect((await fetchAndExtract(DEAD, { ...off, authorizeUrl: async (u) => u.includes("nejm.org") })).obstacle?.kind).toBe("check");

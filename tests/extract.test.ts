@@ -196,7 +196,9 @@ describe("extractMainHtml: a part with a telling name is not the page", () => {
     // rfc-editor.org's own markup for RFC 9110: 14 % of it was returned.
     const section = (id: string) => `<div id="${id}"><section id="section-${id}"><h2>${id}</h2>${p(20, id)}</section></div>`;
     const text = htmlToText(
-      extractMainHtml(`<body><h1>HTTP Semantics</h1>${["introduction", "conformance", "fields", "content", "content.negotiation", "methods", "status.codes"].map(section).join("")}</body>`),
+      extractMainHtml(
+        `<body><h1>HTTP Semantics</h1>${["introduction", "conformance", "fields", "content", "content.negotiation", "methods", "status.codes"].map(section).join("")}</body>`,
+      ),
     );
     for (const id of ["introduction", "conformance", "content.negotiation", "methods", "status.codes"]) expect(text).toContain(`${id} sentence`);
   });
@@ -252,8 +254,14 @@ describe("controls planted inside the text", () => {
   });
 
   it.each([
-    ["edit", '<span class="mw-editsection"><span class="mw-editsection-bracket">[</span><a href="/w/index.php?action=edit"><span>edit</span></a><span>]</span></span>'],
-    ["modifier", '<span class="mw-editsection"><span>[</span><a href="?veaction=edit">modifier</a><span> | </span><a href="?action=edit">modifier le code</a><span>]</span></span>'],
+    [
+      "edit",
+      '<span class="mw-editsection"><span class="mw-editsection-bracket">[</span><a href="/w/index.php?action=edit"><span>edit</span></a><span>]</span></span>',
+    ],
+    [
+      "modifier",
+      '<span class="mw-editsection"><span>[</span><a href="?veaction=edit">modifier</a><span> | </span><a href="?action=edit">modifier le code</a><span>]</span></span>',
+    ],
   ])("a wiki heading does not end in its %s link", (word, link) => {
     const html = `<div class="mw-heading"><h2 id="History">History</h2>${link}</div><p>It began.</p><h3>Sources${link}</h3><p>Two.</p>`;
     for (const out of both(html)) {

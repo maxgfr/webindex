@@ -86,7 +86,12 @@ export function qualifiedKeysIn(text: string, keys: readonly string[]): string[]
     const [label, word] = first ? [key[0]!, key.slice(2)] : [key.slice(at + 1), key.slice(0, at)];
     const found = (m: RegExpExecArray | null) => m !== null && foldTerm(m[1]!.normalize("NFC")) === word;
     for (const m of text.matchAll(new RegExp(`${LABEL_BEFORE}${label}${LABEL_AFTER}`, "giu"))) {
-      if (first ? found(WORD_AFTER.exec(text.slice(m.index + 1, m.index + 1 + NEIGHBOUR_CHARS))) : found(WORD_BEFORE.exec(text.slice(Math.max(0, m.index - NEIGHBOUR_CHARS), m.index)))) out.push(key);
+      if (
+        first
+          ? found(WORD_AFTER.exec(text.slice(m.index + 1, m.index + 1 + NEIGHBOUR_CHARS)))
+          : found(WORD_BEFORE.exec(text.slice(Math.max(0, m.index - NEIGHBOUR_CHARS), m.index)))
+      )
+        out.push(key);
     }
   }
   return out;
