@@ -80,6 +80,11 @@ never scored: rank already rewards agreement.
 
 ## Coverage
 
+A one-character word counts with the word it qualifies: "vitamin D" and
+"type 2" are terms of their own in `buildBm25Index`, `termCoverage` and
+`buildMatcher`, beside "vitamin" and "type". `keywords` leaves them out;
+`qualifiedTerms` returns them.
+
 `termCoverage` counts, per query term, how many of the top sources
 (`coverageWindow`: 10, or one per term for a broad question) contain it;
 `underCovered` keeps the terms below two of them. That is the worklist a second

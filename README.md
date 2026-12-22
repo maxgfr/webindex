@@ -19,7 +19,7 @@ npx skills add maxgfr/webindex             # add -a <agent> to target one agent 
 
 ## Everything it does
 
-Three surfaces over one engine: **448 library exports**, **29 CLI commands**, **20 MCP
+Three surfaces over one engine: **450 library exports**, **29 CLI commands**, **20 MCP
 tools**. Nothing below needs an API key, and every optional helper degrades to a note
 rather than an error.
 
@@ -421,6 +421,7 @@ A library of **primitives**, not a pipeline.
 | Ranking | RRF fusion, `fuse` over the caller's own result lists, BM25F with field weighting and a relevance floor, SimHash near-duplicate collapse, MMR diversification, DOI/arXiv identity, pool-relative recency, per-term coverage (`termCoverage`, `underCovered`) |
 | Walls | `looksLikeWall` — cookie/JS walls the junk detector rates weak, a prose-outweighs-wall override, a near-empty floor (`MIN_USEFUL_CHARS`); `challengeUrl` for a read redirected to an anti-bot challenge |
 | Human checks | `detectHumanCheck` — a Cloudflare, Turnstile, DataDome, AWS WAF, Anubis… check told from a page, whatever its status; a fetch it stopped carries `humanCheck` (`by`, `finalUrl`, `status`, `signals`) and no text. `readHostPage` — the page's text brought by the agent running the engine: cleaned and capped like a fetched page, marked `provided`; `storeHostPage` keeps it in the cache |
+| Why a page was not read | `obstacle` on every read that something lasting stopped, and `readObstacle` for a stored one: `kind` is `check` (a human check), `sign-in`, `paywall` (the text may be the free part), `dead` (404, 410, or a DOI its registry does not know, even behind a check) or `refused` (no cause given), with `status`, `finalUrl`, `by` and `signals`. Absent when the page was read, and for what may pass on its own: a rate limit, a 5xx, no answer |
 | MCP | the whole protocol — negotiation, cancellation, progress, schema validation, response capping, the error taxonomy — plus the stdio and HTTP transports |
 | Browser | a DevTools Protocol client over an in-house WebSocket, browser detection and dedicated profiles, accessibility snapshots with stable refs, ref-based actions behind an irreversibility guard, challenge detection, waits, network capture, and a rendered-page read for `fetch` |
 
