@@ -140,6 +140,25 @@ export function extractJsonLd(html: string): unknown[] {
   return out;
 }
 
+// What a page can be, as opposed to what it lists or links to.
+const PAGE_TYPE = /(?:Article|Posting|Report|Page|CreativeWork|Review|Recipe)$/;
+
+/**
+ * Whether the page declares its own content to be paid for: JSON-LD
+ * `isAccessibleForFree: false` on the page or its article, the declaration
+ * search engines ask of a site that shows them more than it shows a visitor.
+ * A list of other articles, some of them paid, says nothing about this page.
+ */
+export function declaresPaidContent(html: string): boolean {
+  if (!html.includes("isAccessibleForFree")) return false;
+  return extractJsonLd(html).some((node) => {
+    if (!isNode(node)) return false;
+    const { "@type": type, isAccessibleForFree: free } = node as Record<string, unknown>;
+    if (free !== false && !/^(?:https?:\/\/schema\.org\/)?false$/i.test(typeof free === "string" ? free.trim() : "")) return false;
+    return (Array.isArray(type) ? type : [type]).some((t) => typeof t === "string" && PAGE_TYPE.test(t));
+  });
+}
+
 /**
  * Every `<meta>` name/property and its content, in document order.
  *
