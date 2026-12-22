@@ -18424,7 +18424,7 @@ function normalizeNumeralText(text) {
     const year = /^(\d{4,}) (.*)$/s.exec(run);
     if (year) return `${year[1]} ${ungroup(year[2])}`;
     return /^\d{4,}/.test(run) ? run.replace(/,/g, "") : ungroup(run);
-  }).replace(/(\d)[\u00B7\u2219](?=\d)(?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))/g, "$1.").replace(/(?<![\p{L}\p{N}_.)\]])\.(?=\d)/gu, "0.").replace(/(\d),(?=\d)/g, "$1.");
+  }).replace(/(?<![\d.\u00B7\u2219])(\d+)[\u00B7\u2219](?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))(?=\d+(?![\d\u00B7\u2219]|\.\d))/g, "$1.").replace(/(?<![\p{L}\p{N}_.)\]])\.(?=\d)/gu, "0.").replace(/(\d),(?=\d)/g, "$1.");
 }
 function ungroup(run) {
   if (!run.includes(" ") || !run.includes(",")) return run.replace(/[, ]/g, "");
