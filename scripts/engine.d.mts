@@ -5068,7 +5068,13 @@ declare function parseFileLine(token: string): {
  * ground the sentence beside it.
  */
 declare function stripHtmlComments(text: string): string;
-/** Remove inline-code spans, so a `` `[S1]` `` shown as an EXAMPLE is not a citation. */
+/**
+ * Remove inline-code spans, so a `` `[S1]` `` shown as an EXAMPLE is not a citation.
+ *
+ * A span closes on a run of backticks as long as the one that opened it, as in
+ * CommonMark. Paired one backtick at a time, ``` ``[S1]`` ``` was two empty
+ * spans around a citation that grounded its sentence.
+ */
 declare function stripInlineCode(line: string): string;
 /**
  * Lines inside ``` or ~~~ fences, plus the fence lines themselves.
@@ -5105,8 +5111,9 @@ declare function markedQuoteMask(lines: readonly string[], marker: RegExp): {
  *
  * The title is matched whole, accents and case aside, in English, French,
  * German, Spanish, Portuguese, Italian and Dutch ("Références", "Quellen",
- * "Works cited"…), with or without a trailing colon or `{#anchor}`, as an ATX
- * or a setext heading. `headings` adds the caller's own titles; it is tested
+ * "Works cited"…), Japanese, Chinese and Korean ("参考文献", "来源", "출처"),
+ * with or without emphasis, a section number, a leading symbol, a trailing
+ * colon or `{#anchor}`, as an ATX or a setext heading. `headings` adds the caller's own titles; it is tested
  * against the heading text as written, without its `#` markers.
  */
 declare function appendixMask(lines: readonly string[], opts?: {
