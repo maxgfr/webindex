@@ -11,6 +11,7 @@
 import { brand } from "./brand.js";
 import { fnv1a64 } from "./url.js";
 import { MAX_IDENT } from "./shared.js";
+import { isQualified, qualifiedTerms, qualifiedWord } from "./qualified.js";
 
 export function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -421,13 +422,16 @@ export function expandTokens(tokens: string[], max = 8): ExpandedKeyword[] {
   for (const raw of tokens) {
     if (byCanonical.size >= max) break;
     if (raw.length > MAX_KEYWORD_CHARS) continue;
-    const canonical = foldTerm(raw);
+    // "vitamins D" is folded on its word, as the ranker folds it.
+    const whole = isQualified(raw);
+    const canonical = whole ? raw.toLowerCase().replace(qualifiedWord(raw).toLowerCase(), foldTerm(qualifiedWord(raw))) : foldTerm(raw);
     if (!canonical || byCanonical.has(canonical)) continue;
     const plain = deaccent(raw.toLowerCase());
     const variants: KeywordVariant[] = [{ text: raw.toLowerCase(), kind: "original" }];
     if (canonical !== plain) variants.push({ text: canonical, kind: "folded" });
     if (plain.length > 4 && plain.endsWith("ies")) variants.push({ text: plain.slice(0, -1), kind: "folded" });
-    for (const sub of subtokens(raw)) variants.push({ text: sub, kind: "subtoken" });
+    // "vitamin" is a keyword of its own, not a spelling of "vitamin D".
+    if (!whole) for (const sub of subtokens(raw)) variants.push({ text: sub, kind: "subtoken" });
     byCanonical.set(canonical, { canonical, original: raw, variants });
   }
   const all = [...byCanonical.values()].flatMap((ek, kwIdx) => ek.variants.map((v) => ({ ek, v, kwIdx })));
@@ -515,8 +519,16 @@ function lineRegex(source: string, text: string): RegExp {
   return new RegExp(source, "i");
 }
 
+// "vitamin D" as a page may write it. The `\b` keeps it off "vitamin deficiency",
+// and is one an external scanner reads too (see `patterns`).
+function qualifiedPattern(text: string): string | undefined {
+  if (!isQualified(text)) return undefined;
+  const word = accentPattern(qualifiedWord(text));
+  return text[1] === " " ? `\\b${accentPattern(text[0]!)}[\\s-]${word}` : `${word}[\\s-]${accentPattern(text.slice(-1))}\\b`;
+}
+
 function makeMatcher(expanded: ExpandedKeyword[]): KeywordMatcher {
-  const variants = expanded.flatMap((ek) => ek.variants.map((v) => ({ text: v.text, source: accentPattern(v.text), canonical: ek.canonical })));
+  const variants = expanded.flatMap((ek) => ek.variants.map((v) => ({ text: v.text, source: qualifiedPattern(v.text) ?? accentPattern(v.text), canonical: ek.canonical })));
   const regexes = variants.map(({ text, source, canonical }) => ({ re: lineRegex(source, text), canonical }));
   // Compiled once, not per call: canonicalOf runs per span an external scanner
   // reports, and compiling a pattern each time was 20x the matching.
@@ -537,7 +549,14 @@ function makeMatcher(expanded: ExpandedKeyword[]): KeywordMatcher {
 }
 
 export function buildMatcher(question: string, max = 8): KeywordMatcher {
-  return makeMatcher(expandTokens(keywords(question), max));
+  // A qualified term goes before the word it narrows: past `max`, it is the one to keep.
+  const words = keywords(question);
+  for (const term of qualifiedTerms(question)) {
+    const word = qualifiedWord(term).toLowerCase();
+    const at = words.findIndex((w) => w.toLowerCase() === word);
+    words.splice(at < 0 ? words.length : at, 0, term);
+  }
+  return makeMatcher(expandTokens(words, max));
 }
 
 /**

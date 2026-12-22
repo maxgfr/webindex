@@ -114,6 +114,9 @@ export {
 // them overlapping. What an excerpt then IS — a citation, an evidence item —
 // stays with the consumer, because that is its model and not this one's.
 export * from "./text.js";
+// "vitamin D", "type 2": the terms a one-letter word completes, for a caller
+// that builds its queries from `keywords`, which gives "vitamin" alone.
+export { qualifiedTerms } from "./qualified.js";
 
 // ── URL identity ────────────────────────────────────────────────────────────
 export * from "./url.js";

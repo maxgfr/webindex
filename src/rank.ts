@@ -1,4 +1,5 @@
 import { brand } from "./brand.js";
+import { qualifiedKeys, qualifiedKeysIn } from "./qualified.js";
 import { foldTerm, isStopword, type KeywordMatcher, subtokens } from "./text.js";
 import { trimTrailing } from "./trim.js";
 import { canonicalizeUrl, domainOf, fnv1a64Words, normalizeDoi } from "./url.js";
@@ -375,7 +376,7 @@ function bm25Stem(t: string): string {
   return out;
 }
 
-function docTokens(doc: Bm25Doc, titleWeight: number, headingWeight: number, body?: readonly string[]): string[] {
+function docTokens(doc: Bm25Doc, titleWeight: number, headingWeight: number, queryTerms: readonly string[], body?: readonly string[]): string[] {
   const out = body ? [...body] : bm25Tokenize(doc.body);
   // Appended one by one: push(...tokens) passes each token as an argument, and
   // a field of a few hundred thousand of them is more than a call takes.
@@ -384,6 +385,15 @@ function docTokens(doc: Bm25Doc, titleWeight: number, headingWeight: number, bod
   const title = bm25Tokenize(doc.title);
   for (let r = 0; r < titleWeight; r++) for (const t of title) out.push(t);
   for (let i = 0; i < out.length; i++) out[i] = bm25Stem(out[i] as string);
+  // "vitamin D", when the question has one: looked for in the text, since the
+  // tokens have lost its letter.
+  const qualified = queryTerms.filter((t) => t.includes(" "));
+  if (qualified.length) {
+    for (const [text, weight] of [[doc.body, 1], [doc.headings, headingWeight], [doc.title, titleWeight]] as const) {
+      const found = qualifiedKeysIn(text, qualified);
+      for (let r = 0; r < weight; r++) for (const t of found) out.push(t);
+    }
+  }
   return out;
 }
 
@@ -426,13 +436,13 @@ export function buildBm25Index(
   const b = opts.b ?? 0.75;
   const titleWeight = 3;
   const headingWeight = 2;
-  const queryTerms = [...new Set(bm25Tokenize(question))];
+  const queryTerms = [...new Set([...bm25Tokenize(question), ...qualifiedKeys(question)])];
   const N = docs.length;
   const df = new Map<string, number>();
   const tokenCache = new WeakMap<Bm25Doc, CachedDocTokens>();
   let totalLen = 0;
   for (const doc of docs) {
-    const toks = docTokens(doc, titleWeight, headingWeight, opts.tokensOf?.(doc));
+    const toks = docTokens(doc, titleWeight, headingWeight, queryTerms, opts.tokensOf?.(doc));
     tokenCache.set(doc, { title: doc.title, headings: doc.headings, body: doc.body, tokens: toks });
     totalLen += toks.length;
     for (const t of new Set(toks)) df.set(t, (df.get(t) ?? 0) + 1);
@@ -456,7 +466,7 @@ function indexedDocTokens(index: Bm25Index, doc: Bm25Doc): string[] {
   const cache = indexTokenCache.get(index);
   const cached = cache?.get(doc);
   if (cached && cached.title === doc.title && cached.headings === doc.headings && cached.body === doc.body) return cached.tokens;
-  const tokens = docTokens(doc, index.titleWeight, index.headingWeight);
+  const tokens = docTokens(doc, index.titleWeight, index.headingWeight, index.queryTerms);
   cache?.set(doc, { title: doc.title, headings: doc.headings, body: doc.body, tokens });
   return tokens;
 }
@@ -971,7 +981,11 @@ export function termCoverage(
   queryTerms: readonly string[],
   top = coverageWindow(queryTerms.length),
 ): { term: string; sources: number }[] {
-  const toks = items.slice(0, Math.min(top, items.length)).map((it) => new Set(bm25Tokenize(it.text || it.snippet || "")));
+  const qualified = queryTerms.filter((t) => t.includes(" "));
+  const toks = items.slice(0, Math.min(top, items.length)).map((it) => {
+    const text = it.text || it.snippet || "";
+    return new Set([...bm25Tokenize(text), ...qualifiedKeysIn(text, qualified)]);
+  });
   return queryTerms.map((term) => ({ term, sources: toks.reduce((n, t) => n + (t.has(term) ? 1 : 0), 0) }));
 }
 
