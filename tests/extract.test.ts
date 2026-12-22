@@ -188,6 +188,54 @@ describe("extractMainHtml (readability-lite)", () => {
 // XenForo, Discourse, GitHub, a shop, MediaWiki, a Next.js app, consent
 // managers). Every assertion is a substring a reader would quote or a piece of
 // chrome that must not be quoted instead.
+describe("extractMainHtml: a part with a telling name is not the page", () => {
+  const p = (n: number, word: string) => `<p>${`${word} sentence of ordinary prose about the subject. `.repeat(n)}</p>`;
+
+  it("a specification whose section on content is anchored #content comes back whole", () => {
+    // rfc-editor.org's own markup for RFC 9110: 14 % of it was returned.
+    const section = (id: string) => `<div id="${id}"><section id="section-${id}"><h2>${id}</h2>${p(20, id)}</section></div>`;
+    const text = htmlToText(
+      extractMainHtml(`<body><h1>HTTP Semantics</h1>${["introduction", "conformance", "fields", "content", "content.negotiation", "methods", "status.codes"].map(section).join("")}</body>`),
+    );
+    for (const id of ["introduction", "conformance", "content.negotiation", "methods", "status.codes"]) expect(text).toContain(`${id} sentence`);
+  });
+
+  it("an <article> that is one box of a report does not stand for the report", () => {
+    const text = htmlToText(extractMainHtml(`<body><h1>Report</h1>${p(120, "report")}<article class="quote">${p(12, "quoted")}</article></body>`));
+    expect(text).toContain("report sentence");
+  });
+
+  // What readers and the site write around a story does not outweigh it.
+  it.each([
+    ["comments", `<div id="comments"><ol class="comment-list">${`<li>${p(6, "reader")}</li>`.repeat(30)}</ol></div>`],
+    ["replies in plain sections", `<section class="post-replies">${p(200, "reader")}</section>`],
+    ["an aside", `<aside>${p(200, "reader")}</aside>`],
+    ["a footer", `<footer>${p(200, "reader")}</footer>`],
+    ["related stories", `<div class="related-posts">${p(200, "reader")}</div>`],
+  ])("a story keeps its place beside %s", (_name, around) => {
+    for (const [open, close] of [
+      ['<div class="entry-content">', "</div>"],
+      ["<article>", "</article>"],
+    ]) {
+      const text = htmlToText(extractMainHtml(`<body><h1>Story</h1>${open}${p(20, "story")}${close}${around}</body>`), { fullPage: true });
+      expect(text).toContain("story sentence");
+      expect(text).not.toContain("reader sentence");
+    }
+  });
+
+  it("<main> is taken at its word", () => {
+    const text = htmlToText(extractMainHtml(`<body><main>${p(20, "main")}</main><div>${p(200, "outside")}</div></body>`));
+    expect(text).not.toContain("outside sentence");
+  });
+
+  it("stays linear on thousands of posts and side blocks", () => {
+    const html = `<body>${`<article>${p(1, "a")}</article><aside>x</aside><div class="reply"></div>`.repeat(8000)}${p(8000, "tail")}</body>`;
+    const start = performance.now();
+    extractMainHtml(html);
+    expect(performance.now() - start).toBeLessThan(4000);
+  });
+});
+
 describe("extraction on realistic pages", () => {
   const page = (name: string) => readFileSync(join(__dirname, "fixtures", "html", `${name}.html`), "utf8");
   const extract = (name: string) => htmlToText(extractMainHtml(page(name)));
