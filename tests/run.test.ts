@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resetNoWrite, setNoWrite, takeArtifacts } from "../src/no-write.js";
-import { readJsonSafe, readManifest, runId, shq, writeManifest } from "../src/run.js";
+import { claimRunDir, readJsonSafe, readManifest, runId, shq, writeManifest } from "../src/run.js";
 
 let dir: string;
 
@@ -29,6 +29,31 @@ describe("runId", () => {
     const sep = runId(new Date(2024, 8, 1, 0, 0, 0));
     const oct = runId(new Date(2024, 9, 1, 0, 0, 0));
     expect([oct, sep].sort()).toEqual([sep, oct]);
+  });
+});
+
+describe("claimRunDir", () => {
+  it("gives each run of the same second a folder of its own", () => {
+    const parent = join(dir, "not", "there", "yet");
+    const id = runId(new Date(2024, 2, 3, 4, 5, 6));
+    const claimed = [1, 2, 3].map(() => claimRunDir(parent, id));
+    expect(claimed).toEqual([id, `${id}-2`, `${id}-3`].map((n) => join(parent, n)));
+    for (const d of claimed) expect(existsSync(d)).toBe(true);
+    // In the order they were started, with the run of the next second after them.
+    expect([...claimed, join(parent, runId(new Date(2024, 2, 3, 4, 5, 7)))].sort()).toEqual([...claimed, join(parent, "run-20240303-040507")]);
+  });
+
+  it("takes neither a file nor a link of that name for a free one, and says what else went wrong", () => {
+    writeFileSync(join(dir, "run-x"), "");
+    symlinkSync(join(dir, "gone"), join(dir, "run-x-2"));
+    expect(claimRunDir(dir, "run-x")).toBe(join(dir, "run-x-3"));
+    expect(() => claimRunDir(join(dir, "run-x"), "run-y")).toThrow();
+  });
+
+  it("creates nothing under no-write", () => {
+    setNoWrite(true);
+    expect(claimRunDir(join(dir, "runs"), "run-x")).toBe(join(dir, "runs", "run-x"));
+    expect(existsSync(join(dir, "runs"))).toBe(false);
   });
 });
 

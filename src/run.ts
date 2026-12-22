@@ -14,8 +14,8 @@
 // JSON means.
 
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
-import { writeArtifact } from "./no-write.js";
+import { mkdirSync, readFileSync } from "node:fs";
+import { ensureDir, isNoWrite, writeArtifact } from "./no-write.js";
 
 // Two-digit zero pad for the readable run id.
 function pad(n: number): string {
@@ -30,10 +30,38 @@ function pad(n: number): string {
  * is a folder they cannot find. Sortable lexicographically, which is what makes
  * `ls` order runs chronologically for free.
  *
+ * It names a second, not a run: claimRunDir makes the folder, and gives two
+ * runs of the same second one each.
+ *
  * The Date is a parameter so tests can pin it. Callers pass nothing.
  */
 export function runId(d: Date = new Date()): string {
   return `run-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+/**
+ * Create a run's own folder under `parent`, and return its path:
+ * `<parent>/run-YYYYMMDD-HHMMSS`, or `…-2`, `…-3` when that second already has
+ * one. runId alone names the same folder for two runs started in one second —
+ * two agents, a loop — and each then wrote its files over the other's.
+ *
+ * The folder is claimed by creating it, which one process at most can do, so
+ * a name given here is nobody else's. Under no-write nothing is created and
+ * the first name comes back: nothing will be written there either.
+ */
+export function claimRunDir(parent: string, name: string = runId()): string {
+  const first = join(parent, name);
+  if (isNoWrite()) return first;
+  ensureDir(parent);
+  for (let n = 1; ; n++) {
+    const dir = n === 1 ? first : `${first}-${n}`;
+    try {
+      mkdirSync(dir);
+      return dir;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+  }
 }
 
 /**
