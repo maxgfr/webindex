@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { ensureDir, isNoWrite, writeArtifact } from "../no-write.js";
 import { mapLimit } from "../pool.js";
+import { redactUrls } from "../redact.js";
 import { videoDeps, type VideoDeps, type VideoLadderOptions } from "./ladder.js";
 import { formatStamp } from "./markdown.js";
 import { fetchVideoRun } from "./run.js";
@@ -49,7 +50,7 @@ export async function listVideos(
   // is handed to yt-dlp as is, and its answer says whether it was a list.
   const u = /^https?:\/\//i.test(url) ? url : undefined;
   if (!u || (!youtubeListKind(url) && (opts.knownHostsOnly || knownVideo(url))))
-    return { error: `not a playlist or channel URL${opts.knownHostsOnly ? " on YouTube" : ""}: ${url}` };
+    return { error: `not a playlist or channel URL${opts.knownHostsOnly ? " on YouTube" : ""}: ${redactUrls(url)}` };
   const limit = Math.max(1, Math.trunc(opts.limit ?? DEFAULT_LIMIT));
   const r = await runYtdlp(["--flat-playlist", "-J", "--playlist-end", String(limit), "--no-warnings"], {
     run: videoDeps(opts.deps).run,
@@ -153,7 +154,7 @@ export async function fetchVideoCorpus(
   if (isNoWrite()) return { ok: false, reason: "a corpus is kept on disk, and nothing may be written (NO_WRITE)" };
   const listed = await listVideos(url, { limit: opts.limit, deps: opts.deps, signal: opts.signal, knownHostsOnly: opts.knownHostsOnly });
   if ("error" in listed) return { ok: false, reason: listed.error };
-  if (!listed.videos.length) return { ok: false, reason: `no videos listed at ${url}` };
+  if (!listed.videos.length) return { ok: false, reason: `no videos listed at ${redactUrls(url)}` };
   let done = 0;
   const videos = await mapLimit(listed.videos, CORPUS_CONCURRENCY, async (v, i): Promise<CorpusVideo> => {
     const r = await fetchVideoRun(v.url, root, { ...opts });
@@ -170,7 +171,7 @@ export async function fetchVideoCorpus(
       ? { ...base, ...(r.meta.duration !== undefined ? { duration: r.meta.duration } : {}), via: r.meta.via, dir: r.dir, reused: r.reused }
       : { ...base, reason: r.reason };
   });
-  const corpus: VideoCorpus = { source: url, ...(listed.title ? { title: listed.title } : {}), createdAt: new Date().toISOString(), videos };
+  const corpus: VideoCorpus = { source: redactUrls(url), ...(listed.title ? { title: listed.title } : {}), createdAt: new Date().toISOString(), videos };
   let path: string;
   try {
     ensureDir(root);

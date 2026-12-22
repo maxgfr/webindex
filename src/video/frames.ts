@@ -180,7 +180,11 @@ export async function extractFrames(
     effort?: FrameEffort;
     deps?: Partial<VideoDeps>;
     signal?: AbortSignal;
-    /** The video's URL, as the caller approved it; else the page the run was read from. */
+    /**
+     * The video's URL, as the caller approved it; else the page the run was
+     * read from. Needed for a run read from a signed address, which keeps no
+     * copy of the signature.
+     */
     url?: string;
     /** Only the known video hosts, and never yt-dlp's catch-all extractor (an MCP policy). */
     knownHostsOnly?: boolean;
@@ -210,6 +214,7 @@ export async function extractFrames(
   // meta.json on disk is not something to trust with a download — else the
   // page the run was read from, under the same rules as any other URL.
   const source = local === undefined ? videoSource(opts.url ?? meta.webpageUrl, { anySite: !opts.knownHostsOnly }) : undefined;
+  if (local === undefined && opts.url === undefined && meta.signed) return { ok: false, reason: "the run was read from a signed link: pass the URL again" };
   if (local === undefined && !source) return { ok: false, reason: `the run in ${runDir} names no page this may download the video from` };
   const duration = meta.duration ?? 0;
 

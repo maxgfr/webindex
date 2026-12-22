@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { brand, env, envName } from "../brand.js";
 import { cacheMode } from "../cache-mode.js";
 import { shAsync, type ShResult } from "../exec.js";
+import { redactUrls } from "../redact.js";
 import { knownVideo, videoRunKey, youtubeListKind } from "./url.js";
 
 // Everything that talks to yt-dlp.
@@ -16,13 +17,15 @@ import { knownVideo, videoRunKey, youtubeListKind } from "./url.js";
 // Every command goes through a runner that tests replace, and every call carries
 // `<PREFIX>_YTDLP_ARGS`: the one escape hatch for cookies or a proxy
 // (`--cookies-from-browser firefox`), split on whitespace. A URL always comes
-// after `--`, so no string handed to this module is ever read as an option.
+// after `--`, so no string handed to this module is ever read as an option; one
+// that carries a signature, a token or a login comes on standard input instead,
+// since any user of the machine can list the arguments of a running command.
 
 /** Runs a command. The default is shAsync; tests inject their own. */
 export type VideoRunner = (
   cmd: string,
   args: string[],
-  opts?: { timeoutMs?: number; cwd?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
+  opts?: { timeoutMs?: number; cwd?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv /** Written to its standard input. */; input?: string },
 ) => Promise<ShResult>;
 
 export const defaultVideoRunner: VideoRunner = (cmd, args, opts) => shAsync(cmd, args, opts);
@@ -37,7 +40,7 @@ export function ytdlpExtraArgs(): string[] {
 
 const YTDLP_OFFLINE = "offline: yt-dlp was not run";
 
-/** Run yt-dlp: its options, the escape-hatch arguments, then `--` and the URL when there is one. */
+/** Run yt-dlp: its options, the escape-hatch arguments, then `--` and the URL when there is one (on standard input when it holds a secret). */
 export function runYtdlp(
   args: string[],
   opts: { run?: VideoRunner; timeoutMs?: number; url?: string; signal?: AbortSignal; knownOnly?: boolean } = {},
@@ -47,8 +50,14 @@ export function runYtdlp(
   // one, which fetches whatever URL a page (a tweet's player card, a redirect)
   // names — private addresses included, out of any public-address check.
   const strict = opts.knownOnly ? ["--use-extractors", "default,-generic"] : [];
-  const argv = [...strict, ...args, ...ytdlpExtraArgs(), ...(opts.url ? ["--", opts.url] : [])];
-  return (opts.run ?? defaultVideoRunner)("yt-dlp", argv, { timeoutMs: opts.timeoutMs ?? PROBE_TIMEOUT_MS, signal: opts.signal });
+  const { url } = opts;
+  const secret = url !== undefined && redactUrls(url) !== url;
+  const argv = [...strict, ...args, ...ytdlpExtraArgs(), ...(secret ? ["--batch-file", "-"] : url ? ["--", url] : [])];
+  return (opts.run ?? defaultVideoRunner)("yt-dlp", argv, {
+    timeoutMs: opts.timeoutMs ?? PROBE_TIMEOUT_MS,
+    signal: opts.signal,
+    ...(secret ? { input: `${url}\n` } : {}),
+  });
 }
 
 export interface VideoChapter {
@@ -78,7 +87,10 @@ export interface VideoMeta {
   subtitles: string[];
   /** Languages with auto-captions — the original (`<lang>-orig`), YouTube's machine translations, Dailymotion's `<lang>-auto`. */
   autoCaptions: string[];
+  /** The page, as it may be shown and kept: see redactUrls. */
   webpageUrl: string;
+  /** The page's address held a secret, now left out of `webpageUrl`: only the address itself opens the page again. */
+  signed?: true;
   /** A stream that is on air now, or scheduled: there is nothing whole to transcribe yet. */
   live?: "live" | "upcoming";
 }
@@ -144,7 +156,8 @@ export function videoMetaFromInfo(info: Record<string, unknown>, sourceUrl?: str
   const id = str(info.id);
   if (!id) return undefined;
   const site = siteOf(str(info.extractor_key) ?? str(info.extractor) ?? "youtube");
-  const webpageUrl = httpUrl(str(info.webpage_url)) ?? httpUrl(str(info.original_url)) ?? httpUrl(sourceUrl) ?? `https://www.youtube.com/watch?v=${id}`;
+  const page = httpUrl(str(info.webpage_url)) ?? httpUrl(str(info.original_url)) ?? httpUrl(sourceUrl) ?? `https://www.youtube.com/watch?v=${id}`;
+  const webpageUrl = redactUrls(page);
   const date = str(info.upload_date);
   const tracks = (v: unknown) => (v && typeof v === "object" ? Object.keys(v as object).filter((k) => k !== "live_chat") : []);
   const { typed, machine } = splitMachineTracks(site, tracks(info.subtitles));
@@ -163,7 +176,7 @@ export function videoMetaFromInfo(info: Record<string, unknown>, sourceUrl?: str
   return {
     id,
     site,
-    key: videoRunKey(site, id, webpageUrl),
+    key: videoRunKey(site, id, page),
     title: str(info.title) ?? id,
     channel: str(info.channel) ?? str(info.uploader),
     uploadDate: date && /^\d{8}$/.test(date) ? `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}` : undefined,
@@ -173,6 +186,7 @@ export function videoMetaFromInfo(info: Record<string, unknown>, sourceUrl?: str
     subtitles: typed,
     autoCaptions: [...tracks(info.automatic_captions), ...machine],
     webpageUrl,
+    ...(webpageUrl !== page ? { signed: true as const } : {}),
     ...(info.live_status === "is_live" || info.is_live === true ? { live: "live" as const } : {}),
     ...(info.live_status === "is_upcoming" ? { live: "upcoming" as const } : {}),
   };
@@ -262,7 +276,9 @@ export function classifyYtdlpError(stderr: string, site?: string): string {
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l.startsWith("ERROR:"));
-  return `yt-dlp failed: ${(line ?? s.trim().split("\n")[0] ?? "").replace(/^ERROR:\s*/, "").slice(0, 200) || "no output"}`;
+  // Masked whole, then cut: a cut can fall inside the login of an address.
+  const said = redactUrls(line ?? s.trim().split("\n")[0] ?? "");
+  return `yt-dlp failed: ${said.replace(/^ERROR:\s*/, "").slice(0, 200) || "no output"}`;
 }
 
 /** A temp directory for one yt-dlp call, removed whatever happens inside. */

@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import { redactUrls, videoRunKey } from "../src/index.js";
+import { growth, LINEAR_GROWTH } from "./budget.js";
+
+const M = "MARK3R";
+
+describe("redactUrls", () => {
+  it.each([
+    `https://cdn.example.com/talk.mp4?signature=${M}`,
+    `https://cdn.example.com/talk.mp4?a=1&X-Amz-Signature=${M}&X-Amz-Credential=${M}%2Fus&b=2`,
+    `https://storage.example.com/o?X-Goog-Signature=${M}`,
+    `https://acct.blob.example.com/v.mp4?sv=2024&se=2026&sig=${M}%3D`,
+    `https://d1.example.com/v.mp4?Policy=${M}&Key-Pair-Id=${M}`,
+    `https://example.com/v?access_token=${M}#id_token=${M}`,
+    `https://example.com/v?apiKey=${M}&auth=${M}&password=${M}&hdnts=${M}`,
+    `https://user:${M}@example.com/v.mp4`,
+    `https://${M}@example.com/v.mp4`,
+    // A value that holds a bracket, alone or in the address of another page.
+    `https://example.com/v?token=a)${M}]`,
+    `https://proxy.example.com/?url=https%3A%2F%2Fcdn.example.com%2Fv%3Fsignature%3D${M}%26x%3D1`,
+  ])("takes the secret out of %s", (url) => {
+    const out = redactUrls(url);
+    expect(out).not.toContain(M);
+    expect(new URL(out).pathname).toBe(new URL(url).pathname);
+    expect(redactUrls(out)).toBe(out);
+    // And within a sentence, a Markdown link or a page.
+    if (!url.includes(")"))
+      for (const text of [`ERROR: unable to read ${url}: HTTP Error 500`, `[video](${url})`, `<a href="${url.replace(/&/g, "&amp;")}">`])
+        expect(redactUrls(text)).not.toContain(M);
+  });
+
+  it("keeps what is not a secret, to the character", () => {
+    for (const text of [
+      "https://www.youtube.com/watch?v=jNQXAC9IVRw&t=12s",
+      "https://player.vimeo.com/video/76979871?h=8272103f6e",
+      "https://example.com/v?session=42&key=7&author=me&design=flat&monkey=1",
+      "https://example.com/v?url=https%3A%2F%2Fother.example%2Fv%3Fid%3D1",
+      "write to user:pass@example.com, or read token=abc in the docs",
+      "",
+    ])
+      expect(redactUrls(text)).toBe(text);
+    expect(redactUrls(`(https://a.test/v?sig=${M}&x=1) and more)`)).toBe("(https://a.test/v?sig=REDACTED&x=1) and more)");
+  });
+
+  it("reads a long text once", () => {
+    const shapes = [
+      (n: number) => "a.".repeat(n),
+      (n: number) => `https://a.test/?${"a".repeat(n)}`,
+      (n: number) => `https://a.test/${"?sig=1&".repeat(Math.floor(n / 7))}`,
+    ];
+    for (const shape of shapes) expect(growth((n) => void redactUrls(shape(n)), 60_000)).toBeLessThan(LINEAR_GROWTH);
+  });
+});
+
+describe("the key of a run read from a signed address", () => {
+  const key = (url: string) => videoRunKey("web", "talk", url);
+  it("does not change when the address is signed again", () => {
+    const signed = (sig: string) => `https://cdn.example.com/talk.mp4?v=1&X-Amz-Date=${sig}&X-Amz-Signature=${sig}&Expires=${sig}`;
+    expect(key(signed("one"))).toBe(key(signed("two")));
+  });
+  it("still tells apart two pages that differ by a token or a session", () => {
+    expect(key("https://example.com/talk?token=aaa")).not.toBe(key("https://example.com/talk?token=bbb"));
+    expect(key("https://example.com/talk?session=1")).not.toBe(key("https://example.com/talk?session=2"));
+    expect(key("https://a.example.com/talk?sig=1")).not.toBe(key("https://b.example.com/talk?sig=1"));
+  });
+});

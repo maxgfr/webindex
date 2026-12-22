@@ -96,6 +96,7 @@ import { dropTagCharacters, hiddenNote } from "./html.js";
 import { apiBase, type ForgeKind, forgeAuthHeaders, forgeRef, listReleases, listTags, repoFactsResult, searchIssues } from "./forge.js";
 import { configuredForgeHosts, normalizeForgeHost } from "./forge-host.js";
 import { type RegistryKind, resolvePackageResult, splitRegistryPrefix } from "./registry.js";
+import { redactUrls } from "./redact.js";
 import { bm25MatchedTerms, bm25Score, bm25Tokenize, buildBm25Index, dedupeNearDuplicates, diversify } from "./rank.js";
 import {
   argBool,
@@ -2120,7 +2121,7 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
           signal,
           knownHostsOnly: guarded,
         });
-        if (!r.ok) throw new ToolError(`No transcript for ${url}: ${r.reason}.`);
+        if (!r.ok) throw new ToolError(`No transcript for ${redactUrls(url)}: ${r.reason}.`);
         const text = r.markdown ?? readFileSync(r.transcript, "utf8");
         return { text: `${text}\n---\nrun: ${r.dir}\nvia: ${r.meta.via}${r.reused ? " (already on disk)" : ""}` };
       }
@@ -2137,7 +2138,7 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
         const effort = args.effort === undefined ? "med" : String(args.effort);
         if (!Object.hasOwn(FRAME_EFFORT, effort)) throw new ToolError("`effort` must be low, med or high.");
         const run = await fetchVideoRun(url, videoDir(args.dir), { signal, knownHostsOnly: guarded });
-        if (!run.ok) throw new ToolError(`No transcript for ${url}: ${run.reason}.`);
+        if (!run.ok) throw new ToolError(`No transcript for ${redactUrls(url)}: ${run.reason}.`);
         const r = await extractFrames(run.dir, { effort: effort as FrameEffort, signal, url, knownHostsOnly: guarded });
         if (!r.ok) throw new ToolError(r.reason);
         const frames = r.frames.map((f) => ({ image: join(run.dir, f.file), stamp: f.stamp, chapter: f.chapter, kind: f.kind, said: f.text }));
@@ -2952,7 +2953,7 @@ async function dispatch(argv: string[]): Promise<void> {
       const r = await fetchVideoRun(url, root, { refresh: argBool(args, "refresh"), lang: argValue(args, "lang") });
       if (!r.ok) {
         if (asJson) process.stdout.write(jsonLine(r));
-        failAfterOutput(`no transcript for ${url}: ${r.reason}`);
+        failAfterOutput(`no transcript for ${redactUrls(url)}: ${r.reason}`);
         return;
       }
       const summary = { ...r, title: r.meta.title, via: r.meta.via, duration: r.meta.duration };
@@ -2999,12 +3000,13 @@ async function dispatch(argv: string[]): Promise<void> {
       // A URL is fetched first (or found already on disk); an id names a run
       // under the directory; anything else is a run directory itself.
       let runDir: string;
-      if (/^https?:\/\//i.test(target)) {
-        const r = await fetchVideoRun(target, root, { lang: argValue(args, "lang") });
-        if (!r.ok) fail(`no transcript for ${target}: ${r.reason}`);
+      const url = /^https?:\/\//i.test(target) ? target : undefined;
+      if (url) {
+        const r = await fetchVideoRun(url, root, { lang: argValue(args, "lang") });
+        if (!r.ok) fail(`no transcript for ${redactUrls(url)}: ${r.reason}`);
         runDir = r.dir;
       } else runDir = existsSync(join(root, target, "meta.json")) ? join(root, target) : resolve(target);
-      const r = await extractFrames(runDir, { effort: effort as FrameEffort });
+      const r = await extractFrames(runDir, { effort: effort as FrameEffort, ...(url ? { url } : {}) });
       if (!r.ok) {
         if (asJson) process.stdout.write(jsonLine(r));
         failAfterOutput(r.reason);

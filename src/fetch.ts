@@ -56,6 +56,7 @@ import { challengeUrlVendor } from "./challenge-url.js";
 import { challengeUrl, usefulChars } from "./walls.js";
 import { paidNote, type ReadObstacle, readObstacle, signInPage, unknownDoi } from "./obstacle.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
+import { redactUrls } from "./redact.js";
 import { declaresPaidContent } from "./structured.js";
 import { trimBlankLines } from "./trim.js";
 
@@ -1632,16 +1633,16 @@ export async function fetchAndExtract(
     // video's reason.
     if (!text && !PURE_VIDEO_HOSTS.has(video.site)) {
       const page = await fetchAndExtract(url, { ...opts, video: false });
-      return { ...page, note: [`No video read at ${url} (${t.reason ?? "no transcript"}); read as a page.`, page.note].filter(Boolean).join(" ") };
+      return { ...page, note: [`No video read at ${redactUrls(url)} (${t.reason ?? "no transcript"}); read as a page.`, page.note].filter(Boolean).join(" ") };
     }
     return {
       text,
       title: t.meta?.title,
-      finalUrl: t.meta?.webpageUrl ?? url,
+      finalUrl: t.meta?.webpageUrl ?? redactUrls(url),
       status: text ? 200 : 0,
       documentType: "video",
       ...(t.via ? { extractor: t.via } : {}),
-      ...(t.reason ? { note: `No transcript for ${url}: ${t.reason}.` } : {}),
+      ...(t.reason ? { note: `No transcript for ${redactUrls(url)}: ${t.reason}.` } : {}),
     };
   }
   // A GitHub blob page wraps the file in GitHub's interface (Copy path, Blame,

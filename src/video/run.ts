@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { env, envName, userTmpDir } from "../brand.js";
 import { ensureDir, isNoWrite, writeArtifact } from "../no-write.js";
 import { openPrivateTmpDir } from "../private-dir.js";
+import { redactUrls } from "../redact.js";
 import { bm25Score, buildBm25Index, type Bm25Doc } from "../rank.js";
 import { transcribeVideo, videoDeps, type VideoLadderOptions, type VideoTranscriberId, type VideoTranscript } from "./ladder.js";
 import { formatStamp, transcriptMarkdown } from "./markdown.js";
@@ -87,7 +88,10 @@ export function readVideoRun(dir: string): { meta: VideoRunMeta; segments: Video
   const meta = readJson<VideoRunMeta>(join(dir, "meta.json"));
   const segments = readJson<VideoSegment[]>(join(dir, "segments.json"));
   if (!meta?.id || !Array.isArray(segments)) return undefined;
-  return { meta, segments };
+  // A run written before addresses were masked (see VideoMeta) still holds a
+  // signed one whole: it goes no further than its own files.
+  const webpageUrl = redactUrls(String(meta.webpageUrl ?? ""));
+  return { meta: webpageUrl && webpageUrl !== meta.webpageUrl ? { ...meta, webpageUrl, signed: true } : meta, segments };
 }
 
 /**
@@ -104,7 +108,7 @@ export function readVideoRun(dir: string): { meta: VideoRunMeta; segments: Video
  */
 export async function fetchVideoRun(url: string, root: string, opts: VideoLadderOptions & { refresh?: boolean } = {}): Promise<VideoRunResult> {
   const source = videoSource(url, { anySite: !opts.knownHostsOnly });
-  if (!source) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${url}` };
+  if (!source) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}` };
   const kept = (key: string): VideoRunResult | undefined => {
     const dir = join(root, key);
     const run = opts.refresh ? undefined : readVideoRun(dir);

@@ -105,6 +105,14 @@ video there — the way to answer a follow-up question without reading the video
 again. The directory is `--out`, else `WEBINDEX_VIDEO_DIR`, else
 `<tmp>/<brand>/video`.
 
+**A signed link** (`?signature=…`, `X-Amz-…`, a token, `user:password@`) is read
+as given and never kept: the run, the corpus, the hits and the reasons hold the
+address with that part replaced by `REDACTED`, and yt-dlp receives it on its
+standard input rather than as an argument any user of the machine can list. The
+same file signed again is the same run. Its frames need the link itself:
+`video frames <url>`, or `url` in `extractFrames`. `redactUrls` is the function
+that masks, exported for what a skill prints of its own.
+
 ## Frames: what was on screen
 
 `webindex video frames <url|id|dir> [--effort low|med|high]` downloads the video

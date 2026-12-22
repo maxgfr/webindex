@@ -36,6 +36,9 @@ export * from "./doc.js";
 // A video URL becomes a timestamped transcript: manual subtitles → auto-captions
 // → local whisper, through yt-dlp. fetchAndExtract takes this route by itself.
 export * from "./video.js";
+// Signatures, tokens and logins taken out of every URL in a text: what a
+// consumer prints or writes about a page, a video or a file goes through it.
+export { redactUrls } from "./redact.js";
 
 // ── Browser: a real Chrome over CDP ─────────────────────────────────────────
 // For pages that need a rendered, logged-in or interactive browser: a session on

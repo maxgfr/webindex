@@ -106,7 +106,7 @@ export function sh(cmd: string, args: string[], opts: { cwd?: string; input?: st
 export function shAsync(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
+  opts: { cwd?: string; input?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
 ): Promise<ShResult> {
   // Capped, because the timer below would read a longer ceiling as 1 ms and
   // kill the command the moment it started.
@@ -125,11 +125,17 @@ export function shAsync(
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     } catch (e) {
       // A NUL in argv throws synchronously; it is a failed command, not a crash.
       done({ ok: false, status: 1, stdout: "", stderr: (e as Error).message });
       return;
+    }
+    if (opts.input !== undefined) {
+      // A command that ends without reading its input closes the pipe: its
+      // exit status is the answer, not the EPIPE.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(opts.input);
     }
     let stdout = "";
     let stderr = "";

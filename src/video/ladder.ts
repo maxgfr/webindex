@@ -1,6 +1,7 @@
 import { envName } from "../brand.js";
 import { have } from "../exec.js";
 import { enginesFromEnv } from "../pdf/ladder.js";
+import { redactUrls } from "../redact.js";
 import { videoSource } from "./url.js";
 import { mergeSegments, parseVtt, type VideoSegment } from "./vtt.js";
 import { resetWhisperBudget, whisperBudgetLeft, whisperOff, whisperTranscribe } from "./whisper.js";
@@ -209,7 +210,7 @@ export async function transcribeVideo(url: string, opts: VideoLadderOptions = {}
     reason,
   });
   const source = videoSource(url, { anySite: !opts.knownHostsOnly });
-  if (!source) return none(`not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${url}`);
+  if (!source) return none(`not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}`);
   const deps = videoDeps(opts.deps);
   const rungs = enabledTranscribers(opts.engines);
   if (!rungs.length) return none(everyRungOff());

@@ -12,6 +12,7 @@
 // and the explicit video commands accept any http(s) URL, leaving it to
 // yt-dlp to say whether there is a video there.
 
+import { withoutSignature } from "../redact.js";
 import { fnv1a64 } from "../url.js";
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
@@ -199,13 +200,14 @@ export function videoSource(url: string, opts: { anySite?: boolean } = {}): Vide
  * `<site>-<id>`. yt-dlp's catch-all extractor names a page by its last path
  * segment — `a.com/talks/intro` and `b.org/course/intro` are both `intro` — so
  * a `web` key, and any id that had to be made filesystem-safe, also carries a
- * hash of the page it came from: two pages never share a run.
+ * hash of the page it came from: two pages never share a run, and one signed
+ * again keeps its own.
  */
 export function videoRunKey(site: string, id: string, pageUrl?: string): string {
   if (site === "youtube" && VIDEO_ID.test(id)) return id;
   const key = safeKey(site, id);
   const altered = key !== `${site}-${id}`;
-  return site === "web" || altered ? `${key.slice(0, 110)}-${shortHash(pageUrl ?? id)}` : key;
+  return site === "web" || altered ? `${key.slice(0, 110)}-${shortHash(pageUrl ? withoutSignature(pageUrl) : id)}` : key;
 }
 
 /**
