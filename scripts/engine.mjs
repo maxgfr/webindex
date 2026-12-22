@@ -14241,6 +14241,12 @@ function failure(r, forge, ref, action, opts) {
 function failed(r, forge, ref, action, opts) {
   return { items: [], ...failure(r, forge, ref, action, opts) };
 }
+function rowsOf(data, ref, action) {
+  if (!Array.isArray(data)) {
+    return { note: `${action} failed: ${ref.host} answered with something other than a list (a sign-in page, or a proxy's?), so nothing was read.` };
+  }
+  return { rows: data.filter((it) => !!it && typeof it === "object") };
+}
 function repoPath(ref, forge) {
   if (!ref.owner || !ref.repo) return void 0;
   if ([...ref.owner.split("/"), ref.repo].some((s) => !s || DOT_SEGMENT.test(s))) return void 0;
@@ -14322,12 +14328,13 @@ async function searchIssues(ref, terms, kind, opts = {}) {
   if (!repoAt) return { items: [], note: `"${ref.raw}" does not name owner/repo.` };
   const wanted = terms.map((t) => t.trim()).filter(Boolean);
   const first = await searchOnce(ref, forge, repoAt, wanted, kind, opts);
-  if (first.items.length || first.note || opts.relax === false) return first;
+  if (first.items.length || first.note && first.note !== SEARCH_CUT_SHORT || opts.relax === false) return first;
   const relaxed = relaxTerms(wanted);
   if (!relaxed) return first;
   const second = await searchOnce(ref, forge, repoAt, relaxed, kind, opts);
-  if (second.note) return second;
-  return { ...second, note: `No match for all the terms; relaxed to "${relaxed.join(" ")}".` };
+  if (second.note && !second.items.length) return second;
+  const why = first.note ? "The search for all the terms ran out of time" : "No match for all the terms";
+  return { ...second, note: [`${why}; relaxed to "${relaxed.join(" ")}".`, second.note].filter(Boolean).join(" ") };
 }
 function relaxTerms(terms) {
   const qualifiers = terms.filter((t) => t.includes(":"));
@@ -14337,6 +14344,8 @@ function relaxTerms(terms) {
   if (best.length < 2 || best.length >= words.length) return void 0;
   return [...best, ...qualifiers];
 }
+var SEARCH_CUT_SHORT = "GitHub search ran out of time before it found anything \u2014 not the same as no match. Try fewer or rarer words.";
+var SEARCH_CUT_PART_WAY = "GitHub search ran out of time: these are the matches it had found by then, not all of them.";
 async function searchOnce(ref, forge, repoAt, terms, kind, opts) {
   const limit = countOption(opts.limit, 10);
   const q = terms.join(" ");
@@ -14348,14 +14357,20 @@ async function searchOnce(ref, forge, repoAt, terms, kind, opts) {
     const url2 = `${apiBase(ref, opts)}/search/issues?q=${encodeURIComponent(`repo:${canon.owner}/${canon.repo} ${filter} ${q}`.trim())}&per_page=${limit}${order}`;
     const r2 = await forgeGet(url2, forge, ref, opts);
     if (!r2.ok) return failed(r2, forge, ref, "GitHub search", opts);
-    return { items: mapGithubIssues(r2.data?.items ?? [], kind) };
+    const found2 = rowsOf(r2.data?.items, ref, "GitHub search");
+    if ("note" in found2) return { items: [], ...found2 };
+    const items2 = mapGithubIssues(found2.rows, kind);
+    if (r2.data?.incomplete_results !== true) return { items: items2 };
+    return { items: items2, note: items2.length ? SEARCH_CUT_PART_WAY : SEARCH_CUT_SHORT };
   }
   if (forge === "gitlab") {
     const path = kind === "pr" ? "merge_requests" : "issues";
     const url2 = `${apiBase(ref, opts)}/${repoAt}/${path}?search=${encodeURIComponent(q)}&per_page=${limit}&order_by=updated_at`;
     const r2 = await forgeGet(url2, forge, ref, opts);
     if (!r2.ok) return failed(r2, forge, ref, "GitLab search", opts);
-    const items2 = (Array.isArray(r2.data) ? r2.data : []).map((it) => ({
+    const found2 = rowsOf(r2.data, ref, "GitLab search");
+    if ("note" in found2) return { items: [], ...found2 };
+    const items2 = found2.rows.map((it) => ({
       kind,
       number: typeof it.iid === "number" ? it.iid : void 0,
       title: String(it.title ?? "").trim(),
@@ -14370,7 +14385,9 @@ async function searchOnce(ref, forge, repoAt, terms, kind, opts) {
   const url = `${apiBase(ref, opts)}/${repoAt}/issues?state=all&type=${kind === "pr" ? "pulls" : "issues"}&limit=${limit}&q=${encodeURIComponent(q)}`;
   const r = await forgeGet(url, forge, ref, opts);
   if (!r.ok) return failed(r, forge, ref, "Gitea search", opts);
-  const items = (Array.isArray(r.data) ? r.data : []).map((it) => ({
+  const found = rowsOf(r.data, ref, "Gitea search");
+  if ("note" in found) return { items: [], ...found };
+  const items = found.rows.map((it) => ({
     kind,
     number: typeof it.number === "number" ? it.number : void 0,
     title: String(it.title ?? "").trim(),
@@ -14392,7 +14409,9 @@ async function listReleases(ref, opts = {}) {
   const url = `${apiBase(ref, opts)}/${repoAt}/releases?per_page=${limit}${forge === "gitlab" ? "" : `&limit=${limit}`}`;
   const r = await forgeGet(url, forge, ref, opts);
   if (!r.ok) return failed(r, forge, ref, "Listing releases", opts);
-  const items = (Array.isArray(r.data) ? r.data : []).map((it) => ({
+  const found = rowsOf(r.data, ref, "Listing releases");
+  if ("note" in found) return { items: [], ...found };
+  const items = found.rows.map((it) => ({
     kind: "release",
     title: String(it.name ?? it.tag_name ?? it.tag ?? "").trim() || String(it.tag_name ?? ""),
     // GitLab has no html_url; its page is `_links.self`, an object's field.
@@ -14415,7 +14434,9 @@ async function listTags(ref, opts = {}) {
   const r = await forgeGet(url, forge, ref, opts);
   if (!r.ok) return failed(r, forge, ref, "Listing tags", opts);
   const tagPage = forge === "gitlab" ? "-/tags" : "releases/tag";
-  const items = (Array.isArray(r.data) ? r.data : []).map((it) => {
+  const found = rowsOf(r.data, ref, "Listing tags");
+  if ("note" in found) return { items: [], ...found };
+  const items = found.rows.map((it) => {
     const name = String(it.name ?? "").trim();
     const commit = it.commit;
     const at = commit?.created_at ?? commit?.created;
@@ -17006,25 +17027,6 @@ function clip3(text, max) {
 
 // src/cite.ts
 var TOKEN_RE2 = /\[([^\]\n]+)\](?!\()/g;
-function* bracketTokens(text) {
-  let i = text.indexOf("[");
-  let newline = -1;
-  while (i >= 0) {
-    const close = text.indexOf("]", i + 1);
-    if (close < 0) return;
-    if (newline < i) newline = (text.indexOf("\n", i) + 1 || text.length + 1) - 1;
-    if (newline < close) {
-      i = text.indexOf("[", newline);
-      continue;
-    }
-    if (close === i + 1 || text[close + 1] === "(") {
-      i = text.indexOf("[", close + 1);
-      continue;
-    }
-    yield { index: i, end: close + 1, inner: text.slice(i + 1, close) };
-    i = text.indexOf("[", close + 1);
-  }
-}
 var SOURCE_TOKEN = /^S\d+$/;
 var EVIDENCE_TOKEN = /^E\d+$/;
 var FILE_LINE_TOKEN = /^(.+?):(\d+)(?:-(\d+))?$/;
@@ -17050,29 +17052,7 @@ function stripHtmlComments(text) {
   return out + text.slice(from);
 }
 function stripInlineCode(line) {
-  if (!line.includes("`")) return line;
-  const runs = [...line.matchAll(/`+|\n/g)].map((m) => ({ at: m.index, len: m[0] === "\n" ? 0 : m[0].length }));
-  const closes = new Array(runs.length).fill(-1);
-  let ahead = /* @__PURE__ */ new Map();
-  for (let i = runs.length - 1; i >= 0; i--) {
-    const { len } = runs[i];
-    if (len === 0) {
-      ahead = /* @__PURE__ */ new Map();
-      continue;
-    }
-    closes[i] = ahead.get(len) ?? -1;
-    ahead.set(len, i);
-  }
-  let out = "";
-  let from = 0;
-  for (let i = 0; i < runs.length; i++) {
-    const j = closes[i];
-    if (j < 0) continue;
-    out += `${line.slice(from, runs[i].at)} `;
-    from = runs[j].at + runs[j].len;
-    i = j;
-  }
-  return out + line.slice(from);
+  return line.replace(/`[^`\n]*`/g, " ");
 }
 function codeMask(lines) {
   const mask = new Array(lines.length).fill(false);
@@ -17118,10 +17098,7 @@ function markedQuoteMask(lines, marker) {
   }
   return { mask, regions };
 }
-var APPENDIX_TITLE = /^(?:sources?|references?(?: bibliographiques)?|bibliograph(?:y|ie)|works cited|citations|quellen(?:angaben)?|literatur(?:verzeichnis)?|fuentes|referencias|fontes|fonti|bibliografia|bronnen|出典|出所|参考文献|参考資料|参考资料|引用文献|情報源|参考来源|资料来源|來源|来源|참고문헌|참고자료|출처)(?:一覧|リスト|列表)?$/;
-function bareTitle(text) {
-  return text.replace(/^[\s*_]+|(?<![\s*_])[\s*_]+$/g, "").replace(/^(?:\d{1,3}[.)]|\d{1,3}(?:\.\d{1,3})+[.)]?)\s+/, "").replace(/^[^\p{L}\p{N}]+/u, "").replace(/(?<![\s*_:：])[\s*_:：]+$/, "");
-}
+var APPENDIX_TITLE = /^(?:sources?|references?(?: bibliographiques)?|bibliograph(?:y|ie)|works cited|citations|quellen(?:angaben)?|literatur(?:verzeichnis)?|fuentes|referencias|fontes|fonti|bibliografia|bronnen)$/;
 function headingAt(lines, i) {
   const line = lines[i];
   const atx = /^\s{0,3}(#{1,6})(?:\s+(.*))?$/.exec(line);
@@ -17140,7 +17117,7 @@ function appendixMask(lines, opts = {}) {
   const extra = opts.headings ? statelessRegExp(opts.headings) : void 0;
   const isAppendix = (text) => {
     const bare2 = text.replace(/:$/, "").trimEnd();
-    const folded = bareTitle(text).normalize("NFD").replace(new RegExp("\\p{M}+", "gu"), "").normalize("NFC").toLowerCase().replace(/\s+/g, " ");
+    const folded = bare2.normalize("NFD").replace(new RegExp("\\p{M}+", "gu"), "").toLowerCase().replace(/\s+/g, " ");
     return APPENDIX_TITLE.test(folded) || (extra?.test(bare2) ?? false);
   };
   const code = codeMask(lines);
@@ -17257,8 +17234,8 @@ function unitTexts(unit) {
 function citationTokensIn(text, isCitation) {
   const masked = stripInlineCode(text);
   const out = [];
-  for (const m of bracketTokens(masked)) {
-    for (const tok of citationsInBracket(m.inner, isCitation)) if (!out.includes(tok)) out.push(tok);
+  for (const m of masked.matchAll(TOKEN_RE2)) {
+    for (const tok of citationsInBracket(m[1], isCitation)) if (!out.includes(tok)) out.push(tok);
   }
   return out;
 }
@@ -17273,8 +17250,8 @@ function citationsInBracket(inner, isCitation) {
 function bracketedTokensIn(text) {
   const masked = stripInlineCode(text);
   const out = [];
-  for (const m of bracketTokens(masked)) {
-    const tok = m.inner.trim();
+  for (const m of masked.matchAll(TOKEN_RE2)) {
+    const tok = m[1].trim();
     if (!out.includes(tok)) out.push(tok);
   }
   return out;
@@ -17287,8 +17264,8 @@ function collectCitations(text, isCitation, opts = {}) {
     }
   }
   const all = [];
-  for (const m of bracketTokens(text)) {
-    for (const tok of citationsInBracket(m.inner, isCitation)) if (!all.includes(tok)) all.push(tok);
+  for (const m of text.matchAll(TOKEN_RE2)) {
+    for (const tok of citationsInBracket(m[1], isCitation)) if (!all.includes(tok)) all.push(tok);
   }
   return { grounding, inertOnly: all.filter((t) => !grounding.includes(t)) };
 }
@@ -17303,51 +17280,16 @@ function uncitedIds(cited, known) {
   return [...new Set(known)].filter((id) => !used.has(id));
 }
 function normalizeNumeralText(text) {
-  return text.replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,").replace(/([０-９])．(?=[０-９])/g, "$1.").replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 65248)).replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(\d)[\u2006-\u200A\u2019](?=\d{3}(?!\d))/g, "$1").replace(/(?<![\d.,])\d[\d.,]*/g, (run) => {
-    const [, groups = "", decimals] = /^(\d{1,3}(?:\.\d{3})+)(,\d+)?[.,]*$/.exec(run) ?? [];
-    const says = decimals || groups.indexOf(".") !== groups.lastIndexOf(".");
-    return says ? groups.replace(/\./g, "") + run.slice(groups.length) : run;
-  }).replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
+  return text.replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
     const year = /^(\d{4,}) (.*)$/s.exec(run);
-    if (year) return `${year[1]} ${ungroup(year[2])}`;
-    return /^\d{4,}/.test(run) ? run.replace(/,/g, "") : ungroup(run);
-  }).replace(/(\d)[\u00B7\u2219](?=\d)(?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))/g, "$1.").replace(/(?<![\p{L}\p{N}_.)\]])\.(?=\d)/gu, "0.").replace(/(\d),(?=\d)/g, "$1.");
+    if (year) return `${year[1]} ${year[2].replace(/[, ]/g, "")}`;
+    return run.replace(/^\d{4,}/.test(run) ? /,/g : /[, ]/g, "");
+  }).replace(/(\d),(?=\d)/g, "$1.");
 }
-function ungroup(run) {
-  if (!run.includes(" ") || !run.includes(",")) return run.replace(/[, ]/g, "");
-  if (/^\d{1,3}(?: \d{3})+,\d{3}$/.test(run) && / 0| .* /.test(run)) return run.replace(/ /g, "");
-  return run.replace(/,/g, "");
-}
-function unlink(text) {
-  let out = "";
-  let from = 0;
-  let i = text.indexOf("[");
-  while (i >= 0) {
-    const close = text.indexOf("]", i + 1);
-    if (close < 0) break;
-    if (close > i + 1 && text[close + 1] === "(") {
-      const paren = text.indexOf(")", close + 2);
-      if (paren < 0) break;
-      out += text.slice(from, i) + text.slice(i + 1, close);
-      from = paren + 1;
-      i = text.indexOf("[", from);
-      continue;
-    }
-    i = text.indexOf("[", close + 1);
-  }
-  return out + text.slice(from);
-}
-function blankTokens(text) {
-  let out = "";
-  let from = 0;
-  for (const m of bracketTokens(text)) {
-    out += `${text.slice(from, m.index)} `;
-    from = m.end;
-  }
-  return out + text.slice(from);
-}
-function extractNumerals(text, max = Number.POSITIVE_INFINITY) {
-  const cleaned = normalizeNumeralText(blankTokens(unlink(stripInlineCode(text))));
+function extractNumerals(text, max = 8) {
+  const cleaned = normalizeNumeralText(
+    stripInlineCode(text).replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\[[^\]\n]+\](?!\()/g, " ")
+  );
   const out = [];
   for (const m of cleaned.matchAll(/\d[\d,\u00A0\u202F']*(?:\.\d+)?%?/g)) {
     const numeric = normalizeNumeralText(m[0]).replace(/[,\u00A0\u202F'%]/g, "");
