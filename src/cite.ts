@@ -638,10 +638,13 @@ export function normalizeNumeralText(text: string): string {
       .replace(/(\d)[\u2006-\u200A\u2019](?=\d{3}(?!\d))/g, "$1")
       // Dots group digits in German, Spanish or Italian. One dot is a decimal
       // point as often ("1.234"), so only two of them, or one before a decimal
-      // comma, say which it is.
-      .replace(/(?<![\d.,])\d{1,3}(?:\.\d{3})+(?:,\d+)?(?![\d.,]*\d)/g, (run) =>
-        run.includes(",") || run.indexOf(".") !== run.lastIndexOf(".") ? run.replace(/\./g, "") : run,
-      )
+      // comma, say which it is. The whole run is taken, then looked at: looking
+      // ahead for its end from every group read a page of them again at each one.
+      .replace(/(?<![\d.,])\d[\d.,]*/g, (run) => {
+        const [, groups = "", decimals] = /^(\d{1,3}(?:\.\d{3})+)(,\d+)?[.,]*$/.exec(run) ?? [];
+        const says = decimals || groups.indexOf(".") !== groups.lastIndexOf(".");
+        return says ? groups.replace(/\./g, "") + run.slice(groups.length) : run;
+      })
       // A run of groups, matched from the start of its digits (the lookbehind
       // keeps it linear on a long digit run). A plain space groups only after a
       // lead of one to three digits: "2019 150" is two figures, not 2019150.

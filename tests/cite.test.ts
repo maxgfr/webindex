@@ -558,5 +558,8 @@ describe("figures as other scripts and countries write them", () => {
     normalizeNumeralText("1.000,".repeat(15_000));
     normalizeNumeralText("１，".repeat(30_000));
     expect(performance.now() - started).toBeLessThan(CPU_BUDGET_MS);
+    const dotted = process.cpuUsage();
+    normalizeNumeralText(`1${".000".repeat(150_000)}.00`);
+    expect(process.cpuUsage(dotted).user / 1000).toBeLessThan(CPU_BUDGET_MS);
   });
 });
