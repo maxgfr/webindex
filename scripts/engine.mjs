@@ -14000,11 +14000,16 @@ async function computeHistoryDepth(dir, opts) {
   const shallow = probe.stdout.trim() === "true";
   const partial = filter.ok && filter.stdout.trim() !== "";
   if (!shallow && !partial) return { ok: true };
-  if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 1e4 });
-  const full = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...partial ? ["--refetch"] : [], ...shallow ? ["--unshallow"] : [], "origin"], {
-    timeoutMs: historyTimeoutMs()
-  });
-  if (full.ok) return { ok: true };
+  const unfiltered = partial ? ["-c", "remote.origin.partialclonefilter="] : [];
+  const full = await shAsync(
+    "git",
+    ["-C", dir, ...unfiltered, "fetch", "--quiet", ...partial ? ["--refetch"] : [], ...shallow ? ["--unshallow"] : [], "origin"],
+    { timeoutMs: historyTimeoutMs() }
+  );
+  if (full.ok) {
+    if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 1e4 });
+    return { ok: true };
+  }
   if (shallow && !partial) {
     const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], { timeoutMs: fetchTimeoutMs() });
     return deepen.ok ? { ok: true, note: `History deepened to ~${opts.deepen ?? 500} commits (full unshallow failed); older changes may be missing.` } : { ok: false, note: "Shallow clone could not be deepened (offline?); history is limited to the latest commit." };

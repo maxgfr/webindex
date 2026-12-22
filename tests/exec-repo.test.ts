@@ -777,6 +777,28 @@ describe("cloning, against a real local repository", () => {
     expect(sh("git", ["-C", dir, "config", "remote.origin.partialclonefilter"]).stdout.trim()).toBe("");
   });
 
+  it("still brings the blobs back after a first attempt that failed", async () => {
+    // A real blobless clone: the old version of the file is not in it.
+    writeFileSync(join(origin, "README.md"), "rewritten\n");
+    sh("git", ["-C", origin, "add", "-A"]);
+    sh("git", ["-C", origin, "commit", "-q", "-m", "rewrite"]);
+    sh("git", ["-C", origin, "config", "uploadpack.allowFilter", "true"]);
+    const dir = await ensureClone(resolveRepo(`file://${origin}`));
+    const missingBlobs = () =>
+      sh("git", ["-C", dir, "rev-list", "--objects", "--all", "--missing=print"])
+        .stdout.split("\n")
+        .filter((l) => l.startsWith("?"));
+
+    sh("git", ["-C", dir, "remote", "set-url", "origin", `file://${join(origin, "gone")}`]);
+    expect((await ensureHistoryDepth(dir)).ok).toBe(false);
+    expect(sh("git", ["-C", dir, "config", "remote.origin.partialclonefilter"]).stdout.trim()).toBe("blob:none");
+
+    sh("git", ["-C", dir, "remote", "set-url", "origin", `file://${origin}`]);
+    expect(await ensureHistoryDepth(dir)).toEqual({ ok: true });
+    expect(sh("git", ["-C", dir, "rev-list", "--count", "HEAD"]).stdout.trim()).toBe("2");
+    expect(missingBlobs()).toEqual([]);
+  });
+
   it("picks up new upstream commits with refresh", async () => {
     const ref = resolveRepo(`file://${origin}`);
     const dir = await ensureClone(ref);
