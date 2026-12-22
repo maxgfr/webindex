@@ -137,22 +137,27 @@ export function pickManualTrack(meta: VideoMeta, lang?: string): string | undefi
 /**
  * The auto-caption track in the video's own language: `<lang>-orig`, else
  * `<lang>`. With the language unknown, the one `-orig` track YouTube lists is
- * the original. Undefined rather than a translation.
+ * the original. A `<lang>-auto` track (Dailymotion) is speech recognition in
+ * whatever language it heard, so the only one listed is the original too, and
+ * so is the unnamed copy of it (`und`). Undefined rather than a translation.
  */
 export function pickAutoTrack(meta: VideoMeta): string | undefined {
   const tracks = meta.autoCaptions;
   const lang = meta.language;
   if (lang) {
-    for (const want of [`${lang}-orig`, lang]) {
+    for (const want of [`${lang}-orig`, `${lang}-auto`, lang]) {
       const hit = tracks.find((t) => t.toLowerCase() === want.toLowerCase());
       if (hit) return hit;
     }
     const orig = tracks.find((t) => t.endsWith("-orig") && base(t) === base(lang));
     if (orig) return orig;
-    return undefined;
+  } else {
+    const origs = tracks.filter((t) => t.endsWith("-orig"));
+    if (origs.length === 1) return origs[0];
   }
-  const origs = tracks.filter((t) => t.endsWith("-orig"));
-  return origs.length === 1 ? origs[0] : undefined;
+  const heard = tracks.filter((t) => t.endsWith("-auto"));
+  if (heard.length === 1) return heard[0];
+  return heard.length ? undefined : tracks.find((t) => t === "und");
 }
 
 const chapterStarts = (meta: VideoMeta) => meta.chapters.map((c) => c.start);
@@ -164,8 +169,9 @@ async function subtitleRung(auto: boolean, meta: VideoMeta, info: string, opts: 
   if (!track) return { failure: auto ? "no auto-captions in the video's language" : "no manual subtitles", noTrack: true };
   const got = await downloadSubtitle(info, track, auto, deps.run, opts.signal, opts.knownHostsOnly);
   if ("error" in got) return { failure: `${auto ? "auto-captions" : "subtitles"} (${track}): ${got.error}` };
-  // Only an auto track rolls; a manual one that repeats a line means it.
-  return { segments: mergeSegments(parseVtt(got.vtt, { rolling: auto }), chapterStarts(meta)), track };
+  // Only YouTube's auto tracks roll; anywhere else a repeated line is meant.
+  const rolling = auto && !/-auto$|^und$/.test(track);
+  return { segments: mergeSegments(parseVtt(got.vtt, { rolling }), chapterStarts(meta)), track };
 }
 
 async function whisperRung(meta: VideoMeta, info: string, opts: VideoLadderOptions, deps: VideoDeps): Promise<RungOutcome> {

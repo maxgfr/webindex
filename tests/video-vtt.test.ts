@@ -36,6 +36,41 @@ describe("parseVtt", () => {
     expect(text.match(/good morning/g)).toHaveLength(1);
   });
 
+  it("ends a cue at the next timing line, and reads a cue repeated at a joint once", () => {
+    // From a TED track served in HLS pieces: 38 of its 427 blocks ran into the
+    // next cue with no blank line, and put its timing in the transcript.
+    const vtt = [
+      "WEBVTT",
+      "",
+      "00:00:00.000 --> 00:00:00.001",
+      "\u00a0",
+      "00:00:02.103 --> 00:00:04.678",
+      "Good morning. How are you?",
+      "",
+      "00:00:28.491 --> 00:00:30.904",
+      "in all of the presentations that we've had",
+      "00:00:28.491 --> 00:00:30.904",
+      "in all of the presentations that we've had",
+      "",
+      "00:00:31.000 --> 00:00:32.000",
+      "42",
+      "00:00:32.000 --> 00:00:33.000",
+      "42",
+      "",
+    ].join("\n");
+    expect(parseVtt(vtt)).toEqual([
+      { start: 2.103, end: 4.678, text: "Good morning. How are you?" },
+      { start: 28.491, end: 30.904, text: "in all of the presentations that we've had" },
+      { start: 31, end: 32, text: "42" },
+      { start: 32, end: 33, text: "42" },
+    ]);
+  });
+
+  it("does not read the number of an SRT cue as part of the one before", () => {
+    const srt = "1\n00:00:01,000 --> 00:00:02,000\none\n2\n00:00:02,000 --> 00:00:03,000\ntwo\n\n3\n00:00:03,000 --> 00:00:04,000\nthree\n";
+    expect(parseVtt(srt).map((c) => c.text)).toEqual(["one", "two", "three"]);
+  });
+
   it("keeps a line a rolling track says twice on purpose", () => {
     const vtt = [
       "WEBVTT",

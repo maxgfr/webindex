@@ -143,6 +143,10 @@ describe("track choice", () => {
     expect(pickAutoTrack(meta({ language: "en", autoCaptions: ["fr", "de"] }))).toBeUndefined();
     expect(pickAutoTrack(meta({ autoCaptions: ["fr", "ja-orig", "en"] }))).toBe("ja-orig");
     expect(pickAutoTrack(meta({ autoCaptions: ["fr", "en"] }))).toBeUndefined();
+    // Dailymotion: the owner's language is what was declared, the track's what was heard.
+    expect(pickAutoTrack(meta({ language: "en", autoCaptions: ["und", "hi-auto"] }))).toBe("hi-auto");
+    expect(pickAutoTrack(meta({ language: "en", autoCaptions: ["fr-auto", "en-auto"] }))).toBe("en-auto");
+    expect(pickAutoTrack(meta({ autoCaptions: ["fr-auto", "en-auto"] }))).toBeUndefined();
   });
 });
 
@@ -167,7 +171,11 @@ describe("transcribeVideo", () => {
     expect(t.segments[0]!.start).toBeCloseTo(27.103);
     expect(t.chapters).toHaveLength(10);
     expect(t.meta?.title).toMatch(/Do schools kill creativity/);
-    expect(calls.map((c) => c.find((a) => a.startsWith("--write")) ?? c[1])).toEqual(["-J", "--write-subs"]);
+    expect(calls.map((c) => (c.includes("-J") ? "-J" : c.find((a) => a.startsWith("--write"))))).toEqual(["-J", "--write-subs"]);
+    // Most sites are asked for their subtitles only when the flag is there:
+    // without it a PeerTube video with 34 tracks was "no subtitles".
+    expect(calls[0]).toContain("--write-subs");
+    expect(calls[0]).not.toContain("--write-auto-subs");
     // The subtitle call reuses the probe instead of extracting the page again.
     expect(calls[1]).toContain("--load-info-json");
   });
@@ -179,6 +187,28 @@ describe("transcribeVideo", () => {
     expect(t.via).toBe("auto-subs");
     expect(t.text.match(/good morning/g)).toHaveLength(1);
     expect(calls[1]).toContain("en-orig");
+  });
+
+  it.each([
+    ["the site's own copy", { und: [], "en-auto": [] }, "en-auto"],
+    ["only the stream's unnamed copy", { und: [] }, "und"],
+  ])("says Dailymotion's speech recognition is not subtitles: %s", async (_, subtitles, track) => {
+    // yt-dlp lists both tracks among the subtitles, and only `--write-subs` writes them.
+    const info = { ...INFO, extractor_key: "Dailymotion", language: undefined, duration: 120, subtitles, automatic_captions: {} };
+    const calls: string[][] = [];
+    const t = await transcribeVideo("https://www.dailymotion.com/video/xc7fxii", {
+      deps: { run: runner({ info, manual: { [track]: fixture("ted-manual.en.vtt") } }, calls), have: haveAll },
+    });
+    expect(t).toMatchObject({ via: "auto-subs", track, meta: { subtitles: [] } });
+    expect(calls[1]).toContain("--write-subs");
+  });
+
+  it("still takes a Dailymotion track somebody typed", async () => {
+    const info = { ...INFO, extractor_key: "Dailymotion", language: "fr", duration: 120, subtitles: { und: [], "en-auto": [], fr: [] } };
+    const t = await transcribeVideo("https://www.dailymotion.com/video/x1", {
+      deps: { run: runner({ info, manual: { fr: fixture("ted-manual.fr.vtt") } }), have: haveAll },
+    });
+    expect(t).toMatchObject({ via: "manual-subs", track: "fr" });
   });
 
   it("lets a sparse track fall through to whisper", async () => {
@@ -248,7 +278,7 @@ describe("transcribeVideo", () => {
       deps: { run: runner({ manual: { en: fixture("ted-manual.en.vtt") }, auto: { "en-orig": fixture("ted-auto.en-orig.vtt") } }, calls), have: haveAll },
     });
     expect(t.via).toBe("auto-subs");
-    expect(calls.some((c) => c.includes("--write-subs"))).toBe(false);
+    expect(calls.some((c) => !c.includes("-J") && c.includes("--write-subs"))).toBe(false);
 
     process.env.WEBINDEX_TEST_VIDEO_ENGINES = "whisper,manual-subs";
     expect(enabledTranscribers()).toEqual(["whisper", "manual-subs"]);
