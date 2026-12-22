@@ -656,7 +656,8 @@ export function normalizeNumeralText(text: string): string {
       })
       // The decimal point of the Lancet and of older British print, and one with
       // nothing before it (p = .04). "2·10⁵" is a product, "v.12" and "10.5.2" are not decimals.
-      .replace(/(\d)[\u00B7\u2219](?=\d)(?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))/g, "$1.")
+      // Nor is "3·5·7", three factors, a 3.5 a claim could rest on.
+      .replace(/(?<![\d.\u00B7\u2219])(\d+)[\u00B7\u2219](?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))(?=\d+(?![\d\u00B7\u2219]|\.\d))/g, "$1.")
       .replace(/(?<![\p{L}\p{N}_.)\]])\.(?=\d)/gu, "0.")
       .replace(/(\d),(?=\d)/g, "$1.")
   );

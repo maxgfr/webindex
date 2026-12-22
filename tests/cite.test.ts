@@ -536,6 +536,9 @@ describe("figures as other scripts and countries write them", () => {
     expect(extractNumerals("HR 0·94 (95% CI 0·89–1·02)")).toEqual(["0.94", "95", "0.89", "1.02"]);
     expect(extractNumerals("sensitivity .86, p=.04, (.5)")).toEqual(["0.86", "0.04", "0.5"]);
     expect(extractNumerals("about 25·10⁵ cells, 25·10^5")).toEqual(["25", "10"]);
+    expect(extractNumerals("0·89,1·02 and 0·94.")).toEqual(["0.89", "1.02", "0.94"]);
+    // Factors: none of their pairs is a figure the text states.
+    expect(extractNumerals("3·5·7 units, 12·13·14 cm, 1.2·3 mm")).toEqual(["12", "13", "14", "1.2"]);
     expect(extractNumerals("see v.12 and 10.5.2")).toEqual(["12", "10.5"]);
   });
 
@@ -559,6 +562,8 @@ describe("figures as other scripts and countries write them", () => {
     normalizeNumeralText("１，".repeat(30_000));
     expect(performance.now() - started).toBeLessThan(CPU_BUDGET_MS);
     const dotted = process.cpuUsage();
+    normalizeNumeralText("1·".repeat(300_000));
+    normalizeNumeralText(`${"1".repeat(300_000)}·${"1".repeat(300_000)}·`);
     normalizeNumeralText(`1${".000".repeat(150_000)}.00`);
     expect(process.cpuUsage(dotted).user / 1000).toBeLessThan(CPU_BUDGET_MS);
   });
