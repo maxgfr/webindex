@@ -95,6 +95,23 @@ export function defaultUa(): string {
   return brand().defaultUa === "contact" ? contactUa() : browserUa();
 }
 
+// Wikimedia's own sites. Their User-Agent policy asks automated clients to name
+// themselves and not to copy a browser, and rate-limits those that do not: a
+// run reading several articles at once got 429 for one page after another,
+// where the same requests under a name of our own are served the same bytes.
+const WIKIMEDIA_HOST =
+  /(?:^|\.)(?:wikipedia|wikimedia|wiktionary|wikidata|wikibooks|wikinews|wikiquote|wikisource|wikiversity|wikivoyage|mediawiki|wikifunctions)\.org$/i;
+
+/** The User-Agent for one address: the brand's, or its name where the host's policy asks for one. `<PREFIX>_UA` wins everywhere. */
+function uaFor(url: string): string {
+  if (env("UA")) return defaultUa();
+  try {
+    return WIKIMEDIA_HOST.test(new URL(url).hostname) ? contactUa() : defaultUa();
+  } catch {
+    return defaultUa();
+  }
+}
+
 // Transient statuses worth one retry; a single throttled call would otherwise
 // silently zero out a whole high-signal backend (Stack Overflow, GitHub, S2).
 const RETRY_STATUS = new Set([429, 503, 502, 504]);
@@ -430,7 +447,7 @@ export async function httpGet(
       else t = setTimeout(expire, remainingMs);
     };
     try {
-      const headers: Record<string, string> = { "user-agent": opts.userAgent ?? defaultUa(), accept: opts.accept ?? "*/*" };
+      const headers: Record<string, string> = { "user-agent": opts.userAgent ?? uaFor(url), accept: opts.accept ?? "*/*" };
       if (opts.acceptLanguage) headers["accept-language"] = opts.acceptLanguage;
       for (const [k, v] of Object.entries(opts.headers ?? {})) headers[k.toLowerCase()] = v;
       const init: RequestInit = {
@@ -626,7 +643,7 @@ export async function httpJson(
       const headers: Record<string, string> = {
         "content-type": "application/json",
         accept: opts.accept ?? "application/json",
-        "user-agent": opts.userAgent ?? defaultUa(),
+        "user-agent": opts.userAgent ?? uaFor(url),
       };
       if (opts.acceptLanguage) headers["accept-language"] = opts.acceptLanguage;
       for (const [k, v] of Object.entries(opts.headers ?? {})) headers[k.toLowerCase()] = v;

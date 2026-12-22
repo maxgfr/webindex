@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { envName } from "../src/brand.js";
 import {
+  browserUa,
+  contactUa,
   htmlToText,
   decodeEntities,
   htmlTitle,
@@ -39,6 +42,28 @@ describe("Accept-Language header", () => {
     const spy = installFetchMock(() => ({ body: "{}", contentType: "application/json" }));
     await httpJson("GET", "https://x.test/j", undefined, { acceptLanguage: "fr-FR,fr;q=0.9,en;q=0.5" });
     expect((spy.mock.calls[0]![1] as RequestInit).headers).toMatchObject({ "accept-language": "fr-FR,fr;q=0.9,en;q=0.5" });
+  });
+});
+
+describe("the User-Agent Wikimedia's sites are asked with", () => {
+  const sent = (spy: ReturnType<typeof installFetchMock>) => spy.mock.calls.map((c) => ((c[1] as RequestInit).headers as Record<string, string>)["user-agent"]);
+
+  it("is the tool's own name, as their policy asks, and a browser's everywhere else", async () => {
+    // Under a browser's name a run reading several articles was throttled (429).
+    const spy = installFetchMock(() => ({ body: "{}", contentType: "application/json" }));
+    await httpGet("https://ja.wikipedia.org/wiki/A");
+    await httpJson("GET", "https://www.wikidata.org/w/api.php");
+    await httpGet("https://wikipedia.org.evil.test/wiki/A");
+    await httpGet("https://ja.wikipedia.org/wiki/A", { userAgent: "mine" });
+    expect(sent(spy)).toEqual([contactUa(), contactUa(), browserUa(), "mine"]);
+  });
+
+  it("is the one the user set, when they set one", async () => {
+    vi.stubEnv(envName("UA"), "custom/1");
+    const spy = installFetchMock(() => ({ body: "ok" }));
+    await httpGet("https://en.wikipedia.org/wiki/A");
+    vi.unstubAllEnvs();
+    expect(sent(spy)).toEqual(["custom/1"]);
   });
 });
 
