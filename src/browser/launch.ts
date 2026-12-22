@@ -25,6 +25,10 @@
 // whatever the user was typing in, so the reads open their own window, in the
 // background (session.ts). Elsewhere it opens at the reads' window size.
 //
+// With no keychain in this HOME (macOS) or no keyring to reach (Linux), it is
+// told so (keyringArgs, profile.ts): a browser left to look for one puts a
+// blocking system dialog in front of whoever is at the machine.
+//
 // Which browser: BROWSER_BIN, else the kind asked for (`--browser-kind`, else
 // BROWSER_KIND, else the kind the profile belongs to), else the first found. A
 // profile belongs to the kind it was first launched with (profile.ts): another
@@ -38,7 +42,7 @@ import { type BrowserDeps, browserDeps } from "./deps.js";
 import { type BrowserBinary, type BrowserKind, ignoresUnpackedExtensions, isBrowserKind, kindOf } from "./detect.js";
 import { dialHost, parseCdpEndpoint } from "./discovery.js";
 import { extensionArgs, extensionDirs, unpackedIgnoredNote } from "./extensions.js";
-import { browserHome, ensurePrivateDir, profileDir, readProfileKind, writeProfileKind } from "./profile.js";
+import { browserHome, ensurePrivateDir, keyringArgs, profileDir, readProfileKind, writeProfileKind } from "./profile.js";
 import { clearSession, readSession } from "./state.js";
 
 const STARTUP_TIMEOUT_MS = 20_000;
@@ -203,6 +207,7 @@ async function launch(
     `--user-data-dir=${dir}`,
     "--no-first-run",
     "--no-default-browser-check",
+    ...keyringArgs(profile, deps.platform, deps.hasKeyring()),
     ...(dropped ? [] : extensionArgs(extensions)),
   ];
   if (headless) args.push("--headless=new", "about:blank");

@@ -5,6 +5,7 @@ import { env as brandEnv } from "../brand.js";
 import { CdpClient } from "./cdp.js";
 import { type BrowserBinary, type BrowserKind, detectBrowserBinary } from "./detect.js";
 import * as discovery from "./discovery.js";
+import { hasSystemKeyring } from "./profile.js";
 import { pidAlive } from "./state.js";
 
 // The seams later tasks fake in tests. Everything here is resolved lazily, in
@@ -48,6 +49,8 @@ export interface BrowserDeps {
   /** Reads `WEBINDEX_<name>` (brand-aware), like the rest of the library. */
   env(name: string): string | undefined;
   platform: NodeJS.Platform;
+  /** Whether the system keychain (macOS) or keyring (Linux) can answer (hasSystemKeyring). */
+  hasKeyring(): boolean;
   /** Ask the person before a handoff brings the browser forward (askHuman). */
   askHuman(pages: HumanAskPage[]): Promise<HumanAnswer>;
   /** Tell the person, in a notification, that they got past `cleared` of `total` pages (notifyHumanDone). */
@@ -67,6 +70,7 @@ export function defaultBrowserDeps(): BrowserDeps {
     alive: pidAlive,
     env: (name) => brandEnv(name),
     platform: process.platform,
+    hasKeyring: () => hasSystemKeyring(),
     askHuman: (pages) => askHuman(pages),
     notifyHuman: (cleared, total) => notifyHumanDone(cleared, total),
   };

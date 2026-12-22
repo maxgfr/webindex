@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { UsageError } from "../src/cli-kit.js";
 import type { BrowserDeps } from "../src/browser/deps.js";
 import { KEEP_RENDERING, readWindowSize, resolveEndpoint } from "../src/browser/launch.js";
 import * as discovery from "../src/browser/discovery.js";
-import { profileDir, profileKindFile, readProfileKind, writeProfileKind } from "../src/browser/profile.js";
+import { hasSystemKeyring, profileDir, profileKeychainFile, profileKindFile, readProfileKind, writeProfileKind } from "../src/browser/profile.js";
 import { readSession, type Session, writeSession } from "../src/browser/state.js";
 import { FakeCdp } from "./helpers/fake-cdp.js";
 import { fakeSpawn } from "./helpers/fake-spawn.js";
@@ -48,6 +48,7 @@ const deadPort = async () => {
 const launchDeps = (spawn: BrowserDeps["spawn"], over: Partial<BrowserDeps> = {}): Partial<BrowserDeps> => ({
   spawn,
   detectBrowser: () => chrome,
+  hasKeyring: () => true,
   ...over,
 });
 
@@ -309,6 +310,85 @@ describe("spawning a separate browser", () => {
     }
     const notLive = fakeSpawn({ port: await deadPort(), immediate: true });
     await expect(resolveEndpoint({ deps: launchDeps(notLive.spawn, fakeClock()) })).rejects.toThrow(/within 20 s/);
+  });
+});
+
+describe("the keychain", () => {
+  let userHome: string;
+  let realHome: string | undefined;
+  beforeEach(() => {
+    userHome = mkdtempSync(join(tmpdir(), "wi-home-"));
+    realHome = process.env.HOME;
+    process.env.HOME = userHome;
+  });
+  afterEach(() => {
+    process.env.HOME = realHome;
+    rmSync(userHome, { recursive: true, force: true });
+  });
+  const argsOf = async (over: Partial<BrowserDeps>, headless = false, profile?: string) => {
+    const { spawn, calls } = fakeSpawn({ port: fake.port });
+    await resolveEndpoint({ headless, ...(profile ? { profile } : {}), deps: launchDeps(spawn, over) });
+    rmSync(join(profileDir(profile), "DevToolsActivePort"), { force: true }); // as if it had been closed
+    return calls[0]!.args;
+  };
+
+  it("uses the fake keychain on macOS when this HOME has none, headed or not", async () => {
+    // Without it macOS blocks every launch on a "Keychain Not Found" dialog.
+    expect(await argsOf({ platform: "darwin", hasKeyring: () => false })).toContain("--use-mock-keychain");
+    expect(await argsOf({ platform: "darwin", hasKeyring: () => false }, true)).toContain("--use-mock-keychain");
+  });
+
+  it("never uses it when there is a real one: the profile's logins are encrypted with that", async () => {
+    mkdirSync(profileDir(), { recursive: true });
+    writeFileSync(join(profileDir(), "Local State"), "{}");
+    const args = await argsOf({ platform: "darwin", hasKeyring: () => true });
+    expect(args.join(" ")).not.toMatch(/keychain|password-store/);
+    expect(existsSync(profileKeychainFile())).toBe(false);
+  });
+
+  it("reopens a profile made with the fake keychain the same way, even once a real one is there", async () => {
+    await argsOf({ platform: "darwin", hasKeyring: () => false });
+    expect(await argsOf({ platform: "darwin", hasKeyring: () => true })).toContain("--use-mock-keychain");
+    // …and only that profile.
+    expect(await argsOf({ platform: "darwin", hasKeyring: () => true }, false, "other")).not.toContain("--use-mock-keychain");
+  });
+
+  it("refuses, rather than log out, a used profile whose keychain is in another HOME", async () => {
+    mkdirSync(profileDir(), { recursive: true });
+    writeFileSync(join(profileDir(), "Local State"), "{}");
+    const { spawn, calls } = fakeSpawn({ port: fake.port });
+    const err = await resolveEndpoint({ deps: launchDeps(spawn, { platform: "darwin", hasKeyring: () => false }) }).catch((e) => e);
+    expect(err).toBeInstanceOf(UsageError);
+    expect(err.message).toMatch(/encrypted with a macOS keychain/);
+    expect(calls).toHaveLength(0);
+    expect(existsSync(profileKeychainFile())).toBe(false);
+  });
+
+  it("takes over a used profile kept in this very HOME, which never had a keychain", async () => {
+    process.env[envName("BROWSER_DIR")] = join(userHome, "browser");
+    mkdirSync(profileDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(join(profileDir(), "Local State"), "{}");
+    expect(await argsOf({ platform: "darwin", hasKeyring: () => false })).toContain("--use-mock-keychain");
+  });
+
+  it("names the basic store on Linux when no keyring can answer, and nothing on Windows", async () => {
+    expect(await argsOf({ platform: "linux", hasKeyring: () => false })).toContain("--password-store=basic");
+    expect((await argsOf({ platform: "linux", hasKeyring: () => true })).join(" ")).not.toMatch(/keychain|password-store/);
+    expect((await argsOf({ platform: "win32", hasKeyring: () => false })).join(" ")).not.toMatch(/keychain|password-store/);
+  });
+
+  it("finds the system's keyring without starting a process", () => {
+    expect(hasSystemKeyring("darwin", userHome)).toBe(false);
+    mkdirSync(join(userHome, "Library", "Keychains"), { recursive: true });
+    expect(hasSystemKeyring("darwin", userHome)).toBe(false); // macOS makes the directory by itself
+    writeFileSync(join(userHome, "Library", "Keychains", "login.keychain-db"), "");
+    expect(hasSystemKeyring("darwin", userHome)).toBe(true);
+    expect(hasSystemKeyring("linux", userHome, {})).toBe(false);
+    expect(hasSystemKeyring("linux", userHome, { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" })).toBe(true);
+    expect(hasSystemKeyring("linux", userHome, { XDG_RUNTIME_DIR: userHome })).toBe(false);
+    writeFileSync(join(userHome, "bus"), "");
+    expect(hasSystemKeyring("linux", userHome, { XDG_RUNTIME_DIR: userHome })).toBe(true);
+    expect(hasSystemKeyring("win32", userHome, {})).toBe(true);
   });
 });
 

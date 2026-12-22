@@ -1190,6 +1190,8 @@ interface BrowserDeps {
     /** Reads `WEBINDEX_<name>` (brand-aware), like the rest of the library. */
     env(name: string): string | undefined;
     platform: NodeJS.Platform;
+    /** Whether the system keychain (macOS) or keyring (Linux) can answer (hasSystemKeyring). */
+    hasKeyring(): boolean;
     /** Ask the person before a handoff brings the browser forward (askHuman). */
     askHuman(pages: HumanAskPage[]): Promise<HumanAnswer>;
     /** Tell the person, in a notification, that they got past `cleared` of `total` pages (notifyHumanDone). */
