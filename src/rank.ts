@@ -218,7 +218,7 @@ export function bm25Tokenize(text: string, opts: { subtokens?: boolean } = {}): 
 // leaving \p{M} out split every Devanagari, Thai or Tamil word at each vowel
 // sign or virama, and the fragments mostly fell under two characters — a Hindi
 // question kept one meaningless piece.
-const WORD_SPLIT = /[^\p{L}\p{M}\p{N}_]+/u;
+const WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u;
 const NON_ASCII = /[^\p{ASCII}]/u;
 // Chinese and Japanese put no space between words, so a whole clause used to be
 // ONE token and a natural question matched nothing. Overlapping bigrams are
@@ -229,14 +229,48 @@ const CJK_RUNS = /([\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]+)/u;
 // Where an identifier has inner words: RateLimiter, rate_limiter, http2Client.
 const IDENT_BOUNDARY = /_|[\p{Ll}\p{N}]\p{Lu}|\p{Lu}\p{Lu}\p{Ll}|\p{L}\p{N}|\p{N}\p{L}/u;
 
+// Whether each UTF-16 unit is part of a word: 0 not asked yet, else IN or OUT.
+// Ranking a set of pages reads every character of them two or three times, and
+// splitting on the pattern above was most of that time; asked once per
+// character met, it is a quarter of it.
+const IN_WORD = 1;
+const OUT_OF_WORD = 2;
+const wordUnits = new Uint8Array(0x10000);
+
+/** The runs of word characters in `text`: what splitting it on everything else gives, without the empty pieces. */
+function wordsOf(text: string): string[] {
+  const out: string[] = [];
+  let start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    let kind = wordUnits[unit]!;
+    let width = 1;
+    if (!kind) {
+      const point = text.codePointAt(i)!;
+      kind = WORD_CHAR.test(String.fromCodePoint(point)) ? IN_WORD : OUT_OF_WORD;
+      // A surrogate pair is asked each time: one half says nothing of the letter.
+      if (point > 0xffff) width = 2;
+      else if (unit < 0xd800 || unit > 0xdfff) wordUnits[unit] = kind;
+    }
+    if (kind === IN_WORD) {
+      if (start < 0) start = i;
+    } else if (start >= 0) {
+      out.push(text.slice(start, i));
+      start = -1;
+    }
+    i += width - 1;
+  }
+  if (start >= 0) out.push(text.slice(start));
+  return out;
+}
+
 function tokenize(text: string, expand: boolean): string[] {
   if (!text) return [];
   const out: string[] = [];
   const nonAscii = NON_ASCII.test(text);
   // NFC, so "e" plus a combining acute (U+0301) is one letter as a precomposed
   // "é" is, and folds the same way. ASCII is already NFC.
-  for (const raw of (nonAscii ? text.normalize("NFC") : text).split(WORD_SPLIT)) {
-    if (!raw) continue;
+  for (const raw of wordsOf(nonAscii ? text.normalize("NFC") : text)) {
     if (nonAscii && CJK_CHAR.test(raw)) {
       // Captured, so the pieces alternate: Latin or digits, then a CJK run.
       for (const piece of raw.split(CJK_RUNS)) {

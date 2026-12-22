@@ -3439,12 +3439,35 @@ function rrf(lists, keyOf, k = 60) {
 function bm25Tokenize(text, opts = {}) {
   return tokenize(text, opts.subtokens !== false);
 }
+function wordsOf(text) {
+  const out = [];
+  let start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    let kind = wordUnits[unit];
+    let width = 1;
+    if (!kind) {
+      const point = text.codePointAt(i);
+      kind = WORD_CHAR.test(String.fromCodePoint(point)) ? IN_WORD : OUT_OF_WORD;
+      if (point > 65535) width = 2;
+      else if (unit < 55296 || unit > 57343) wordUnits[unit] = kind;
+    }
+    if (kind === IN_WORD) {
+      if (start < 0) start = i;
+    } else if (start >= 0) {
+      out.push(text.slice(start, i));
+      start = -1;
+    }
+    i += width - 1;
+  }
+  if (start >= 0) out.push(text.slice(start));
+  return out;
+}
 function tokenize(text, expand2) {
   if (!text) return [];
   const out = [];
   const nonAscii = NON_ASCII2.test(text);
-  for (const raw of (nonAscii ? text.normalize("NFC") : text).split(WORD_SPLIT)) {
-    if (!raw) continue;
+  for (const raw of wordsOf(nonAscii ? text.normalize("NFC") : text)) {
     if (nonAscii && CJK_CHAR2.test(raw)) {
       for (const piece of raw.split(CJK_RUNS2)) {
         if (!piece) continue;
@@ -3769,7 +3792,7 @@ function jaccardSorted(a, b) {
   }
   return inter / (na + nb - inter);
 }
-var byCodeUnit, indexTokenCache, WORD_SPLIT, NON_ASCII2, CJK_CHAR2, CJK_RUNS2, IDENT_BOUNDARY, FOLD_CACHE_MAX, foldCache, NO_SUBTERMS, subtermCache, subtermExtras, STEM_CACHE_MAX, stemCache, PAIR_CACHE_MAX;
+var byCodeUnit, indexTokenCache, WORD_CHAR, NON_ASCII2, CJK_CHAR2, CJK_RUNS2, IDENT_BOUNDARY, IN_WORD, OUT_OF_WORD, wordUnits, FOLD_CACHE_MAX, foldCache, NO_SUBTERMS, subtermCache, subtermExtras, STEM_CACHE_MAX, stemCache, PAIR_CACHE_MAX;
 var init_rank = __esm({
   "src/rank.ts"() {
     "use strict";
@@ -3780,11 +3803,14 @@ var init_rank = __esm({
     init_shared();
     byCodeUnit = (a, b) => a < b ? -1 : a > b ? 1 : 0;
     indexTokenCache = /* @__PURE__ */ new WeakMap();
-    WORD_SPLIT = /[^\p{L}\p{M}\p{N}_]+/u;
+    WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u;
     NON_ASCII2 = /[^\p{ASCII}]/u;
     CJK_CHAR2 = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u;
     CJK_RUNS2 = /([\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]+)/u;
     IDENT_BOUNDARY = new RegExp("_|[\\p{Ll}\\p{N}]\\p{Lu}|\\p{Lu}\\p{Lu}\\p{Ll}|\\p{L}\\p{N}|\\p{N}\\p{L}", "u");
+    IN_WORD = 1;
+    OUT_OF_WORD = 2;
+    wordUnits = new Uint8Array(65536);
     FOLD_CACHE_MAX = 5e4;
     foldCache = /* @__PURE__ */ new Map();
     NO_SUBTERMS = [];

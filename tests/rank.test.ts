@@ -179,6 +179,41 @@ describe("BM25F", () => {
 
   const doc = (id: string, title: string, headings: string, body: string): Bm25Doc => ({ id, title, headings, body });
 
+  it("cuts words where the pattern it replaced did, in any script", () => {
+    // Every word below is longer than a letter and in no stopword list, so the
+    // tokens are the words, folded.
+    const split = (text: string) =>
+      text
+        .normalize("NFC")
+        .split(/[^\p{L}\p{M}\p{N}_]+/u)
+        .filter(Boolean)
+        .flatMap((w) => bm25Tokenize(w));
+    const words = [
+      "token",
+      "bucket_size",
+      "RÉPONSE",
+      "e\u0301te\u0301",
+      "हिन्दी",
+      "ภาษาไทย",
+      "Ελλάδα",
+      "قاهرة",
+      "東京都",
+      "ラーメン",
+      "한국어",
+      "𝒳𝒴",
+      "𠮷野家",
+      "x86",
+      "٣٤",
+    ];
+    const gaps = [" ", "-", "\u00a0", "\u200b", "…", "😀", "\ud83d", "\udc00", "。", "/", "\n", "'", "·", ""];
+    let seed = 7;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let i = 0; i < 4000; i++) {
+      const text = Array.from({ length: next(12) }, () => words[next(words.length)]! + gaps[next(gaps.length)]!).join("");
+      expect(bm25Tokenize(text), JSON.stringify(text)).toEqual(split(text));
+    }
+  });
+
   it("folds plurals and accents, and drops stopwords, like the matcher does", () => {
     const toks = bm25Tokenize("The requests and the RÉPONSES are cached");
     expect(toks).toContain("request"); // "requests" → "request"
