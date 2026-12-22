@@ -803,9 +803,20 @@ function mmr<T extends Ranked>(sorted: readonly T[], tokensOf: (it: T) => Iterab
   const cache = m <= PAIR_CACHE_MAX ? new Float64Array((m * (m - 1)) / 2) : undefined;
   const pair = (i: number, j: number): number => (i < j ? (i * (2 * m - i - 1)) / 2 + (j - i - 1) : (j * (2 * m - j - 1)) / 2 + (i - j - 1));
   let simMax = 0;
+  // Counted through the items holding each token, not by walking every pair of
+  // sets: most tokens of a page are on few others, and only those cost anything.
+  const holders: number[][] = Array.from({ length: ids.size }, () => []);
+  const shared = new Int32Array(m);
   for (let i = 0; i < m; i++) {
-    for (let j = i + 1; j < m; j++) {
-      const v = jaccardSorted(sets[i]!, sets[j]!);
+    const set = sets[i]!;
+    shared.fill(0, 0, i);
+    for (const t of set) {
+      const h = holders[t]!;
+      for (let k = 0; k < h.length; k++) shared[h[k]!]!++;
+      h.push(i);
+    }
+    for (let j = 0; j < i; j++) {
+      const v = shared[j] ? shared[j]! / (set.length + sets[j]!.length - shared[j]!) : 0;
       if (cache) cache[pair(i, j)] = v;
       if (v > simMax) simMax = v;
     }
