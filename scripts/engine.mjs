@@ -5947,31 +5947,6 @@ function writeProfileKind(name, kind) {
   writeFileSync5(profileKindFile(name), `${kind}
 `, { mode: 384 });
 }
-function profileKeychainFile(name = "default") {
-  return join9(profileDir(name), `.${brand().name}-keychain`);
-}
-function hasSystemKeyring(platform = process.platform, home = homedir2(), environment = process.env) {
-  if (platform === "darwin") return MAC_KEYCHAINS.some((parts) => existsSync6(join9(home, ...parts)));
-  if (platform !== "linux") return true;
-  if (environment.DBUS_SESSION_BUS_ADDRESS) return true;
-  return !!environment.XDG_RUNTIME_DIR && existsSync6(join9(environment.XDG_RUNTIME_DIR, "bus"));
-}
-function keyringArgs(name, platform, hasKeyring, home = homedir2()) {
-  if (platform === "linux") return hasKeyring ? [] : ["--password-store=basic"];
-  if (platform !== "darwin") return [];
-  const file = profileKeychainFile(name);
-  const flag = ["--use-mock-keychain"];
-  if (existsSync6(file)) return flag;
-  if (hasKeyring) return [];
-  const dir = profileDir(name);
-  if (existsSync6(join9(dir, "Local State")) && !realish(dir).startsWith(realish(home) + sep)) {
-    throw new UsageError(
-      `the profile "${name}" (${dir}) holds logins encrypted with a macOS keychain, and HOME=${home} has none: run with the HOME it was made in, or use another profile (\`--profile\`)`
-    );
-  }
-  writeFileSync5(file, "mock\n", { mode: 384 });
-  return flag;
-}
 function ensurePrivateDir(path) {
   try {
     mkdirSync4(path, { recursive: true, mode: 448 });
@@ -5988,16 +5963,7 @@ function ensurePrivateDir(path) {
   if (st.mode & 18) throw new Error(`${path} is writable by other users`);
   if (st.mode & 63) chmodSync2(path, 448);
 }
-function realish(path) {
-  const p = resolve4(path);
-  try {
-    return realpathSync(p);
-  } catch {
-    const parent = resolve4(p, "..");
-    return parent === p ? p : join9(realish(parent), basename3(p));
-  }
-}
-var PROFILE_NAME, MAC_KEYCHAINS;
+var PROFILE_NAME;
 var init_profile = __esm({
   "src/browser/profile.ts"() {
     "use strict";
@@ -6005,11 +5971,6 @@ var init_profile = __esm({
     init_cli_kit();
     init_detect();
     PROFILE_NAME = /^[A-Za-z0-9._-]{1,64}$/;
-    MAC_KEYCHAINS = [
-      ["Library", "Keychains", "login.keychain-db"],
-      ["Library", "Keychains", "login.keychain"],
-      ["Library", "Preferences", "com.apple.security.plist"]
-    ];
   }
 });
 
@@ -6208,7 +6169,6 @@ function defaultBrowserDeps() {
     alive: pidAlive,
     env: (name) => env(name),
     platform: process.platform,
-    hasKeyring: () => hasSystemKeyring(),
     askHuman: (pages) => askHuman(pages),
     notifyHuman: (cleared, total) => notifyHumanDone(cleared, total)
   };
@@ -6224,7 +6184,6 @@ var init_deps = __esm({
     init_cdp();
     init_detect();
     init_discovery();
-    init_profile();
     init_state();
   }
 });
@@ -6345,7 +6304,6 @@ async function launch(deps, binary, profile, headless, kind, quiet) {
     `--user-data-dir=${dir}`,
     "--no-first-run",
     "--no-default-browser-check",
-    ...keyringArgs(profile, deps.platform, deps.hasKeyring()),
     ...dropped ? [] : extensionArgs(extensions)
   ];
   if (headless) args.push("--headless=new", "about:blank");
@@ -7058,35 +7016,6 @@ var init_session = __esm({
         };
       }
     };
-  }
-});
-
-// src/cache-mode.ts
-function setCacheMode(next) {
-  mode = { ...mode, ...next };
-}
-function cacheMode() {
-  return { ...mode };
-}
-function resetCacheMode() {
-  mode = { refresh: false, offline: false };
-}
-function offlineRefusal(url) {
-  if (!mode.offline) return void 0;
-  let host;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    return void 0;
-  }
-  return LOOPBACK_HOST.test(host) ? void 0 : `offline: ${host} was not asked`;
-}
-var mode, LOOPBACK_HOST;
-var init_cache_mode = __esm({
-  "src/cache-mode.ts"() {
-    "use strict";
-    mode = { refresh: false, offline: false };
-    LOOPBACK_HOST = /^(?:localhost|(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
   }
 });
 
@@ -8575,6 +8504,15 @@ function ttlMs() {
   }
   return envInt("CACHE_TTL_MS", fallback);
 }
+function setCacheMode(next) {
+  mode = { ...mode, ...next };
+}
+function cacheMode() {
+  return { ...mode };
+}
+function resetCacheMode() {
+  mode = { refresh: false, offline: false };
+}
 function isCacheFresh(entry, now = Date.now()) {
   return typeof entry.cachedAt === "number" && now - entry.cachedAt < ttlMs();
 }
@@ -8675,7 +8613,7 @@ function touchCache(url, entry, now, acceptLanguage = "", extractor = "native", 
   writeCache(url, entry, now, acceptLanguage, extractor, variant);
 }
 async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date.now()) {
-  const { refresh, offline } = cacheMode();
+  const { refresh, offline } = mode;
   if (!enabled && !offline) return fetchAndExtract(url, opts);
   const lang = opts.acceptLanguage ?? "";
   const variant = variantOf(opts);
@@ -8838,11 +8776,10 @@ function cacheClean(all = false, now = Date.now()) {
   }
   return removed;
 }
-var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
+var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, mode, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
 var init_cache = __esm({
   "src/cache.ts"() {
     "use strict";
-    init_cache_mode();
     init_fetch();
     init_doc();
     init_video();
@@ -8853,7 +8790,6 @@ var init_cache = __esm({
     init_brand();
     init_mode();
     init_junk();
-    init_cache_mode();
     DEFAULT_TTL_MS = 24 * 60 * 60 * 1e3;
     namedCacheDir = () => env("CACHE_DIR") ?? brand().cacheDir;
     TEXT_VARIANTS = ["", "consent", "full"];
@@ -8865,6 +8801,7 @@ var init_cache = __esm({
     VIDEO_CACHE_NS = "video";
     DOCUMENT_NAMESPACES = [PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, "pdf-inspector", "pdftotext", "anydoc", "ocr"];
     WRITTEN_NAMESPACES = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES];
+    mode = { refresh: false, offline: false };
     hashBody = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 16);
     ensured = /* @__PURE__ */ new Set();
     announced = /* @__PURE__ */ new Set();
@@ -9045,28 +8982,18 @@ ${why}` : ""}`,
     };
   }
   const profiles = spec.profiles.flatMap((p) => ["--profile", p]);
-  const pluginMissing = () => run("docker", ["compose", "version"], { timeoutMs: DAEMON_PROBE_TIMEOUT_MS, capture: true }).ok ? void 0 : {
-    message: `${tag}: docker is running but its Compose plugin is not installed (\`docker compose version\` fails) \u2014 install Docker Compose v2 (https://docs.docker.com/compose/install/) and retry. The stack is optional \u2014 everything it provides degrades to a note.`,
-    code: 1
-  };
   if (action === "down") {
     const r = run("docker", ["compose", "-f", file, ...profiles, "down"], { timeoutMs: DOWN_TIMEOUT_MS, capture: true });
-    const missing = r.ok ? void 0 : pluginMissing();
-    if (missing) return missing;
     return { message: r.ok ? `${tag}: stopped.` : `${tag}: down failed.
 ${r.stderr}`, code: r.ok ? 0 : 1 };
   }
   if (action === "status") {
     const r = run("docker", ["compose", "-f", file, ...profiles, "ps"], { timeoutMs: PS_TIMEOUT_MS, capture: true });
-    const missing = r.ok ? void 0 : pluginMissing();
-    if (missing) return missing;
     return { message: r.ok ? r.stdout.trim() || `${tag}: no services running.` : `${tag}: status failed.
 ${r.stderr}`, code: r.ok ? 0 : 1 };
   }
   const pulled = run("docker", ["compose", "-f", file, ...profiles, "pull"], { timeoutMs: pullTimeoutMs() });
   if (!pulled.ok) {
-    const missing = pulled.timedOut ? void 0 : pluginMissing();
-    if (missing) return missing;
     const why = pulled.timedOut ? ` after ${pullTimeoutMs()}ms (the images are large \u2014 raise ${envName("DOCKER_PULL_TIMEOUT_MS")})` : " \u2014 docker's output above says why";
     return { message: `${tag}: pulling the images failed${why}.${pulled.stderr ? `
 ${pulled.stderr}` : ""}`, code: 1 };
@@ -10344,7 +10271,6 @@ async function scrapeViaFirecrawl(url, opts = {}) {
 async function searchViaFirecrawl(query, limit, opts = {}) {
   const base3 = firecrawlBase(opts);
   if (!base3) return { why: `Firecrawl disabled (--firecrawl off / ${envName("FIRECRAWL")}=off). Skipping.` };
-  if (cacheMode().offline) return { why: "Firecrawl was not asked: offline." };
   if (!await probeFirecrawl(base3, firecrawlIsExplicit(opts))) {
     return { why: `Firecrawl not reachable at ${base3} (bring it up with \`${brand().cli} firecrawl up\`). Skipping.`, status: 0 };
   }
@@ -10397,7 +10323,6 @@ var init_firecrawl = __esm({
   "src/firecrawl.ts"() {
     "use strict";
     init_brand();
-    init_cache_mode();
     init_fetch();
     init_locale();
     init_stack();
@@ -11079,8 +11004,6 @@ async function authorizedGet(url, init, authorize) {
   }
 }
 async function httpGet(url, opts = {}) {
-  const offline = offlineRefusal(url);
-  if (offline) return { ok: false, status: 0, body: "", contentType: "", url, error: offline };
   const attempts = attemptsFor(opts.retries);
   let last = { ok: false, status: 0, body: "", contentType: "", url };
   const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs2();
@@ -11202,8 +11125,6 @@ async function httpGet(url, opts = {}) {
   return last;
 }
 async function httpJson(method, url, body, opts = {}) {
-  const offline = offlineRefusal(url);
-  if (offline) return { ok: false, status: 0, data: void 0, error: offline };
   const attempts = attemptsFor(opts.retries);
   let last = { ok: false, status: 0, data: void 0 };
   const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs2();
@@ -11531,7 +11452,6 @@ function looksLikePdfUrl(url) {
 async function fetchAndExtract(url, opts = {}) {
   const cancelled = () => ({ text: "", finalUrl: url, status: 0, note: `Fetching ${url} was cancelled.` });
   if (opts.signal?.aborted) return cancelled();
-  if (offlineRefusal(url)) return { text: "", finalUrl: url, status: 0, note: `Offline: ${url} was not fetched.` };
   const video = opts.video === false ? void 0 : knownVideo(url);
   if (video) {
     if (opts.authorizeUrl) {
@@ -11942,7 +11862,6 @@ var init_fetch = __esm({
   "src/fetch.ts"() {
     "use strict";
     init_brand();
-    init_cache_mode();
     init_charset();
     init_entities();
     init_html();
@@ -13993,20 +13912,14 @@ function shownUrl(cloneUrl) {
 }
 function gitSaid(ref, r) {
   const said = r.stderr.trim() || `exit ${r.status}`;
-  const shown = ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said;
-  return askedToSignIn(r) ? `repository not found, or private and git has no credentials for it (git said: ${shown})` : shown;
+  return ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said;
 }
-function askedToSignIn(r) {
-  return /could not read (?:Username|Password) for|terminal prompts disabled|Authentication failed for/i.test(r.stderr);
-}
-var remoteEnv = () => ({ GIT_TERMINAL_PROMPT: "0", ...process.env, LC_ALL: "C" });
 async function refreshClone(ref, dir, branch) {
   deepened.delete(dir);
   const probe = await shAsync("git", ["-C", dir, "rev-parse", "--is-shallow-repository"], { timeoutMs: 1e4 });
   const shallow = probe.stdout.trim() !== "false";
   const fetched = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...shallow ? ["--depth", "1"] : [], "origin", branch ?? "HEAD"], {
-    timeoutMs: fetchTimeoutMs(),
-    env: remoteEnv()
+    timeoutMs: fetchTimeoutMs()
   });
   if (!fetched.ok) {
     throw Object.assign(new Error(`refresh failed for ${shownUrl(ref.cloneUrl)}: ${gitSaid(ref, fetched)} (the cached tree at ${dir} is unchanged)`), {
@@ -14040,15 +13953,13 @@ async function freshClone(ref, dir, branch) {
   const attempt = async (filter) => {
     const tmp = join17(staging, `${basename4(dir)}-${process.pid}-${randomBytes2(4).toString("hex")}`);
     const args = ["clone", "--depth", "1", ...filter ? ["--filter=blob:none"] : [], ...branch ? ["--branch", branch] : [], "--", ref.cloneUrl, tmp];
-    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs(), env: remoteEnv() });
+    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs() });
     if (!r.ok) discard(tmp);
     return { r, tmp };
   };
   let done = await attempt(true);
   if (!done.r.ok) {
     const first = done.r;
-    if (askedToSignIn(first) || /^fatal: repository '.*' not found$/m.test(first.stderr))
-      throw new Error(`git clone failed for ${shownUrl(ref.cloneUrl)}: ${gitSaid(ref, first)}`);
     done = await attempt(false);
     if (!done.r.ok) {
       throw new Error(
@@ -14089,17 +14000,18 @@ async function computeHistoryDepth(dir, opts) {
   const shallow = probe.stdout.trim() === "true";
   const partial = filter.ok && filter.stdout.trim() !== "";
   if (!shallow && !partial) return { ok: true };
-  if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 1e4 });
-  const full = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...partial ? ["--refetch"] : [], ...shallow ? ["--unshallow"] : [], "origin"], {
-    timeoutMs: historyTimeoutMs(),
-    env: remoteEnv()
-  });
-  if (full.ok) return { ok: true };
+  const unfiltered = partial ? ["-c", "remote.origin.partialclonefilter="] : [];
+  const full = await shAsync(
+    "git",
+    ["-C", dir, ...unfiltered, "fetch", "--quiet", ...partial ? ["--refetch"] : [], ...shallow ? ["--unshallow"] : [], "origin"],
+    { timeoutMs: historyTimeoutMs() }
+  );
+  if (full.ok) {
+    if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 1e4 });
+    return { ok: true };
+  }
   if (shallow && !partial) {
-    const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], {
-      timeoutMs: fetchTimeoutMs(),
-      env: remoteEnv()
-    });
+    const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], { timeoutMs: fetchTimeoutMs() });
     return deepen.ok ? { ok: true, note: `History deepened to ~${opts.deepen ?? 500} commits (full unshallow failed); older changes may be missing.` } : { ok: false, note: "Shallow clone could not be deepened (offline?); history is limited to the latest commit." };
   }
   return { ok: false, note: "Could not fetch full history (offline, or the repo is too large); history results may be incomplete." };
@@ -14122,7 +14034,6 @@ function sameCommit(a, b) {
 
 // src/forge.ts
 init_brand();
-init_cache_mode();
 init_exec2();
 init_fetch();
 init_forge_host();
@@ -14204,8 +14115,6 @@ function failureText(e) {
   return code && !detail.includes(code) ? `${code}: ${detail}` : detail;
 }
 async function refusal(authorize, url) {
-  const offline = offlineRefusal(url);
-  if (offline) return { ok: false, status: 0, data: void 0, error: offline, permanent: true };
   if (!authorize) return void 0;
   let error;
   try {
@@ -15658,7 +15567,6 @@ async function fetchFeed(url, opts = {}) {
 
 // src/engines.ts
 init_brand();
-init_cache_mode();
 init_fetch();
 init_locale();
 init_url();
@@ -15843,7 +15751,6 @@ async function searchViaKeyless(engine, query, opts = {}) {
   const spec = SPECS[engine];
   const q = query.trim();
   if (!q) return { hits: [], note: "Empty query." };
-  if (cacheMode().offline) return { hits: [], note: `${spec.label} was not asked: offline.`, stopped: true };
   const pages = countOption(opts.pages, 1);
   const limit = countOption(opts.limit, 10);
   const localised = !!(opts.lang || opts.region);
@@ -15905,7 +15812,6 @@ async function searchViaKeyless(engine, query, opts = {}) {
 
 // src/search.ts
 init_brand();
-init_cache_mode();
 init_fetch();
 init_firecrawl();
 init_locale();
@@ -15949,7 +15855,6 @@ function probeSearxng(base3, explicit = false) {
 async function searchViaSearxng(query, opts = {}) {
   const base3 = searxngBase(opts);
   if (!base3) return rungResult("searxng", "disabled", [], [`SearXNG disabled (--searxng off / ${envName("SEARXNG")}=off).`]);
-  if (cacheMode().offline) return rungResult("searxng", "not-tried", [], ["SearXNG was not asked: offline."]);
   const deadline = budgetDeadline(opts);
   if (!await probeSearxng(base3, searxngIsExplicit(opts))) {
     return rungResult(
@@ -16079,9 +15984,6 @@ async function search(query, opts = {}) {
   const unknown = unknownEngines(opts);
   if (unknown.length) {
     notes.push(`${envName("ENGINES")} names no engine this knows: ${unknown.join(", ")} (expected ${KEYLESS_ENGINES.join(", ")}) \u2014 ignored.`);
-  }
-  if (cacheMode().offline) {
-    return { hits: [], notes: [...notes, "Offline: nothing was searched."], rungs: order.map(untried), searched: false };
   }
   const rungs = [];
   let hits = [];
@@ -17109,25 +17011,6 @@ function clip3(text, max) {
 
 // src/cite.ts
 var TOKEN_RE2 = /\[([^\]\n]+)\](?!\()/g;
-function* bracketTokens(text) {
-  let i = text.indexOf("[");
-  let newline = -1;
-  while (i >= 0) {
-    const close = text.indexOf("]", i + 1);
-    if (close < 0) return;
-    if (newline < i) newline = (text.indexOf("\n", i) + 1 || text.length + 1) - 1;
-    if (newline < close) {
-      i = text.indexOf("[", newline);
-      continue;
-    }
-    if (close === i + 1 || text[close + 1] === "(") {
-      i = text.indexOf("[", close + 1);
-      continue;
-    }
-    yield { index: i, end: close + 1, inner: text.slice(i + 1, close) };
-    i = text.indexOf("[", close + 1);
-  }
-}
 var SOURCE_TOKEN = /^S\d+$/;
 var EVIDENCE_TOKEN = /^E\d+$/;
 var FILE_LINE_TOKEN = /^(.+?):(\d+)(?:-(\d+))?$/;
@@ -17153,29 +17036,7 @@ function stripHtmlComments(text) {
   return out + text.slice(from);
 }
 function stripInlineCode(line) {
-  if (!line.includes("`")) return line;
-  const runs = [...line.matchAll(/`+|\n/g)].map((m) => ({ at: m.index, len: m[0] === "\n" ? 0 : m[0].length }));
-  const closes = new Array(runs.length).fill(-1);
-  let ahead = /* @__PURE__ */ new Map();
-  for (let i = runs.length - 1; i >= 0; i--) {
-    const { len } = runs[i];
-    if (len === 0) {
-      ahead = /* @__PURE__ */ new Map();
-      continue;
-    }
-    closes[i] = ahead.get(len) ?? -1;
-    ahead.set(len, i);
-  }
-  let out = "";
-  let from = 0;
-  for (let i = 0; i < runs.length; i++) {
-    const j = closes[i];
-    if (j < 0) continue;
-    out += `${line.slice(from, runs[i].at)} `;
-    from = runs[j].at + runs[j].len;
-    i = j;
-  }
-  return out + line.slice(from);
+  return line.replace(/`[^`\n]*`/g, " ");
 }
 function codeMask(lines) {
   const mask = new Array(lines.length).fill(false);
@@ -17221,10 +17082,7 @@ function markedQuoteMask(lines, marker) {
   }
   return { mask, regions };
 }
-var APPENDIX_TITLE = /^(?:sources?|references?(?: bibliographiques)?|bibliograph(?:y|ie)|works cited|citations|quellen(?:angaben)?|literatur(?:verzeichnis)?|fuentes|referencias|fontes|fonti|bibliografia|bronnen|出典|出所|参考文献|参考資料|参考资料|引用文献|情報源|参考来源|资料来源|來源|来源|참고문헌|참고자료|출처)(?:一覧|リスト|列表)?$/;
-function bareTitle(text) {
-  return text.replace(/^[\s*_]+|(?<![\s*_])[\s*_]+$/g, "").replace(/^(?:\d{1,3}[.)]|\d{1,3}(?:\.\d{1,3})+[.)]?)\s+/, "").replace(/^[^\p{L}\p{N}]+/u, "").replace(/(?<![\s*_:：])[\s*_:：]+$/, "");
-}
+var APPENDIX_TITLE = /^(?:sources?|references?(?: bibliographiques)?|bibliograph(?:y|ie)|works cited|citations|quellen(?:angaben)?|literatur(?:verzeichnis)?|fuentes|referencias|fontes|fonti|bibliografia|bronnen)$/;
 function headingAt(lines, i) {
   const line = lines[i];
   const atx = /^\s{0,3}(#{1,6})(?:\s+(.*))?$/.exec(line);
@@ -17243,7 +17101,7 @@ function appendixMask(lines, opts = {}) {
   const extra = opts.headings ? statelessRegExp(opts.headings) : void 0;
   const isAppendix = (text) => {
     const bare2 = text.replace(/:$/, "").trimEnd();
-    const folded = bareTitle(text).normalize("NFD").replace(new RegExp("\\p{M}+", "gu"), "").normalize("NFC").toLowerCase().replace(/\s+/g, " ");
+    const folded = bare2.normalize("NFD").replace(new RegExp("\\p{M}+", "gu"), "").toLowerCase().replace(/\s+/g, " ");
     return APPENDIX_TITLE.test(folded) || (extra?.test(bare2) ?? false);
   };
   const code = codeMask(lines);
@@ -17360,8 +17218,8 @@ function unitTexts(unit) {
 function citationTokensIn(text, isCitation) {
   const masked = stripInlineCode(text);
   const out = [];
-  for (const m of bracketTokens(masked)) {
-    for (const tok of citationsInBracket(m.inner, isCitation)) if (!out.includes(tok)) out.push(tok);
+  for (const m of masked.matchAll(TOKEN_RE2)) {
+    for (const tok of citationsInBracket(m[1], isCitation)) if (!out.includes(tok)) out.push(tok);
   }
   return out;
 }
@@ -17376,8 +17234,8 @@ function citationsInBracket(inner, isCitation) {
 function bracketedTokensIn(text) {
   const masked = stripInlineCode(text);
   const out = [];
-  for (const m of bracketTokens(masked)) {
-    const tok = m.inner.trim();
+  for (const m of masked.matchAll(TOKEN_RE2)) {
+    const tok = m[1].trim();
     if (!out.includes(tok)) out.push(tok);
   }
   return out;
@@ -17390,8 +17248,8 @@ function collectCitations(text, isCitation, opts = {}) {
     }
   }
   const all = [];
-  for (const m of bracketTokens(text)) {
-    for (const tok of citationsInBracket(m.inner, isCitation)) if (!all.includes(tok)) all.push(tok);
+  for (const m of text.matchAll(TOKEN_RE2)) {
+    for (const tok of citationsInBracket(m[1], isCitation)) if (!all.includes(tok)) all.push(tok);
   }
   return { grounding, inertOnly: all.filter((t) => !grounding.includes(t)) };
 }
@@ -17406,45 +17264,16 @@ function uncitedIds(cited, known) {
   return [...new Set(known)].filter((id) => !used.has(id));
 }
 function normalizeNumeralText(text) {
-  return text.replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,").replace(/([０-９])．(?=[０-９])/g, "$1.").replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 65248)).replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(\d)[\u2007\u2009\u2019](?=\d{3}(?!\d))/g, "$1").replace(
-    /(?<![\d.,])\d{1,3}(?:\.\d{3})+(?:,\d+)?(?![\d.,]*\d)/g,
-    (run) => run.includes(",") || run.indexOf(".") !== run.lastIndexOf(".") ? run.replace(/\./g, "") : run
-  ).replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
+  return text.replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
     const year = /^(\d{4,}) (.*)$/s.exec(run);
     if (year) return `${year[1]} ${year[2].replace(/[, ]/g, "")}`;
     return run.replace(/^\d{4,}/.test(run) ? /,/g : /[, ]/g, "");
   }).replace(/(\d),(?=\d)/g, "$1.");
 }
-function unlink(text) {
-  let out = "";
-  let from = 0;
-  let i = text.indexOf("[");
-  while (i >= 0) {
-    const close = text.indexOf("]", i + 1);
-    if (close < 0) break;
-    if (close > i + 1 && text[close + 1] === "(") {
-      const paren = text.indexOf(")", close + 2);
-      if (paren < 0) break;
-      out += text.slice(from, i) + text.slice(i + 1, close);
-      from = paren + 1;
-      i = text.indexOf("[", from);
-      continue;
-    }
-    i = text.indexOf("[", close + 1);
-  }
-  return out + text.slice(from);
-}
-function blankTokens(text) {
-  let out = "";
-  let from = 0;
-  for (const m of bracketTokens(text)) {
-    out += `${text.slice(from, m.index)} `;
-    from = m.end;
-  }
-  return out + text.slice(from);
-}
-function extractNumerals(text, max = Number.POSITIVE_INFINITY) {
-  const cleaned = normalizeNumeralText(blankTokens(unlink(stripInlineCode(text))));
+function extractNumerals(text, max = 8) {
+  const cleaned = normalizeNumeralText(
+    stripInlineCode(text).replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\[[^\]\n]+\](?!\()/g, " ")
+  );
   const out = [];
   for (const m of cleaned.matchAll(/\d[\d,\u00A0\u202F']*(?:\.\d+)?%?/g)) {
     const numeric = normalizeNumeralText(m[0]).replace(/[,\u00A0\u202F'%]/g, "");

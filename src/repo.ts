@@ -555,12 +555,20 @@ async function computeHistoryDepth(dir: string, opts: { deepen?: number }): Prom
   const partial = filter.ok && filter.stdout.trim() !== "";
   if (!shallow && !partial) return { ok: true };
 
-  if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 10_000 });
-  const full = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...(partial ? ["--refetch"] : []), ...(shallow ? ["--unshallow"] : []), "origin"], {
-    timeoutMs: historyTimeoutMs(),
-    env: remoteEnv(),
-  });
-  if (full.ok) return { ok: true };
+  // The filter is lifted for this one command, and taken out of the clone only
+  // once the blobs are there. Cleared first, a fetch that then failed left a
+  // clone with no blobs and nothing saying so: the next call found no filter to
+  // undo, and vouched for the full history of a blobless object database.
+  const unfiltered = partial ? ["-c", "remote.origin.partialclonefilter="] : [];
+  const full = await shAsync(
+    "git",
+    ["-C", dir, ...unfiltered, "fetch", "--quiet", ...(partial ? ["--refetch"] : []), ...(shallow ? ["--unshallow"] : []), "origin"],
+    { timeoutMs: historyTimeoutMs(), env: remoteEnv() },
+  );
+  if (full.ok) {
+    if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 10_000 });
+    return { ok: true };
+  }
 
   // A partial refetch has no cheaper fallback — there is no "half the blobs"
   // option — so only the purely-shallow case is worth a second, bounded attempt.
