@@ -5395,7 +5395,11 @@ interface PhaseInfo<T = unknown> {
     ids: string[];
     /** The command that produces the worklist when it is missing. */
     prerequisite: string;
-    /** The parsed worklist, when ready — a phase's own emitters may need it. */
+    /**
+     * The parsed worklist, when ready — a phase's own emitters may need it. Read
+     * it by name: it is not enumerable, so printing a phase (`JSON.stringify`)
+     * says where the worklist is and never prints what is in it.
+     */
     parsed?: T;
 }
 interface OrchestrateOptions {

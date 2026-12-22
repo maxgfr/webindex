@@ -17449,15 +17449,16 @@ function listPhases(runDir, engineAbs, defs) {
     const parsed = readJsonSafe(worklist);
     const ids = def.ids(parsed, run, engineAbs);
     const ready = ids !== void 0;
-    return {
+    const info = {
       name: def.name,
       ready,
       worklist,
       items: ids?.length ?? 0,
       ids: ids ?? [],
-      prerequisite: def.prerequisite(run, engineAbs, parsed),
-      ...ready ? { parsed } : {}
+      prerequisite: def.prerequisite(run, engineAbs, parsed)
     };
+    if (ready) Object.defineProperty(info, "parsed", { value: parsed, enumerable: false, writable: true, configurable: true });
+    return info;
   });
 }
 function orchestrateRun(runDir, engineAbs, defs, contracts, opts = {}) {
