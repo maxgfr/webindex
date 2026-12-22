@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brand, env, envName } from "../brand.js";
+import { cacheMode } from "../cache-mode.js";
 import { shAsync, type ShResult } from "../exec.js";
 import { knownVideo, videoRunKey, youtubeListKind } from "./url.js";
 
@@ -34,11 +35,14 @@ export function ytdlpExtraArgs(): string[] {
   return (env("YTDLP_ARGS") ?? "").split(/\s+/).filter(Boolean);
 }
 
+const YTDLP_OFFLINE = "offline: yt-dlp was not run";
+
 /** Run yt-dlp: its options, the escape-hatch arguments, then `--` and the URL when there is one. */
 export function runYtdlp(
   args: string[],
   opts: { run?: VideoRunner; timeoutMs?: number; url?: string; signal?: AbortSignal; knownOnly?: boolean } = {},
 ): Promise<ShResult> {
+  if (cacheMode().offline) return Promise.resolve({ ok: false, status: 1, stdout: "", stderr: YTDLP_OFFLINE });
   // `knownOnly`: yt-dlp's own extractors and never its catch-all "generic"
   // one, which fetches whatever URL a page (a tweet's player card, a redirect)
   // names — private addresses included, out of any public-address check.
@@ -233,6 +237,7 @@ function siteOfInfo(info: string): string | undefined {
  */
 export function classifyYtdlpError(stderr: string, site?: string): string {
   const s = stderr || "";
+  if (s === YTDLP_OFFLINE) return s;
   const unblock = `update yt-dlp (\`${brand().cli} doctor\` shows how old it is) or set ${envName("YTDLP_ARGS")}="--cookies-from-browser firefox"`;
   if (/private video/i.test(s)) return "private video";
   if (/logged-in|log(?:ged)? ?in (?:is )?required|login required|requires? (?:a )?login|--username and --password|account credentials/i.test(s)) {

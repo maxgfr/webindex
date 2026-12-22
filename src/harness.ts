@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { envName } from "./brand.js";
+import { offlineRefusal } from "./cache-mode.js";
 import { extractMainHtml, htmlToText } from "./fetch.js";
 import { runWithInput } from "./pdf/exec.js";
 import { looksLikeWall, MIN_USEFUL_CHARS, usefulChars } from "./walls.js";
@@ -453,6 +454,7 @@ export async function rescueViaHarnesses(
   opts: { timeoutMs?: number } = {},
 ): Promise<HarnessRescue> {
   if (!use.length || !harnessWorthReading(read)) return { notes: [] };
+  if (offlineRefusal(url)) return { notes: ["No other agent was asked: offline."] };
   const notes: string[] = [];
   for (const h of use) {
     const got = await readVia(h, url, opts);

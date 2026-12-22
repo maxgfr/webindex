@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { brand, env, envInt, envName, MAX_TIMER_MS, userTmpDir } from "./brand.js";
+import { cacheMode, offlineRefusal } from "./cache-mode.js";
 import { have, sh, shAsync } from "./exec.js";
 import type { ForgeKind } from "./forge.js";
 import { hostForgeKind, normalizeForgeHost } from "./forge-host.js";
@@ -341,6 +342,13 @@ export async function ensureClone(ref: RepoRef, opts: { refresh?: boolean; branc
 
 const inflight = new Map<string, Promise<string>>();
 
+/** Whether git would leave this machine for `remote` while the run is offline: anything but a path, a file: URL or a loopback one. */
+function offlineRemote(remote: string | undefined): boolean {
+  if (!cacheMode().offline || !remote || isAbsolute(remote) || /^file:/i.test(remote)) return false;
+  // git@host:path is no URL, and always another machine's unless it says so.
+  return !/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) || offlineRefusal(remote) !== undefined;
+}
+
 // A branch name is case-sensitive and may hold "/", so its slug always carries
 // a hash of the exact name: `Feature/x`, `feature/x` and `feature-x` are three.
 function branchSlug(branch: string): string {
@@ -402,6 +410,9 @@ function askedToSignIn(r: { stderr: string }): boolean {
 const remoteEnv = (): NodeJS.ProcessEnv => ({ GIT_TERMINAL_PROMPT: "0", ...process.env, LC_ALL: "C" });
 
 async function refreshClone(ref: RepoRef, dir: string, branch: string | undefined): Promise<string> {
+  if (offlineRemote(ref.cloneUrl)) {
+    throw Object.assign(new Error(`offline: ${shownUrl(ref.cloneUrl)} was not refreshed (the cached tree at ${dir} is unchanged)`), { cachedTree: dir });
+  }
   // Whatever it was deepened to, the history verdict is about to be stale.
   deepened.delete(dir);
   // `--depth 1` only on a clone that is still shallow: on one ensureHistoryDepth
@@ -452,6 +463,7 @@ function sweepStaging(staging: string): void {
 }
 
 async function freshClone(ref: RepoRef, dir: string, branch: string | undefined): Promise<string> {
+  if (offlineRemote(ref.cloneUrl)) throw new Error(`offline: ${shownUrl(ref.cloneUrl)} is not in the clone cache, and was not cloned`);
   // Cloned into a staging directory and renamed into place, so `dir` only ever
   // appears complete. That is what makes a second PROCESS safe too: it either
   // sees no clone yet, or a whole one — never a tree still being written.
@@ -554,6 +566,8 @@ async function computeHistoryDepth(dir: string, opts: { deepen?: number }): Prom
   const shallow = probe.stdout.trim() === "true";
   const partial = filter.ok && filter.stdout.trim() !== "";
   if (!shallow && !partial) return { ok: true };
+  if (offlineRemote(originUrl(dir)))
+    return { ok: false, note: "The full history was not fetched: offline. What this clone holds is limited to its latest commits." };
 
   // The filter is lifted for this one command, and taken out of the clone only
   // once the blobs are there. Cleared first, a fetch that then failed left a

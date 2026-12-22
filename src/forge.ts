@@ -605,7 +605,7 @@ function canonicalLookup(ref: RepoRef, opts: ForgeOptions): Promise<Canonical> {
   let hit = canonCache.get(key);
   if (!hit) {
     const lookup = (async (): Promise<Canonical> => {
-      if (ghUsable(ref.host)) {
+      if (ghUsable(ref.host) && !offlineRefusal(`https://${ref.host}/`)) {
         const r = await shAsync("gh", ["api", path, "--jq", ".full_name"], { timeoutMs: opts.timeoutMs ?? 15_000 });
         if (r.ok && r.stdout.includes("/")) return splitSlug(r.stdout.trim(), fallback);
       }

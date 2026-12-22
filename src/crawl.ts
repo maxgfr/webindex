@@ -20,6 +20,7 @@
 // server.
 
 import { envFlag, envInt, envName, MAX_TIMER_MS } from "./brand.js";
+import { cacheMode } from "./cache-mode.js";
 import { decodeEntities, type ExtractResult, fetchAndExtract, sleep } from "./fetch.js";
 import { fetchSitemap, type Sitemap } from "./feed.js";
 import { mapLimit } from "./pool.js";
@@ -381,7 +382,7 @@ const seconds = (ms: number) => `${ms / 1000} s`;
  * Firecrawl Local is started first (firecrawlReady).
  */
 async function localCrawlTarget(opts: CrawlOptions, maxPages: number): Promise<{ base: string; version?: string } | undefined> {
-  if (opts.crossOrigin || opts.authorizeUrl || opts.signal?.aborted || !Number.isFinite(maxPages)) return undefined;
+  if (opts.crossOrigin || opts.authorizeUrl || opts.signal?.aborted || !Number.isFinite(maxPages) || cacheMode().offline) return undefined;
   if (typeof opts.maxRequests === "number" && Number.isFinite(opts.maxRequests)) return undefined;
   const base = firecrawlBase(opts);
   if (!base || !(await firecrawlReady(base, opts))) return undefined;
