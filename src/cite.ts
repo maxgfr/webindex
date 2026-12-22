@@ -595,8 +595,10 @@ export function uncitedIds(cited: Iterable<string>, known: Iterable<string>): st
 // ── Numerals ────────────────────────────────────────────────────────────────
 
 /**
- * Strip digit-group separators — comma, NBSP, narrow NBSP, apostrophe, plain
- * space — so "10,000", "10 000" and "1'000" all read as one number.
+ * Strip digit-group separators — comma, NBSP, narrow and thin spaces,
+ * apostrophe, plain space, and dots where they can only group — so "10,000",
+ * "10 000", "1'000" and "1.000.000" all read as one number, full-width digits
+ * included.
  *
  * Applied to both sides of any containment test, which is the point: a report
  * writing "10,000" and a source writing "10 000" are stating the same figure,
@@ -625,7 +627,21 @@ export function uncitedIds(cited: Iterable<string>, known: Iterable<string>): st
 export function normalizeNumeralText(text: string): string {
   return (
     text
+      // Full-width digits, and the marks between them, as Japanese and Chinese
+      // text writes them. A full-width comma elsewhere is punctuation.
+      .replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,")
+      .replace(/([０-９])．(?=[０-９])/g, "$1.")
+      .replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0))
       .replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1")
+      // A figure or thin space and a typographic apostrophe group digits too,
+      // but also stand between two figures: only before a group of three.
+      .replace(/(\d)[\u2007\u2009\u2019](?=\d{3}(?!\d))/g, "$1")
+      // Dots group digits in German, Spanish or Italian. One dot is a decimal
+      // point as often ("1.234"), so only two of them, or one before a decimal
+      // comma, say which it is.
+      .replace(/(?<![\d.,])\d{1,3}(?:\.\d{3})+(?:,\d+)?(?![\d.,]*\d)/g, (run) =>
+        run.includes(",") || run.indexOf(".") !== run.lastIndexOf(".") ? run.replace(/\./g, "") : run,
+      )
       // A run of groups, matched from the start of its digits (the lookbehind
       // keeps it linear on a long digit run). A plain space groups only after a
       // lead of one to three digits: "2019 150" is two figures, not 2019150.
@@ -676,9 +692,11 @@ function blankTokens(text: string): string {
  * Digits inside citation tokens, inline code and markdown-link URLs never
  * count — `[S3]` and `/v2/users` are not claims about quantity. A bare single
  * digit is dropped as too weak a signal to check anything with; "two parts" and
- * "3 ways" are prose. Capped at 8, deduped, in order.
+ * "3 ways" are prose. Deduped, in order, every one of them unless `max` says
+ * otherwise: the default used to stop at 8, and the figures after it went
+ * unchecked without a word.
  */
-export function extractNumerals(text: string, max = 8): string[] {
+export function extractNumerals(text: string, max = Number.POSITIVE_INFINITY): string[] {
   // Normalise BEFORE matching, not after: the token pattern below never allowed
   // a plain space, so "1 000 requests" used to match as "1" (dropped as a single
   // digit) and "000" — the figure vanished and a phantom took its place.
