@@ -470,6 +470,19 @@ function failed(r: ForgeResponse, forge: ForgeKind, ref: RepoRef, action: string
 }
 
 /**
+ * The rows of a list a forge answered with — or, when it is not a list, why
+ * that is no list of none. A 200 that holds a sign-in page (a self-hosted forge
+ * behind single sign-on, a company proxy) or an error object was read as "this
+ * repository has no releases", a finding about a repository nobody had read.
+ */
+function rowsOf(data: unknown, ref: RepoRef, action: string): { rows: Record<string, unknown>[] } | { note: string } {
+  if (!Array.isArray(data)) {
+    return { note: `${action} failed: ${ref.host} answered with something other than a list (a sign-in page, or a proxy's?), so nothing was read.` };
+  }
+  return { rows: data.filter((it): it is Record<string, unknown> => !!it && typeof it === "object") };
+}
+
+/**
  * The repository's place in an API path: `owner/repo` for GitHub and Gitea, the
  * url-encoded project path for GitLab. Undefined when the ref names no
  * repository, or names one that would walk out of the path — resolveRepo
@@ -641,7 +654,7 @@ export async function searchIssues(ref: RepoRef, terms: string[], kind: "issue" 
   if (!repoAt) return { items: [], note: `"${ref.raw}" does not name owner/repo.` };
   const wanted = terms.map((t) => t.trim()).filter(Boolean);
   const first = await searchOnce(ref, forge, repoAt, wanted, kind, opts);
-  if (first.items.length || first.note || opts.relax === false) return first;
+  if (first.items.length || (first.note && first.note !== SEARCH_CUT_SHORT) || opts.relax === false) return first;
   const relaxed = relaxTerms(wanted);
   if (!relaxed) return first;
   const second = await searchOnce(ref, forge, repoAt, relaxed, kind, opts);
@@ -663,6 +676,9 @@ function relaxTerms(terms: string[]): string[] | undefined {
   return [...best, ...qualifiers];
 }
 
+// GitHub stops a search that runs too long and answers 200 with what it had.
+const SEARCH_CUT_SHORT = "GitHub search ran out of time before it found anything — not the same as no match. Try fewer or rarer words.";
+
 async function searchOnce(ref: RepoRef, forge: ForgeKind, repoAt: string, terms: string[], kind: "issue" | "pr", opts: ForgeOptions): Promise<ForgeResult> {
   const limit = countOption(opts.limit, 10);
   const q = terms.join(" ");
@@ -676,7 +692,13 @@ async function searchOnce(ref: RepoRef, forge: ForgeKind, repoAt: string, terms:
     const url = `${apiBase(ref, opts)}/search/issues?q=${encodeURIComponent(`repo:${canon.owner}/${canon.repo} ${filter} ${q}`.trim())}&per_page=${limit}${order}`;
     const r = await forgeGet(url, forge, ref, opts);
     if (!r.ok) return failed(r, forge, ref, "GitHub search", opts);
-    return { items: mapGithubIssues(r.data?.items ?? [], kind) };
+    const found = rowsOf(r.data?.items, ref, "GitHub search");
+    if ("note" in found) return { items: [], ...found };
+    const items = mapGithubIssues(found.rows, kind);
+    if (!items.length && r.data?.incomplete_results === true) {
+      return { items, note: SEARCH_CUT_SHORT };
+    }
+    return { items };
   }
 
   if (forge === "gitlab") {
@@ -684,7 +706,9 @@ async function searchOnce(ref: RepoRef, forge: ForgeKind, repoAt: string, terms:
     const url = `${apiBase(ref, opts)}/${repoAt}/${path}?search=${encodeURIComponent(q)}&per_page=${limit}&order_by=updated_at`;
     const r = await forgeGet(url, forge, ref, opts);
     if (!r.ok) return failed(r, forge, ref, "GitLab search", opts);
-    const items: ForgeItem[] = (Array.isArray(r.data) ? r.data : []).map((it: Record<string, unknown>) => ({
+    const found = rowsOf(r.data, ref, "GitLab search");
+    if ("note" in found) return { items: [], ...found };
+    const items: ForgeItem[] = found.rows.map((it) => ({
       kind,
       number: typeof it.iid === "number" ? it.iid : undefined,
       title: String(it.title ?? "").trim(),
@@ -703,7 +727,9 @@ async function searchOnce(ref: RepoRef, forge: ForgeKind, repoAt: string, terms:
   const url = `${apiBase(ref, opts)}/${repoAt}/issues?state=all&type=${kind === "pr" ? "pulls" : "issues"}&limit=${limit}&q=${encodeURIComponent(q)}`;
   const r = await forgeGet(url, forge, ref, opts);
   if (!r.ok) return failed(r, forge, ref, "Gitea search", opts);
-  const items: ForgeItem[] = (Array.isArray(r.data) ? r.data : []).map((it: Record<string, unknown>) => ({
+  const found = rowsOf(r.data, ref, "Gitea search");
+  if ("note" in found) return { items: [], ...found };
+  const items: ForgeItem[] = found.rows.map((it) => ({
     kind,
     number: typeof it.number === "number" ? it.number : undefined,
     title: String(it.title ?? "").trim(),
@@ -727,7 +753,9 @@ export async function listReleases(ref: RepoRef, opts: ForgeOptions = {}): Promi
   const url = `${apiBase(ref, opts)}/${repoAt}/releases?per_page=${limit}${forge === "gitlab" ? "" : `&limit=${limit}`}`;
   const r = await forgeGet(url, forge, ref, opts);
   if (!r.ok) return failed(r, forge, ref, "Listing releases", opts);
-  const items: ForgeItem[] = (Array.isArray(r.data) ? r.data : []).map((it: Record<string, unknown>) => ({
+  const found = rowsOf(r.data, ref, "Listing releases");
+  if ("note" in found) return { items: [], ...found };
+  const items: ForgeItem[] = found.rows.map((it) => ({
     kind: "release" as const,
     title: String(it.name ?? it.tag_name ?? it.tag ?? "").trim() || String(it.tag_name ?? ""),
     // GitLab has no html_url; its page is `_links.self`, an object's field.
@@ -757,7 +785,9 @@ export async function listTags(ref: RepoRef, opts: ForgeOptions = {}): Promise<F
   // GitLab serves a tag at /-/tags/<name>; its /releases/tag/<name> redirects to
   // the sign-in page. A tag name may hold `/`, which stays a separator there.
   const tagPage = forge === "gitlab" ? "-/tags" : "releases/tag";
-  const items: ForgeItem[] = (Array.isArray(r.data) ? r.data : []).map((it: Record<string, unknown>) => {
+  const found = rowsOf(r.data, ref, "Listing tags");
+  if ("note" in found) return { items: [], ...found };
+  const items: ForgeItem[] = found.rows.map((it) => {
     const name = String(it.name ?? "").trim();
     const commit = it.commit as { created_at?: unknown; created?: unknown } | undefined;
     const at = commit?.created_at ?? commit?.created;

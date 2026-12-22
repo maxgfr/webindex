@@ -18376,6 +18376,12 @@ function failure(r, forge, ref2, action, opts) {
 function failed(r, forge, ref2, action, opts) {
   return { items: [], ...failure(r, forge, ref2, action, opts) };
 }
+function rowsOf(data, ref2, action) {
+  if (!Array.isArray(data)) {
+    return { note: `${action} failed: ${ref2.host} answered with something other than a list (a sign-in page, or a proxy's?), so nothing was read.` };
+  }
+  return { rows: data.filter((it) => !!it && typeof it === "object") };
+}
 function repoPath(ref2, forge) {
   if (!ref2.owner || !ref2.repo) return void 0;
   if ([...ref2.owner.split("/"), ref2.repo].some((s) => !s || DOT_SEGMENT.test(s))) return void 0;
@@ -18444,7 +18450,7 @@ async function searchIssues(ref2, terms, kind, opts = {}) {
   if (!repoAt) return { items: [], note: `"${ref2.raw}" does not name owner/repo.` };
   const wanted = terms.map((t) => t.trim()).filter(Boolean);
   const first = await searchOnce(ref2, forge, repoAt, wanted, kind, opts);
-  if (first.items.length || first.note || opts.relax === false) return first;
+  if (first.items.length || first.note && first.note !== SEARCH_CUT_SHORT || opts.relax === false) return first;
   const relaxed = relaxTerms(wanted);
   if (!relaxed) return first;
   const second = await searchOnce(ref2, forge, repoAt, relaxed, kind, opts);
@@ -18459,6 +18465,7 @@ function relaxTerms(terms) {
   if (best.length < 2 || best.length >= words.length) return void 0;
   return [...best, ...qualifiers];
 }
+var SEARCH_CUT_SHORT = "GitHub search ran out of time before it found anything \u2014 not the same as no match. Try fewer or rarer words.";
 async function searchOnce(ref2, forge, repoAt, terms, kind, opts) {
   const limit = countOption(opts.limit, 10);
   const q = terms.join(" ");
@@ -18470,14 +18477,22 @@ async function searchOnce(ref2, forge, repoAt, terms, kind, opts) {
     const url2 = `${apiBase(ref2, opts)}/search/issues?q=${encodeURIComponent(`repo:${canon.owner}/${canon.repo} ${filter} ${q}`.trim())}&per_page=${limit}${order}`;
     const r2 = await forgeGet(url2, forge, ref2, opts);
     if (!r2.ok) return failed(r2, forge, ref2, "GitHub search", opts);
-    return { items: mapGithubIssues(r2.data?.items ?? [], kind) };
+    const found2 = rowsOf(r2.data?.items, ref2, "GitHub search");
+    if ("note" in found2) return { items: [], ...found2 };
+    const items2 = mapGithubIssues(found2.rows, kind);
+    if (!items2.length && r2.data?.incomplete_results === true) {
+      return { items: items2, note: SEARCH_CUT_SHORT };
+    }
+    return { items: items2 };
   }
   if (forge === "gitlab") {
     const path = kind === "pr" ? "merge_requests" : "issues";
     const url2 = `${apiBase(ref2, opts)}/${repoAt}/${path}?search=${encodeURIComponent(q)}&per_page=${limit}&order_by=updated_at`;
     const r2 = await forgeGet(url2, forge, ref2, opts);
     if (!r2.ok) return failed(r2, forge, ref2, "GitLab search", opts);
-    const items2 = (Array.isArray(r2.data) ? r2.data : []).map((it) => ({
+    const found2 = rowsOf(r2.data, ref2, "GitLab search");
+    if ("note" in found2) return { items: [], ...found2 };
+    const items2 = found2.rows.map((it) => ({
       kind,
       number: typeof it.iid === "number" ? it.iid : void 0,
       title: String(it.title ?? "").trim(),
@@ -18492,7 +18507,9 @@ async function searchOnce(ref2, forge, repoAt, terms, kind, opts) {
   const url = `${apiBase(ref2, opts)}/${repoAt}/issues?state=all&type=${kind === "pr" ? "pulls" : "issues"}&limit=${limit}&q=${encodeURIComponent(q)}`;
   const r = await forgeGet(url, forge, ref2, opts);
   if (!r.ok) return failed(r, forge, ref2, "Gitea search", opts);
-  const items = (Array.isArray(r.data) ? r.data : []).map((it) => ({
+  const found = rowsOf(r.data, ref2, "Gitea search");
+  if ("note" in found) return { items: [], ...found };
+  const items = found.rows.map((it) => ({
     kind,
     number: typeof it.number === "number" ? it.number : void 0,
     title: String(it.title ?? "").trim(),
@@ -18514,7 +18531,9 @@ async function listReleases(ref2, opts = {}) {
   const url = `${apiBase(ref2, opts)}/${repoAt}/releases?per_page=${limit}${forge === "gitlab" ? "" : `&limit=${limit}`}`;
   const r = await forgeGet(url, forge, ref2, opts);
   if (!r.ok) return failed(r, forge, ref2, "Listing releases", opts);
-  const items = (Array.isArray(r.data) ? r.data : []).map((it) => ({
+  const found = rowsOf(r.data, ref2, "Listing releases");
+  if ("note" in found) return { items: [], ...found };
+  const items = found.rows.map((it) => ({
     kind: "release",
     title: String(it.name ?? it.tag_name ?? it.tag ?? "").trim() || String(it.tag_name ?? ""),
     // GitLab has no html_url; its page is `_links.self`, an object's field.
@@ -18537,7 +18556,9 @@ async function listTags(ref2, opts = {}) {
   const r = await forgeGet(url, forge, ref2, opts);
   if (!r.ok) return failed(r, forge, ref2, "Listing tags", opts);
   const tagPage = forge === "gitlab" ? "-/tags" : "releases/tag";
-  const items = (Array.isArray(r.data) ? r.data : []).map((it) => {
+  const found = rowsOf(r.data, ref2, "Listing tags");
+  if ("note" in found) return { items: [], ...found };
+  const items = found.rows.map((it) => {
     const name2 = String(it.name ?? "").trim();
     const commit = it.commit;
     const at = commit?.created_at ?? commit?.created;
