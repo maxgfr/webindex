@@ -8,6 +8,7 @@
 
 import type { HumanCheck, HumanCheckVendor } from "./human-check.js";
 import { contactUa, httpJson } from "./fetch.js";
+import { collapsedLength, dropElements, METADATA_HIDDEN } from "./html.js";
 
 /**
  * - `check`: a human check (Cloudflare, a CAPTCHA…). Another reader, or a person, may get the page.
@@ -72,6 +73,11 @@ const SIGN_IN_PATH = /(?:^|[/_.-])(?:log-?in|log-?on|sign-?in|sign-?on|sso|conne
 const SIGN_IN_HOST = /^(?:accounts|auth|cas|idp|login|signin|sso)\./i;
 const PASSWORD_FIELD = /<input\b[^<>]*\btype\s*=\s*["']?password\b/i;
 
+// A form, its help and a cookie notice: no sign-in page says this much.
+const SIGN_IN_PAGE_MAX = 5000;
+const readsLong = (html: string): boolean =>
+  html.length > SIGN_IN_PAGE_MAX && collapsedLength(dropElements(html, METADATA_HIDDEN), 0, undefined, true) > SIGN_IN_PAGE_MAX;
+
 /**
  * The sign-in page a response is, or undefined. Asked for one page and led to
  * another whose address is a door, with a password to type or a refusal; or
@@ -94,7 +100,9 @@ export function signInPage(asked: string, res: { url: string; status: number; bo
   const refused = res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 410 && !TRANSIENT.has(res.status);
   const password = PASSWORD_FIELD.test(res.body ?? "");
   const signals = [door(to) ? "sign-in address" : "", password ? "password field" : ""].filter(Boolean);
-  if (door(to) ? password || refused || SIGN_IN_HOST.test(to.hostname) : refused && password)
+  // An article moved to `/blog/how-sso-works`, under a header that signs people in, is an article.
+  const form = () => password && !readsLong(res.body ?? "");
+  if (door(to) ? refused || SIGN_IN_HOST.test(to.hostname) || form() : refused && password)
     return { kind: "sign-in", status: res.status, finalUrl: res.url, signals };
   return undefined;
 }

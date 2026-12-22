@@ -52,6 +52,10 @@ describe("what stood between a read and its page", () => {
     expect((await read({ body: prose, url: "https://journal.test/blog/sso-explained" })).obstacle).toBeUndefined();
     expect((await read({ body: prose, url: "https://id.wikipedia.org/wiki/Laut" })).obstacle).toBeUndefined();
     expect((await read({ body: `${prose}${login}` })).obstacle).toBeUndefined();
+    // Moved, to an address with such a word in it, under a header that signs people in.
+    const moved = await read({ body: login.replace("</body>", `${prose.repeat(4)}</body>`), url: "https://journal.test/blog/how-sso-works" });
+    expect(moved.obstacle).toBeUndefined();
+    expect(moved.note).toBeUndefined();
   });
 
   it("is a paywall: asked for, or declared above the part everybody is shown", async () => {
