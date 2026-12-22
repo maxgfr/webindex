@@ -995,6 +995,9 @@ const CHROME_WORDS = new Set([
   "consent",
   "comment",
   "comments",
+  // The plurals only: they name the block that holds them. One "post reply" is a post of a thread.
+  "replies",
+  "responses",
   "related",
   "share",
   "social",
