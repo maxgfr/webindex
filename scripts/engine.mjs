@@ -7352,6 +7352,82 @@ function dropLandmarks(html, roles) {
   }
   return last === 0 ? html : out + html.slice(last);
 }
+function displaysNone(style) {
+  let value = "";
+  let important = false;
+  for (const m of style.matchAll(DISPLAY)) {
+    if (important && !m[2]) continue;
+    value = m[1];
+    important = m[2] !== void 0;
+  }
+  return value.trim().toLowerCase() === "none";
+}
+function saysHidden(tag) {
+  const style = STYLE_ATTR.exec(tag);
+  if (style && displaysNone(style[1] ?? style[2] ?? style[3] ?? "")) return true;
+  return HIDDEN_ATTR.test(tag.replace(/"[^"]*"|'[^']*'/g, '""')) && !/\shidden\s*=\s*["']?until-found/i.test(tag);
+}
+function dropHidden(html) {
+  if (!/\shidden(?=[\s/>=])|display\s*:\s*none/i.test(html)) return html;
+  const stack = [];
+  const open2 = /* @__PURE__ */ new Map();
+  const hiding = [];
+  const opened = /* @__PURE__ */ new Set();
+  const ids = [];
+  const hidden = [];
+  let text = 0;
+  let last = 0;
+  for (const m of html.matchAll(TAG_RE)) {
+    text += countVisible(html, last, m.index);
+    const tag = m[0];
+    last = m.index + tag.length;
+    const name = tagName(tag);
+    if (!name) continue;
+    if (tag[1] !== "/") {
+      const attrs = tag.includes("=") ? htmlAttributes(tag) : void 0;
+      for (const a of attrs ? OPENER_ATTRS : []) {
+        const v = attrs.get(a);
+        if (v && (a !== "href" || v[0] === "#")) for (const ref of v.split(/\s+/)) opened.add(ref.replace(/^#/, ""));
+      }
+      const hides = saysHidden(tag);
+      const id = attrs?.get("id");
+      if (id && (hides || hiding.length)) ids.push({ at: m.index, id });
+      if (hiding.length && (name === "math" || PAGE_ELEMENTS.has(name))) hiding.at(-1).keep = true;
+      if (VOID_ELEMENTS.has(name) || tag.endsWith("/>")) continue;
+      const el2 = { name, from: m.index, text, hides, keep: PAGE_ELEMENTS.has(name) || attrs?.get("role")?.toLowerCase() === "tabpanel" };
+      stack.push(el2);
+      if (hides) hiding.push(el2);
+      open2.set(name, (open2.get(name) ?? 0) + 1);
+      continue;
+    }
+    if (!open2.get(name)) continue;
+    let el;
+    do {
+      el = stack.pop();
+      open2.set(el.name, open2.get(el.name) - 1);
+      if (!el.hides) continue;
+      hiding.pop();
+      if (el.keep && hiding.length) hiding.at(-1).keep = true;
+    } while (el.name !== name);
+    if (el.hides && !el.keep) hidden.push({ from: el.from, to: last, text: text - el.text });
+  }
+  text += countVisible(html, last, html.length);
+  const reached = ids.filter((i) => opened.has(i.id));
+  let out = "";
+  let at = 0;
+  let next = 0;
+  for (const r of hidden.sort((a, b) => a.from - b.from)) {
+    while (next < reached.length && reached[next].at < r.from) next++;
+    if (r.from < at || reached[next] && reached[next].at < r.to || r.text * 2 > text) continue;
+    out += `${html.slice(at, r.from)} `;
+    at = r.to;
+  }
+  return at === 0 ? html : out + html.slice(at);
+}
+function dropTagCharacters(text) {
+  if (!text.includes("\uDB40")) return text;
+  return text.replace(/(\u{1f3f4}?)([\u{e0000}-\u{e007f}]+)/gu, (all, flag, tags) => flag && [...tags].length <= MAX_FLAG_TAGS ? all : flag);
+}
 function dropLanguageSelectors(html) {
   let seen = 0;
   for (let i = html.indexOf("hreflang"); i >= 0 && seen < MIN_LANGUAGE_LINKS; i = html.indexOf("hreflang", i + 8)) seen++;
@@ -7465,7 +7541,7 @@ function canonicalHref(clean3) {
   }
   return og && decodeEntities(og);
 }
-var BLOCK_TAGS, INLINE_TAGS, TAG_RE, LOOSE_TAG_RE, tagName, CLOSE_TAG_RE, RCDATA_ELEMENTS, SELF_CLOSING_FOREIGN, HEAD_CONTENT, HEAD_RAW, SELECTOR_CONTAINERS, SELECTOR_BLOCKERS, HREFLANG_ATTR, MIN_LANGUAGE_LINKS, MAX_SELECTOR_TEXT, CHROME_ROLES, HIDDEN_ELEMENTS, CHROME_ELEMENTS, RAW_TEXT_ELEMENTS, METADATA_HIDDEN;
+var BLOCK_TAGS, INLINE_TAGS, TAG_RE, LOOSE_TAG_RE, tagName, CLOSE_TAG_RE, RCDATA_ELEMENTS, SELF_CLOSING_FOREIGN, HEAD_CONTENT, HEAD_RAW, VOID_ELEMENTS, STYLE_ATTR, DISPLAY, HIDDEN_ATTR, OPENER_ATTRS, PAGE_ELEMENTS, MAX_FLAG_TAGS, SELECTOR_CONTAINERS, SELECTOR_BLOCKERS, HREFLANG_ATTR, MIN_LANGUAGE_LINKS, MAX_SELECTOR_TEXT, CHROME_ROLES, HIDDEN_ELEMENTS, CHROME_ELEMENTS, RAW_TEXT_ELEMENTS, METADATA_HIDDEN;
 var init_html = __esm({
   "src/html.ts"() {
     "use strict";
@@ -7551,6 +7627,28 @@ var init_html = __esm({
     SELF_CLOSING_FOREIGN = /* @__PURE__ */ new Set(["svg", "math"]);
     HEAD_CONTENT = /* @__PURE__ */ new Set(["title", "meta", "link", "base", "style", "script", "noscript", "template"]);
     HEAD_RAW = /* @__PURE__ */ new Set(["title", "style", "script", "noscript", "template"]);
+    VOID_ELEMENTS = /* @__PURE__ */ new Set([
+      "area",
+      "base",
+      "br",
+      "col",
+      "embed",
+      "hr",
+      "img",
+      "input",
+      "link",
+      "meta",
+      "param",
+      "source",
+      "track",
+      "wbr"
+    ]);
+    STYLE_ATTR = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/i;
+    DISPLAY = /(?:^|;)\s*display\s*:\s*([^;!]*)(!\s*important)?/gi;
+    HIDDEN_ATTR = /\shidden(?=[\s/>=])/i;
+    OPENER_ATTRS = ["aria-controls", "aria-owns", "data-target", "data-bs-target", "popovertarget", "commandfor", "href"];
+    PAGE_ELEMENTS = /* @__PURE__ */ new Set(["html", "body", "main", "article", "h1"]);
+    MAX_FLAG_TAGS = 7;
     SELECTOR_CONTAINERS = /* @__PURE__ */ new Set(["div", "ul", "ol", "menu", "nav", "section", "aside", "details"]);
     SELECTOR_BLOCKERS = /* @__PURE__ */ new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "table", "article", "main", "pre", "blockquote"]);
     HREFLANG_ATTR = /\shreflang\s*=/i;
@@ -11408,7 +11506,9 @@ function headlineProse(clean3, stats, lists, minProse) {
   return out + clean3.slice(last, region.end);
 }
 function extractMainHtml(html) {
-  const clean3 = dropElements(html, ["script", "style", "template", "svg"]);
+  const rendered = dropElements(html, ["script", "style", "template", "svg"]);
+  const clean3 = dropHidden(rendered);
+  const whole2 = clean3 === rendered ? html : clean3;
   const roleMainTags = /* @__PURE__ */ new Set(["main"]);
   for (const m of clean3.matchAll(ROLE_MAIN_TAG)) roleMainTags.add(m[1].toLowerCase());
   const stats = textProfile(clean3);
@@ -11439,11 +11539,11 @@ function extractMainHtml(html) {
       if (prose !== void 0) return prose;
     }
     const keptLen = kept.reduce((n, r) => n + r.len, 0);
-    if (keptLen < 500 && keptLen < visibleLength(clean3) * 0.3) return html;
+    if (keptLen < 500 && keptLen < visibleLength(clean3) * 0.3) return whole2;
     if (kept.length === 1) return clean3.slice(best.start, best.end);
     return kept.map((r) => `<div>${clean3.slice(r.start, r.end)}</div>`).join("\n");
   }
-  return html;
+  return whole2;
 }
 function looksLikePdfUrl(url) {
   if (PDF_URL_RE.test(url)) return true;
@@ -11689,7 +11789,7 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
   const body = !res.body && res.bytes ? decodeBody(res.bytes, res.contentType) : res.body;
   const isHtml = HTML_TYPE_RE.test(mime) || ambiguousType && /^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|article\b|main\b|p\b|h[1-6]\b)/i.test(body);
   seen.page = isHtml;
-  const extracted = isHtml ? extractFromHtml(body, res.url, opts) : { text: trimBlankLines(body), consentDropped: 0, title: void 0, canonical: void 0, metaDescription: void 0 };
+  const extracted = isHtml ? extractFromHtml(body, res.url, opts) : { text: dropTagCharacters(trimBlankLines(body)), consentDropped: 0, title: void 0, canonical: void 0, metaDescription: void 0 };
   const notDocument = answeredHtml ? `${url} looked like ${claimsPdf ? "a PDF" : "an office document"} but the server returned HTML (a login wall or landing page?), so it was read as a web page.` : void 0;
   const cut = res.truncated ? `Read only the first ${res.bytesRead} bytes of ${url} (the response size cap), so this text is a prefix.` : void 0;
   return {
@@ -11707,12 +11807,14 @@ function extractFromHtml(html, finalUrl, opts = {}) {
   const stripped = markdown ? markdownAgainst(main, documentBaseUrl(html, finalUrl), opts.fullPage) : htmlToText(main, opts);
   const consent = opts.stripConsent && !opts.fullPage ? stripConsentBoilerplate(stripped, { markdown }) : { text: stripped, dropped: 0 };
   const clean3 = dropElements(html, METADATA_HIDDEN);
+  const title = pageTitleIn(clean3);
+  const description = metaDescriptionOf(clean3);
   return {
-    text: consent.text,
+    text: dropTagCharacters(consent.text),
     consentDropped: consent.dropped,
-    title: pageTitleIn(clean3),
+    title: title && dropTagCharacters(title),
     canonical: absoluteCanonical(canonicalHref(clean3), finalUrl),
-    metaDescription: metaDescriptionOf(clean3),
+    metaDescription: description && dropTagCharacters(description),
     ...opts.keepHtml ? { html } : {}
   };
 }

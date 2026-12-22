@@ -301,6 +301,161 @@ export function dropLandmarks(html: string, roles: readonly string[]): string {
   return last === 0 ? html : out + html.slice(last);
 }
 
+// Elements with no content: they open nothing, so they hide nothing.
+const VOID_ELEMENTS: ReadonlySet<string> = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+const STYLE_ATTR = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/i;
+const DISPLAY = /(?:^|;)\s*display\s*:\s*([^;!]*)(!\s*important)?/gi;
+
+/**
+ * Whether a style shows nothing. The last `display` is the one that counts,
+ * unless an earlier one is `!important`: MediaWiki's accents are written
+ * `display:none; display:inline-block`, and they are on screen.
+ */
+function displaysNone(style: string): boolean {
+  let value = "";
+  let important = false;
+  for (const m of style.matchAll(DISPLAY)) {
+    if (important && !m[2]) continue;
+    value = m[1]!;
+    important = m[2] !== undefined;
+  }
+  return value.trim().toLowerCase() === "none";
+}
+const HIDDEN_ATTR = /\shidden(?=[\s/>=])/i;
+// What names the element it opens: a tab, an accordion's button, a link to a note.
+const OPENER_ATTRS = ["aria-controls", "aria-owns", "data-target", "data-bs-target", "popovertarget", "commandfor", "href"];
+// Holding one of these, an element is the page rather than a part of it put
+// away: hidden until a script has run, against a flash or a frame.
+const PAGE_ELEMENTS: ReadonlySet<string> = new Set(["html", "body", "main", "article", "h1"]);
+
+/** Whether a tag says its element is not shown: the `hidden` attribute, or `display:none` in its own style. */
+function saysHidden(tag: string): boolean {
+  const style = STYLE_ATTR.exec(tag);
+  if (style && displaysNone(style[1] ?? style[2] ?? style[3] ?? "")) return true;
+  // With the quoted values out, so that `title="a hidden trap"` hides nothing.
+  // `until-found` is text the browser's own search opens.
+  return HIDDEN_ATTR.test(tag.replace(/"[^"]*"|'[^']*'/g, '""')) && !/\shidden\s*=\s*["']?until-found/i.test(tag);
+}
+
+/**
+ * Remove every element the page says it does not show: `hidden`, or
+ * `display:none` in its own `style`. A reader never sees that text, and an
+ * agent given it cannot tell: error messages waiting for an error, a modal's
+ * form, and whatever somebody wanted the agent alone to read.
+ *
+ * Kept, because readers do get to it or because it is all there is:
+ * - a panel something on the page opens by its id: a tab, an accordion, a note;
+ * - an element holding MathML: Wikipedia shows an image of each formula and
+ *   hides the only text of it;
+ * - an element holding the page's own body, or most of its text.
+ *
+ * What a stylesheet hides by class cannot be told from here, and neither
+ * `opacity` nor `visibility` is read: pages start their paragraphs with them
+ * and reveal each one on scroll. An element that never closes is left alone.
+ *
+ * One pass over the tags, and only on a page that hides something.
+ */
+export function dropHidden(html: string): string {
+  if (!/\shidden(?=[\s/>=])|display\s*:\s*none/i.test(html)) return html;
+  interface Open {
+    name: string;
+    from: number;
+    /** How much text the page had shown before it. */
+    text: number;
+    hides: boolean;
+    keep: boolean;
+  }
+  const stack: Open[] = [];
+  // How many elements of each name are on the stack, and the ones that hide.
+  const open = new Map<string, number>();
+  const hiding: Open[] = [];
+  const opened = new Set<string>();
+  const ids: { at: number; id: string }[] = [];
+  const hidden: { from: number; to: number; text: number }[] = [];
+  let text = 0;
+  let last = 0;
+  for (const m of html.matchAll(TAG_RE)) {
+    text += countVisible(html, last, m.index);
+    const tag = m[0];
+    last = m.index + tag.length;
+    const name = tagName(tag);
+    if (!name) continue;
+    if (tag[1] !== "/") {
+      const attrs = tag.includes("=") ? htmlAttributes(tag) : undefined;
+      for (const a of attrs ? OPENER_ATTRS : []) {
+        const v = attrs!.get(a);
+        if (v && (a !== "href" || v[0] === "#")) for (const ref of v.split(/\s+/)) opened.add(ref.replace(/^#/, ""));
+      }
+      const hides = saysHidden(tag);
+      const id = attrs?.get("id");
+      if (id && (hides || hiding.length)) ids.push({ at: m.index, id });
+      // Told to the nearest hiding element, which tells the one around it as it closes.
+      if (hiding.length && (name === "math" || PAGE_ELEMENTS.has(name))) hiding.at(-1)!.keep = true;
+      if (VOID_ELEMENTS.has(name) || tag.endsWith("/>")) continue;
+      const el = { name, from: m.index, text, hides, keep: PAGE_ELEMENTS.has(name) || attrs?.get("role")?.toLowerCase() === "tabpanel" };
+      stack.push(el);
+      if (hides) hiding.push(el);
+      open.set(name, (open.get(name) ?? 0) + 1);
+      continue;
+    }
+    // As in dropLanguageSelectors: close the nearest one of this name, and
+    // skip a stray close without a walk down the stack.
+    if (!open.get(name)) continue;
+    let el: Open;
+    do {
+      el = stack.pop()!;
+      open.set(el.name, open.get(el.name)! - 1);
+      if (!el.hides) continue;
+      hiding.pop();
+      if (el.keep && hiding.length) hiding.at(-1)!.keep = true;
+    } while (el.name !== name);
+    if (el.hides && !el.keep) hidden.push({ from: el.from, to: last, text: text - el.text });
+  }
+  text += countVisible(html, last, html.length);
+
+  const reached = ids.filter((i) => opened.has(i.id));
+  let out = "";
+  let at = 0;
+  let next = 0;
+  for (const r of hidden.sort((a, b) => a.from - b.from)) {
+    while (next < reached.length && reached[next]!.at < r.from) next++;
+    // Most of the page is not a part of it: it waits for a script.
+    if (r.from < at || (reached[next] && reached[next]!.at < r.to) || r.text * 2 > text) continue;
+    out += `${html.slice(at, r.from)} `;
+    at = r.to;
+  }
+  return at === 0 ? html : out + html.slice(at);
+}
+
+// A flag's subdivision (Scotland's is six tags and an end) is all these are for.
+const MAX_FLAG_TAGS = 7;
+
+/**
+ * Text without Unicode tag characters (U+E0000 to U+E007F): a second alphabet
+ * that no font draws and every tokenizer reads, so a sentence written in it is
+ * on the page for an agent and for nobody else. Those that follow a black flag
+ * are kept: they spell the flags of England, Scotland and Wales.
+ */
+export function dropTagCharacters(text: string): string {
+  if (!text.includes("\udb40")) return text;
+  return text.replace(/(\u{1f3f4}?)([\u{e0000}-\u{e007f}]+)/gu, (all, flag: string, tags: string) => (flag && [...tags].length <= MAX_FLAG_TAGS ? all : flag));
+}
+
 // The elements a language selector is built from.
 const SELECTOR_CONTAINERS: ReadonlySet<string> = new Set(["div", "ul", "ol", "menu", "nav", "section", "aside", "details"]);
 // Content no selector holds: a container with one of these is more than a selector.

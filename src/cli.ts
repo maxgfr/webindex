@@ -82,6 +82,7 @@ import { fetchRobots, isAllowed } from "./robots.js";
 import { discoverFeeds, fetchFeed, fetchSitemap, parseFeed } from "./feed.js";
 import { pageMetadata } from "./structured.js";
 import { type RepoRef, resolveRepo } from "./repo.js";
+import { dropTagCharacters } from "./html.js";
 import { apiBase, type ForgeKind, forgeAuthHeaders, forgeRef, listReleases, listTags, repoFactsResult, searchIssues } from "./forge.js";
 import { configuredForgeHosts, normalizeForgeHost } from "./forge-host.js";
 import { type RegistryKind, resolvePackageResult, splitRegistryPrefix } from "./registry.js";
@@ -912,7 +913,7 @@ async function extractLocal(
   // a saved page may carry, and only when that one is absolute.
   const text = !looksHtml ? raw : markdown ? markdownAgainst(main, documentBaseUrl(raw), fullPage) : htmlToText(main, { fullPage });
   const consent = looksHtml && !fullPage ? stripConsentBoilerplate(text, { markdown }) : { text, dropped: 0 };
-  return { text: consent.text, extractor: looksHtml ? "native" : "plain", consentDropped: consent.dropped };
+  return { text: dropTagCharacters(consent.text), extractor: looksHtml ? "native" : "plain", consentDropped: consent.dropped };
 }
 
 /**
