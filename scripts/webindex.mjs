@@ -18454,8 +18454,9 @@ async function searchIssues(ref2, terms, kind, opts = {}) {
   const relaxed = relaxTerms(wanted);
   if (!relaxed) return first;
   const second = await searchOnce(ref2, forge, repoAt, relaxed, kind, opts);
-  if (second.note) return second;
-  return { ...second, note: `No match for all the terms; relaxed to "${relaxed.join(" ")}".` };
+  if (second.note && !second.items.length) return second;
+  const why = first.note ? "The search for all the terms ran out of time" : "No match for all the terms";
+  return { ...second, note: [`${why}; relaxed to "${relaxed.join(" ")}".`, second.note].filter(Boolean).join(" ") };
 }
 function relaxTerms(terms) {
   const qualifiers = terms.filter((t) => t.includes(":"));
@@ -18466,6 +18467,7 @@ function relaxTerms(terms) {
   return [...best, ...qualifiers];
 }
 var SEARCH_CUT_SHORT = "GitHub search ran out of time before it found anything \u2014 not the same as no match. Try fewer or rarer words.";
+var SEARCH_CUT_PART_WAY = "GitHub search ran out of time: these are the matches it had found by then, not all of them.";
 async function searchOnce(ref2, forge, repoAt, terms, kind, opts) {
   const limit = countOption(opts.limit, 10);
   const q = terms.join(" ");
@@ -18480,10 +18482,8 @@ async function searchOnce(ref2, forge, repoAt, terms, kind, opts) {
     const found2 = rowsOf(r2.data?.items, ref2, "GitHub search");
     if ("note" in found2) return { items: [], ...found2 };
     const items2 = mapGithubIssues(found2.rows, kind);
-    if (!items2.length && r2.data?.incomplete_results === true) {
-      return { items: items2, note: SEARCH_CUT_SHORT };
-    }
-    return { items: items2 };
+    if (r2.data?.incomplete_results !== true) return { items: items2 };
+    return { items: items2, note: items2.length ? SEARCH_CUT_PART_WAY : SEARCH_CUT_SHORT };
   }
   if (forge === "gitlab") {
     const path = kind === "pr" ? "merge_requests" : "issues";
