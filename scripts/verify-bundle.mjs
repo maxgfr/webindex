@@ -128,6 +128,8 @@ const ALLOWED_FOREIGN = new Set([
   "cookies-from-browser",
   "remote-debugging-port", // Chrome's own switch, quoted in references/browser.md
   "user-data-dir", // Chrome's own switch, quoted in references/browser.md
+  "use-mock-keychain", // Chrome's own switch, quoted in references/browser.md
+  "password-store", // Chrome's own switch, quoted in references/browser.md
   // cargo's own, in `cargo install firecrawl-local --version <pin> --locked`:
   // how the engine keeps Firecrawl Local at its pin (README, SKILL.md).
   "locked",

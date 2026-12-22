@@ -234,6 +234,15 @@ from or first launched with, recorded in the profile. Launching another kind on
 it fails and suggests another profile (`--profile brave`). `profile reset` deletes
 a profile, `profile path` prints it.
 
+On macOS those logins are encrypted with a key kept in the default keychain,
+which the system looks up under `HOME`. With another `HOME` (a sandbox, a test,
+an isolated agent) there is none, and the browser would open a blocking
+"Keychain Not Found" dialog: it is started with `--use-mock-keychain` instead,
+and a profile made that way is always reopened that way. A profile already used
+with a real keychain never is: in a `HOME` without one it is refused, since its
+logins would be lost. On Linux with no session bus to reach a keyring over, it is
+started with `--password-store=basic`.
+
 Each command finds its browser in this order:
 
 1. **An explicit port**: `--cdp <port|url>` or `attach <port|url>`, loopback

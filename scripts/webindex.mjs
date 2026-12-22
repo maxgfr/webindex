@@ -9484,6 +9484,31 @@ function writeProfileKind(name2, kind) {
   writeFileSync7(profileKindFile(name2), `${kind}
 `, { mode: 384 });
 }
+function profileKeychainFile(name2 = "default") {
+  return join17(profileDir(name2), `.${brand().name}-keychain`);
+}
+function hasSystemKeyring(platform = process.platform, home = homedir3(), environment = process.env) {
+  if (platform === "darwin") return MAC_KEYCHAINS.some((parts) => existsSync9(join17(home, ...parts)));
+  if (platform !== "linux") return true;
+  if (environment.DBUS_SESSION_BUS_ADDRESS) return true;
+  return !!environment.XDG_RUNTIME_DIR && existsSync9(join17(environment.XDG_RUNTIME_DIR, "bus"));
+}
+function keyringArgs(name2, platform, hasKeyring, home = homedir3()) {
+  if (platform === "linux") return hasKeyring ? [] : ["--password-store=basic"];
+  if (platform !== "darwin") return [];
+  const file = profileKeychainFile(name2);
+  const flag = ["--use-mock-keychain"];
+  if (existsSync9(file)) return flag;
+  if (hasKeyring) return [];
+  const dir = profileDir(name2);
+  if (existsSync9(join17(dir, "Local State")) && !realish(dir).startsWith(realish(home) + sep2)) {
+    throw new UsageError(
+      `the profile "${name2}" (${dir}) holds logins encrypted with a macOS keychain, and HOME=${home} has none: run with the HOME it was made in, or use another profile (\`--profile\`)`
+    );
+  }
+  writeFileSync7(file, "mock\n", { mode: 384 });
+  return flag;
+}
 function ensurePrivateDir(path) {
   try {
     mkdirSync6(path, { recursive: true, mode: 448 });
@@ -9595,7 +9620,7 @@ function importProfile(source2, opts = {}) {
   if (Object.hasOwn(USER_DATA[opts.platform ?? process.platform] ?? {}, kind) && isBrowserKind(kind)) writeProfileKind(opts.name ?? "default", kind);
   return { from, to, ...tally };
 }
-var PROFILE_NAME, USER_DATA, SKIP_NAMES, SKIP_PATHS;
+var PROFILE_NAME, MAC_KEYCHAINS, USER_DATA, SKIP_NAMES, SKIP_PATHS;
 var init_profile = __esm({
   "src/browser/profile.ts"() {
     "use strict";
@@ -9603,6 +9628,11 @@ var init_profile = __esm({
     init_cli_kit();
     init_detect();
     PROFILE_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+    MAC_KEYCHAINS = [
+      ["Library", "Keychains", "login.keychain-db"],
+      ["Library", "Keychains", "login.keychain"],
+      ["Library", "Preferences", "com.apple.security.plist"]
+    ];
     USER_DATA = {
       darwin: {
         chrome: ["Library", "Application Support", "Google", "Chrome"],
@@ -9882,6 +9912,7 @@ function defaultBrowserDeps() {
     alive: pidAlive,
     env: (name2) => env(name2),
     platform: process.platform,
+    hasKeyring: () => hasSystemKeyring(),
     askHuman: (pages) => askHuman(pages),
     notifyHuman: (cleared, total) => notifyHumanDone(cleared, total)
   };
@@ -9897,6 +9928,7 @@ var init_deps = __esm({
     init_cdp();
     init_detect();
     init_discovery();
+    init_profile();
     init_state();
   }
 });
@@ -10017,6 +10049,7 @@ async function launch(deps, binary, profile, headless, kind, quiet) {
     `--user-data-dir=${dir}`,
     "--no-first-run",
     "--no-default-browser-check",
+    ...keyringArgs(profile, deps.platform, deps.hasKeyring()),
     ...dropped ? [] : extensionArgs(extensions)
   ];
   if (headless) args.push("--headless=new", "about:blank");

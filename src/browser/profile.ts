@@ -64,6 +64,64 @@ export function writeProfileKind(name: string, kind: BrowserKind): void {
   writeFileSync(profileKindFile(name), `${kind}\n`, { mode: 0o600 });
 }
 
+// --- the keychain a profile's logins are encrypted with --------------------------
+//
+// macOS looks the default keychain up under HOME. In a HOME that is not the
+// person's own (a sandbox, a test, an isolated agent) there is none, and every
+// launch of the browser puts a blocking "Keychain Not Found" dialog on their
+// screen. There the browser is given its own fake keychain — but only there: a
+// profile written with the real one would open logged out with the fake one,
+// and the other way round, so the profile remembers the one it was made with.
+
+/** `<profile>/.<name>-keychain`: present, holding `mock`, when the profile's logins are encrypted with the browser's fake keychain. */
+export function profileKeychainFile(name = "default"): string {
+  return join(profileDir(name), `.${brand().name}-keychain`);
+}
+
+/** Where macOS keeps the default keychain of a home, or the preference naming another one. */
+const MAC_KEYCHAINS = [
+  ["Library", "Keychains", "login.keychain-db"],
+  ["Library", "Keychains", "login.keychain"],
+  ["Library", "Preferences", "com.apple.security.plist"],
+];
+
+/**
+ * Whether the system store a browser keeps its encryption key in can answer:
+ * on macOS a default keychain in this HOME, on Linux a session bus to reach the
+ * keyring over. Read off the files, without starting `security` or a D-Bus call.
+ */
+export function hasSystemKeyring(platform: NodeJS.Platform = process.platform, home = homedir(), environment: NodeJS.ProcessEnv = process.env): boolean {
+  if (platform === "darwin") return MAC_KEYCHAINS.some((parts) => existsSync(join(home, ...parts)));
+  if (platform !== "linux") return true;
+  if (environment.DBUS_SESSION_BUS_ADDRESS) return true;
+  return !!environment.XDG_RUNTIME_DIR && existsSync(join(environment.XDG_RUNTIME_DIR, "bus"));
+}
+
+/**
+ * The flags that keep the browser from asking for a keychain that is not there:
+ * none whenever the system has one. The profile directory must exist.
+ */
+export function keyringArgs(name: string, platform: NodeJS.Platform, hasKeyring: boolean, home = homedir()): string[] {
+  // Chrome falls back to its basic store by itself when no keyring answers, and
+  // reads what it wrote there either way: nothing to remember.
+  if (platform === "linux") return hasKeyring ? [] : ["--password-store=basic"];
+  if (platform !== "darwin") return [];
+  const file = profileKeychainFile(name);
+  const flag = ["--use-mock-keychain"];
+  if (existsSync(file)) return flag;
+  if (hasKeyring) return [];
+  const dir = profileDir(name);
+  // A profile already used, kept outside this HOME, was most likely made in the
+  // person's own: the fake keychain would lose the logins it holds.
+  if (existsSync(join(dir, "Local State")) && !realish(dir).startsWith(realish(home) + sep)) {
+    throw new UsageError(
+      `the profile "${name}" (${dir}) holds logins encrypted with a macOS keychain, and HOME=${home} has none: run with the HOME it was made in, or use another profile (\`--profile\`)`,
+    );
+  }
+  writeFileSync(file, "mock\n", { mode: 0o600 });
+  return flag;
+}
+
 /**
  * mkdir -p, every directory made 0700 and never through a link. One that
  * already exists must be ours, a real directory and not writable by others; one
