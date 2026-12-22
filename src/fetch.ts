@@ -1801,6 +1801,16 @@ async function rescueWithFirecrawl(url: string, opts: FetchOptions, res: Extract
  * The built-in fetch and its document ladders. `firecrawlNote` is what a
  * Firecrawl that read first and failed has to say, carried on the answer.
  */
+/**
+ * An answer with its page as text. One asked for as a document keeps its bytes
+ * undecoded, and a site that checks its visitors answers a PDF's address with
+ * the same HTML page as any other: unread, it was a plain refusal.
+ */
+function readable(res: HttpResult): HttpResult {
+  if (res.body || !res.bytes?.length || !HTML_TYPE_RE.test(mimeOf(res.contentType))) return res;
+  return { ...res, body: decodeBody(res.bytes.subarray(0, DEFAULT_MAX_RESPONSE_BYTES), res.contentType) };
+}
+
 async function readNatively(
   url: string,
   opts: FetchOptions,
@@ -1832,7 +1842,7 @@ async function readNatively(
   const toldToWait = (res.retryAfterMs ?? 0) > RETRY_AFTER_CAP_MS;
   let asBrowser = brand().defaultUa !== "contact";
   // Never for a human check: another User-Agent there would be a disguise.
-  if (!res.ok && !toldToWait && !asBrowser && (res.status === 403 || res.status === 429) && !detectHumanCheck(res)) {
+  if (!res.ok && !toldToWait && !asBrowser && (res.status === 403 || res.status === 429) && !detectHumanCheck(readable(res))) {
     res = await httpGet(url, { ...fetchOpts, userAgent: browserUa(), acceptLanguage: opts.acceptLanguage ?? "en-US,en;q=0.9" });
     asBrowser = true;
   }
@@ -1853,7 +1863,7 @@ async function readNatively(
   // Whatever its status — Apple's verify-human page is a 200 — a read that
   // ended on a challenge did not reach the page: its text is the challenge's.
   // So does one whose answer IS the check: a 403 or a 200, or an empty 202.
-  const check = detectHumanCheck(res);
+  const check = detectHumanCheck(readable(res));
   if (check) {
     seen.page = true;
     const lead = challengeUrl(res.url)
@@ -1877,7 +1887,7 @@ async function readNatively(
   if (res.status === 304) {
     return { text: "", finalUrl: res.url, status: 304, etag: res.etag ?? opts.headers?.["if-none-match"], lastModified: res.lastModified };
   }
-  const door = signInPage(url, res);
+  const door = signInPage(url, readable(res));
   if (!res.ok) {
     // A 2xx refused unread is a document or media declared over its cap
     // (httpGet): not a page, and nothing a browser would read better.
