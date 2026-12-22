@@ -17520,6 +17520,17 @@ var SPECS = {
     parse: parseMojeek
   }
 };
+var MIN_UNREAD_LINKS = 3;
+function unreadPage(asked, answered3, body) {
+  const site = (u) => new URL(u).hostname.split(".").slice(-2).join(".");
+  try {
+    if (answered3 && site(answered3) !== site(asked)) return `did not answer: ${new URL(answered3).host} did, with a page that holds no results.`;
+  } catch {
+  }
+  const links = new Set([...body.matchAll(/[?&](?:amp;)?uddg=([^&"'\s<>]+)/g)].map((m) => m[1]));
+  if (links.size >= MIN_UNREAD_LINKS) return `returned a result page whose layout is not recognised (${links.size} links left unread) \u2014 not an empty web.`;
+  return void 0;
+}
 async function searchViaKeyless(engine, query, opts = {}) {
   const spec = SPECS[engine];
   const q = query.trim();
@@ -17564,6 +17575,11 @@ async function searchViaKeyless(engine, query, opts = {}) {
         blocked: true,
         status: r.status
       };
+    }
+    const unread = parsed.length === 0 ? unreadPage(url, r.url, r.body) : void 0;
+    if (unread) {
+      if (p > 0) break;
+      return { hits: [], note: `${spec.label} ${unread}`, status: r.status };
     }
     for (const f of parsed) {
       const key = canonicalizeUrl(f.url);
@@ -17687,14 +17703,23 @@ async function searchViaSearxng(query, opts = {}) {
       }
       break;
     }
-    for (const e of data.unresponsive_engines ?? []) {
+    const results = data?.results;
+    if (!Array.isArray(results)) {
+      if (p === 0) {
+        failed2 = "error";
+        const said = typeof data?.error === "string" ? `: ${data.error.replace(/\s+/g, " ").slice(0, 200)}` : " \u2014 is that address a SearXNG instance?";
+        notes.push(`SearXNG answered with no result list${said}`);
+      }
+      break;
+    }
+    for (const e of Array.isArray(data?.unresponsive_engines) ? data.unresponsive_engines : []) {
       const pair = Array.isArray(e) ? e : [];
       if (typeof pair[0] === "string") suspended.set(pair[0], typeof pair[1] === "string" ? pair[1] : "unavailable");
     }
     const before = hits.length;
-    for (const raw of data.results ?? []) {
+    for (const raw of results) {
       const it = raw;
-      if (typeof it.url !== "string") continue;
+      if (typeof it?.url !== "string") continue;
       const key = canonicalizeUrl(it.url);
       if (seen.has(key)) continue;
       seen.add(key);

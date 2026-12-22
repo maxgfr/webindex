@@ -418,6 +418,30 @@ const SPECS: Record<KeylessEngine, EngineSpec> = {
   },
 };
 
+// This many result links nobody read is a changed layout, not a stray link.
+const MIN_UNREAD_LINKS = 3;
+
+/**
+ * Why a page with no result read from it is not an empty result page, when
+ * that is certain: another host answered (a captive portal, a proxy's sign-in),
+ * or the page does hold results and this module no longer recognises them.
+ * Either one was reported as the web having nothing to say. Undefined
+ * otherwise: no two empty pages read alike, and calling one an error would be
+ * the same lie the other way round.
+ */
+function unreadPage(asked: string, answered: string, body: string): string | undefined {
+  const site = (u: string) => new URL(u).hostname.split(".").slice(-2).join(".");
+  try {
+    if (answered && site(answered) !== site(asked)) return `did not answer: ${new URL(answered).host} did, with a page that holds no results.`;
+  } catch {
+    /* no final address to judge by */
+  }
+  // Every DuckDuckGo result goes through its redirector, whatever the classes around it.
+  const links = new Set([...body.matchAll(/[?&](?:amp;)?uddg=([^&"'\s<>]+)/g)].map((m) => m[1]));
+  if (links.size >= MIN_UNREAD_LINKS) return `returned a result page whose layout is not recognised (${links.size} links left unread) — not an empty web.`;
+  return undefined;
+}
+
 /**
  * Ask one keyless engine, walking `pages` result pages.
  *
@@ -517,6 +541,12 @@ export async function searchViaKeyless(
         blocked: true,
         status: r.status,
       };
+    }
+
+    const unread = parsed.length === 0 ? unreadPage(url, r.url, r.body) : undefined;
+    if (unread) {
+      if (p > 0) break;
+      return { hits: [], note: `${spec.label} ${unread}`, status: r.status };
     }
 
     for (const f of parsed) {
