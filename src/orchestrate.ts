@@ -77,7 +77,11 @@ export interface PhaseInfo<T = unknown> {
   ids: string[];
   /** The command that produces the worklist when it is missing. */
   prerequisite: string;
-  /** The parsed worklist, when ready — a phase's own emitters may need it. */
+  /**
+   * The parsed worklist, when ready — a phase's own emitters may need it. Read
+   * it by name: it is not enumerable, so printing a phase (`JSON.stringify`)
+   * says where the worklist is and never prints what is in it.
+   */
   parsed?: T;
 }
 
@@ -123,15 +127,17 @@ export function listPhases<T>(runDir: string, engineAbs: string, defs: readonly 
     const parsed = readJsonSafe<T>(worklist);
     const ids = def.ids(parsed, run, engineAbs);
     const ready = ids !== undefined;
-    return {
+    const info: PhaseInfo<T> = {
       name: def.name,
       ready,
       worklist,
       items: ids?.length ?? 0,
       ids: ids ?? [],
       prerequisite: def.prerequisite(run, engineAbs, parsed),
-      ...(ready ? { parsed } : {}),
     };
+    // A worklist can hold a whole dossier, and a listing is what gets printed.
+    if (ready) Object.defineProperty(info, "parsed", { value: parsed, enumerable: false, writable: true, configurable: true });
+    return info;
   });
 }
 

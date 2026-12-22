@@ -120,6 +120,18 @@ describe("listPhases", () => {
     plan(1);
     expect(listPhases<Plan>(run, ENGINE, [GATHER])[0]?.parsed).toEqual({ subQuestions: [{ id: "Q1" }] });
   });
+
+  it("does not print the worklist when the phases are printed", () => {
+    // `--list` and `--json` print what listPhases returns: the whole dossier
+    // came with it, once per phase, into the reader's context.
+    plan(3);
+    const phases = listPhases<Plan>(run, ENGINE, [GATHER]);
+    expect(JSON.parse(JSON.stringify(phases))).toEqual([
+      { name: "gather", ready: true, worklist: join(run, "PLAN.json"), items: 3, ids: ["Q1", "Q2", "Q3"], prerequisite: phases[0]?.prerequisite },
+    ]);
+    const { parsed } = phases[0]!;
+    expect(parsed?.subQuestions).toHaveLength(3);
+  });
 });
 
 describe("orchestrateRun", () => {
