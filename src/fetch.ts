@@ -52,6 +52,7 @@ import { knownVideo, transcribeVideo, transcriptMarkdown } from "./video.js";
 // imported inside the rung, so nothing of it loads unless a page needs it.
 import { type BrowserFetchMode, browserFetchModeFor, type HumanHandoff, type HumanOutcome, humanWall, worthRendering } from "./browser/mode.js";
 import { challengePage, looksLikeJunkExtraction, readFellShort } from "./junk.js";
+import { challengeUrlVendor } from "./challenge-url.js";
 import { challengeUrl, usefulChars } from "./walls.js";
 import { paidNote, type ReadObstacle, readObstacle, signInPage, unknownDoi } from "./obstacle.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
@@ -1895,7 +1896,9 @@ async function readNatively(
   // other: fda.gov redirects a browser-like UA to its abuse-detection apology
   // (a 404) and hands a plain client the page. So a read redirected to a
   // challenge is asked once more under the other UA; one both get stays one.
-  if (!toldToWait && challengeUrl(res.url) && !challengeUrl(url)) {
+  // Not Google's: it counts an address's requests, whoever they say they are from.
+  const parked = challengeUrlVendor(res.url);
+  if (!toldToWait && parked && parked !== "google" && !challengeUrl(url)) {
     const again = await httpGet(
       url,
       asBrowser ? { ...fetchOpts, userAgent: contactUa() } : { ...fetchOpts, userAgent: browserUa(), acceptLanguage: opts.acceptLanguage ?? "en-US,en;q=0.9" },

@@ -12,9 +12,10 @@
 // scripts, its elements — before any wording. Pure: no I/O.
 
 import { type Challenge, type ChallengeKind, type ChallengeSignature, CHALLENGE_SELECTORS, classifyChallenge } from "./browser/challenge.js";
-import { dropElements, HIDDEN_ELEMENTS, htmlAttributes, TAG_RE, tagName } from "./html.js";
+import { dropElements, HIDDEN_ELEMENTS, htmlAttributes, INLINE_TAGS, TAG_RE, tagName } from "./html.js";
 import { decodeEntities } from "./entities.js";
 import { challengePage, looksLikeJunkExtraction } from "./junk.js";
+import { isCheckSpeaking } from "./stand-in.js";
 import { challengeUrlVendor } from "./challenge-url.js";
 
 /** Who put the check there: a vendor, or `generic` for one that names nobody. */
@@ -81,6 +82,8 @@ const asksTheVisitor = (text: string): boolean => GATE_PHRASE.test(text) || GATE
 interface PageScan {
   sig: ChallengeSignature;
   text: string;
+  /** The title and the text, a line per block: what `wordedAsCheck` reads. */
+  lines: () => string;
   /** Vendors named by an inline script. */
   inline: { by: HumanCheckVendor; signal: string }[];
   /** A field to type in: the page is a form that carries a check, not a check. */
@@ -130,6 +133,7 @@ function scan(res: HumanCheckInput): PageScan {
     } else if (name === "iframe") frameUrls.push(attrs.get("src") ?? "");
     else if (name === "textarea" || (name === "input" && TYPED_INPUT.has((attrs.get("type") ?? "").toLowerCase()))) form = true;
     const id = attrs.get("id");
+    if (name === "script" && id === "anubis_challenge") inline.push({ by: "anubis", signal: "anubis_challenge" });
     const classes = attrs.get("class");
     if (!id && !classes) continue;
     for (const s of CHALLENGE_SELECTORS) {
@@ -137,10 +141,13 @@ function scan(res: HumanCheckInput): PageScan {
     }
   }
   const title = decodeEntities(/<title[^<>]*>([^<]*)/i.exec(html)?.[1] ?? "").trim();
-  const text = decodeEntities(dropElements(html, HIDDEN_ELEMENTS).replace(TAG_RE, " ")).replace(/\s+/g, " ").trim();
+  const shown = dropElements(html, HIDDEN_ELEMENTS);
+  const text = decodeEntities(shown.replace(TAG_RE, " ")).replace(/\s+/g, " ").trim();
+  const lines = () => `${title}\n${decodeEntities(shown.replace(/\s+/g, " ").replace(TAG_RE, (tag) => (INLINE_TAGS.has(tagName(tag)) ? "" : "\n")))}`;
   return {
     sig: { url: res.url, title, text, frameUrls: frameUrls.filter(Boolean), scriptUrls, selectors: [...selectors], status: res.status },
     text,
+    lines,
     inline,
     form,
   };
@@ -153,6 +160,21 @@ function scan(res: HumanCheckInput): PageScan {
  */
 export function asksForAHuman(c: Challenge): boolean {
   return c.blocking && !c.signals.every((s) => /^status \d+ with almost no text$|^Access Denied \+ Reference #$|^edgesuite\.net$/.test(s));
+}
+
+// Signals read off the page's words, which a page about checks has too, and tags
+// an ordinary page of a protected site carries.
+const WORDED = /^title "| mentions "|^Press & Hold$|^Incapsula incident ID$|^edgesuite\.net$/;
+const TAGGED = /^\/cdn-cgi\/challenge-platform\/$| (?:script|cookie)$|^_Incapsula_Resource$/;
+
+/**
+ * Whether what gave a check away is on the page however it is worded: an
+ * element, a frame, an address. Without one, on an answer that calls itself a
+ * success, the words decide, and they must be all the page says: a forum
+ * question titled "Stuck on Checking your browser" is a page.
+ */
+export function provenByMarkup(signals: readonly string[]): boolean {
+  return signals.some((s) => !WORDED.test(s) && !TAGGED.test(s));
 }
 
 /** Cloudflare's firewall block, which shares its title and its vendor with the old CAPTCHA page. */
@@ -172,32 +194,45 @@ export function detectHumanCheck(res: HumanCheckInput): HumanCheck | undefined {
   const body = res.body ?? "";
   if (!body.trim()) return undefined;
   if (!/\bhtml\b/i.test(res.contentType ?? "") && !/^\s*<(?:!doctype|html|head|body|title|script)\b/i.test(body)) {
-    return res.contentType && !/^text\//i.test(res.contentType) ? undefined : inText(body, found);
+    return res.contentType && !/^text\//i.test(res.contentType) ? undefined : inText(body, () => body, res.status, found);
   }
   const page = scan(res);
   const small = page.text.length < PAGE_TEXT;
   if (small && page.inline.length) return found(page.inline[0]!.by, ...page.inline.map((x) => x.signal));
   if (DENIED.test(page.text)) return undefined;
   const c = classifyChallenge(page.sig);
-  if (c && small && !page.form && asksForAHuman(c)) {
+  const succeeded = res.status >= 200 && res.status < 300;
+  if (c && small && !page.form && asksForAHuman(c) && (!succeeded || provenByMarkup(c.signals) || isCheckSpeaking(page.lines()))) {
     // A tag of the vendor on a blocked page is on every page of a protected
     // site, its real 403 included; and a bare mention of "captcha" is a topic.
     const loose = c.signals.every((s) => s === "/cdn-cgi/challenge-platform/" || / mentions "captcha"$/.test(s));
     if (!loose) return found(c.kind, ...c.signals);
   }
   // A widget on a page that holds nothing but the request to use it.
-  if (c && small && !page.form && asksTheVisitor(`${page.sig.title}\n${page.text}`)) return found(c.kind, ...c.signals);
-  return inText(page.text, found, page.sig.title, page.form);
+  if (c && small && !page.form && asksTheVisitor(`${page.sig.title}\n${page.text}`) && (!succeeded || isCheckSpeaking(page.lines(), "a widget")))
+    return found(c.kind, ...c.signals);
+  return inText(page.text, page.lines, res.status, found, page.sig.title, page.form);
 }
 
-/** The check a page's text is, by its template's wording: what is left when the reader kept no markup. */
-function inText(text: string, found: (by: HumanCheckVendor, ...signals: string[]) => HumanCheck, title = "", form = false): HumanCheck | undefined {
+/**
+ * The check a page's text is, by its template's wording: what is left when the
+ * reader kept no markup. On a success the text must say nothing else.
+ */
+function inText(
+  text: string,
+  lines: () => string,
+  status: number,
+  found: (by: HumanCheckVendor, ...signals: string[]) => HumanCheck,
+  title = "",
+  form = false,
+): HumanCheck | undefined {
+  const itself = () => status < 200 || status >= 300 || isCheckSpeaking(lines());
   const template = challengePage(text) ?? challengePage(title);
-  if (template) return found(/proof-of-work/.test(template) ? "anubis" : "generic", template);
+  if (template) return itself() ? found(/proof-of-work/.test(template) ? "anubis" : "generic", template) : undefined;
   // A page with a form of its own asks for more than a check: it is that form.
   if (form) return undefined;
   const junk = looksLikeJunkExtraction(text);
-  if (junk !== "anti-bot interstitial" || DENIED.test(text) || /\baccess denied\b/i.test(text)) return undefined;
+  if (junk !== "anti-bot interstitial" || DENIED.test(text) || /\baccess denied\b/i.test(text) || !itself()) return undefined;
   return found("generic", junk);
 }
 

@@ -40,7 +40,8 @@ import { type ExtractResult, extractFromHtml } from "../fetch.js";
 import { hiddenNote } from "../html.js";
 import { type CdpHandler, isSessionGone } from "./cdp.js";
 import { type Challenge, detectChallenge } from "./challenge.js";
-import { asksForAHuman } from "../human-check.js";
+import { asksForAHuman, provenByMarkup } from "../human-check.js";
+import { isCheckSpeaking } from "../stand-in.js";
 import { browserDeps, type BrowserDeps } from "./deps.js";
 import { isSameBrowser, type LaunchOptions, socketPath } from "./launch.js";
 import { loopbackSocketUrl } from "./discovery.js";
@@ -294,8 +295,11 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
       const note = hiddenNote(read.hiddenDropped);
       return { ...read, finalUrl, status: statusNow(), extractor: "browser", ...(note ? { note } : {}) };
     };
-    const challenge = await detectChallenge(session);
+    const seen = await detectChallenge(session);
     const first = await take();
+    // Known by its words alone, on a page that loaded: only if it says nothing else (see provenByMarkup).
+    const quoted = !!seen && code < 400 && !provenByMarkup(seen.signals) && !!first.text.trim() && !isCheckSpeaking(`${first.title ?? ""}\n${first.text}`);
+    const challenge = quoted ? null : seen;
     const blocked = (c: Challenge): ExtractResult => ({
       text: "",
       finalUrl: first.finalUrl,

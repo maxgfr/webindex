@@ -187,6 +187,17 @@ describe("a read stopped by a human check", () => {
     }
   });
 
+  it("asks Google no more often than before once it is sent to its gate", async () => {
+    // The gate counts requests: another User-Agent there was two more, each retried.
+    const spy = installFetchMock(() => ({
+      status: 429,
+      body: "<p>Our systems have detected unusual traffic</p>",
+      url: "https://www.google.com/sorry/index?continue=x",
+    }));
+    expect(await fetchAndExtract("https://www.google.com/search?q=x", off)).toMatchObject({ humanCheck: { by: "google" } });
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
   it("says so on a bare httpGet too", async () => {
     serve({ status: 403, body: "", headers: { "cf-mitigated": "challenge" } });
     const r = await httpGet(URL_);
