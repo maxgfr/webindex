@@ -522,6 +522,8 @@ export function dropInlineControls(html: string): string {
   const buttons: Pick<Region, "from" | "to">[] = [];
   let inPre = false;
   let c: RegExpExecArray | null = null; // the next </button>, searched for once per close
+  const closePre = /<\/pre\s*>/gi;
+  let preEnd = -1; // the next </pre>, searched for once per close too
   PRE_BUTTON.lastIndex = 0;
   for (let m = PRE_BUTTON.exec(s); m; m = PRE_BUTTON.exec(s)) {
     const name = m[0].toLowerCase();
@@ -533,7 +535,11 @@ export function dropInlineControls(html: string): string {
       }
       if (!c) break; // no </button> anywhere after
       // One that never closes must not take the code after it along.
-      if (/<\/pre\s*>/i.test(s.slice(m.index, c.index))) continue;
+      if (preEnd < m.index) {
+        closePre.lastIndex = m.index;
+        preEnd = closePre.exec(s)?.index ?? Number.POSITIVE_INFINITY;
+      }
+      if (preEnd < c.index) continue;
       buttons.push({ from: m.index, to: c.index + c[0].length });
       PRE_BUTTON.lastIndex = c.index + c[0].length;
     }

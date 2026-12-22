@@ -277,10 +277,12 @@ describe("controls planted inside the text", () => {
   });
 
   it("stays linear on thousands of unclosed buttons", () => {
-    const html = `${"<pre><button></pre>".repeat(40_000)}</button>`;
-    const start = performance.now();
-    htmlToText(html);
-    expect(performance.now() - start).toBeLessThan(4000);
+    // The second has one </pre> and one </button>, both after every button.
+    for (const html of [`${"<pre><button></pre>".repeat(40_000)}</button>`, `<pre>${"<button>".repeat(150_000)}</pre></button>`]) {
+      const start = process.cpuUsage();
+      htmlToText(html);
+      expect(process.cpuUsage(start).user / 1000).toBeLessThan(CPU_BUDGET_MS);
+    }
   });
 });
 
