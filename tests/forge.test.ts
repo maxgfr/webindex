@@ -821,6 +821,21 @@ describe("a 200 that is not the list that was asked for", () => {
     }));
     expect((await searchIssues(resolveRepo("github.com/a/b"), ["leak"], "issue")).note).toMatch(/ran out of time/);
   });
+
+  it("says so too when it had found some of them", async () => {
+    const some = '{"total_count":9,"incomplete_results":true,"items":[{"number":1,"title":"A leak","html_url":"https://github.com/a/b/issues/1"}]}';
+    const none = '{"total_count":0,"incomplete_results":true,"items":[]}';
+    const answer = (search: (url: string) => string) => installFetchMock((url) => ({ body: /\/repos\/a\/b$/.test(url) ? '{"full_name":"a/b"}' : search(url) }));
+    answer(() => some);
+    const cut = await searchIssues(resolveRepo("github.com/a/b"), ["leak"], "issue");
+    expect(cut.items).toHaveLength(1);
+    expect(cut.note).toMatch(/ran out of time: .*not all of them/);
+    // Relaxed because the whole search was cut, which is not "no match".
+    answer((url) => (url.includes("intermittently") && url.includes("connection") && url.includes("leak") ? none : some));
+    const relaxed = await searchIssues(resolveRepo("github.com/a/b"), ["leak", "connection", "intermittently"], "issue");
+    expect(relaxed.items).toHaveLength(1);
+    expect(relaxed.note).toMatch(/^The search for all the terms ran out of time; relaxed to ".*"\. GitHub search ran out of time: /);
+  });
 });
 
 describe("each forge's own field names and URLs", () => {

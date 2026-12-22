@@ -661,8 +661,9 @@ export async function searchIssues(ref: RepoRef, terms: string[], kind: "issue" 
   const relaxed = relaxTerms(wanted);
   if (!relaxed) return first;
   const second = await searchOnce(ref, forge, repoAt, relaxed, kind, opts);
-  if (second.note) return second;
-  return { ...second, note: `No match for all the terms; relaxed to "${relaxed.join(" ")}".` };
+  if (second.note && !second.items.length) return second;
+  const why = first.note ? "The search for all the terms ran out of time" : "No match for all the terms";
+  return { ...second, note: [`${why}; relaxed to "${relaxed.join(" ")}".`, second.note].filter(Boolean).join(" ") };
 }
 
 /**
@@ -681,6 +682,7 @@ function relaxTerms(terms: string[]): string[] | undefined {
 
 // GitHub stops a search that runs too long and answers 200 with what it had.
 const SEARCH_CUT_SHORT = "GitHub search ran out of time before it found anything — not the same as no match. Try fewer or rarer words.";
+const SEARCH_CUT_PART_WAY = "GitHub search ran out of time: these are the matches it had found by then, not all of them.";
 
 async function searchOnce(ref: RepoRef, forge: ForgeKind, repoAt: string, terms: string[], kind: "issue" | "pr", opts: ForgeOptions): Promise<ForgeResult> {
   const limit = countOption(opts.limit, 10);
@@ -698,10 +700,8 @@ async function searchOnce(ref: RepoRef, forge: ForgeKind, repoAt: string, terms:
     const found = rowsOf(r.data?.items, ref, "GitHub search");
     if ("note" in found) return { items: [], ...found };
     const items = mapGithubIssues(found.rows, kind);
-    if (!items.length && r.data?.incomplete_results === true) {
-      return { items, note: SEARCH_CUT_SHORT };
-    }
-    return { items };
+    if (r.data?.incomplete_results !== true) return { items };
+    return { items, note: items.length ? SEARCH_CUT_PART_WAY : SEARCH_CUT_SHORT };
   }
 
   if (forge === "gitlab") {
