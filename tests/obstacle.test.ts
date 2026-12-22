@@ -1,0 +1,128 @@
+// Why a read did not bring the page, in one field. The registry's two answers
+// and the check in front of both NEJM pages were recorded on 2026-12-22.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fetchAndExtract, readHostPage, readObstacle } from "../src/index.js";
+import { resetUnknownDois } from "../src/obstacle.js";
+import { installFetchMock, type MockResponse } from "./fetchmock.js";
+
+const off = { firecrawl: "off" };
+const prose = `<p>${"The committee published its findings on coastal fisheries, over three decades. ".repeat(20)}</p>`;
+const login = '<html><body><h1>Sign in</h1><form><input name="u"><input type="password" name="p"></form></body></html>';
+const cloudflare = readFileSync(join(import.meta.dirname, "fixtures", "human-check", "cloudflare-managed.html"), "utf8");
+const read = async (answer: MockResponse, url = "https://journal.test/paper") => {
+  installFetchMock(() => answer);
+  return fetchAndExtract(url, off);
+};
+
+beforeEach(resetUnknownDois);
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("what stood between a read and its page", () => {
+  it("is a human check, whoever's it is and whatever its status", async () => {
+    for (const status of [200, 403, 503]) {
+      const r = await read({ status, body: cloudflare });
+      expect(r.obstacle).toMatchObject({ kind: "check", by: "cloudflare", status, finalUrl: "https://journal.test/paper" });
+      expect(r.humanCheck).toBeDefined();
+    }
+  });
+
+  it("is a sign-in: a 401, a refusal with a password to type, or a door it was led to", async () => {
+    expect((await read({ status: 401, body: "" })).obstacle?.kind).toBe("sign-in");
+    expect((await read({ status: 403, body: login })).obstacle?.kind).toBe("sign-in");
+    const led = await read({ body: login, url: "https://journal.test/login?next=/paper" });
+    expect(led.obstacle).toEqual({
+      kind: "sign-in",
+      status: 200,
+      finalUrl: "https://journal.test/login?next=/paper",
+      signals: ["sign-in address", "password field"],
+    });
+    expect(led.note).toContain("led to a sign-in page");
+    expect((await read({ body: "<p>Welcome</p>", url: "https://accounts.journal.test/x" })).obstacle?.kind).toBe("sign-in");
+  });
+
+  it("is no sign-in: the page asked for, a moved article, a language's own host", async () => {
+    expect((await read({ body: login }, "https://journal.test/login")).obstacle).toBeUndefined();
+    expect((await read({ body: prose, url: "https://journal.test/blog/sso-explained" })).obstacle).toBeUndefined();
+    expect((await read({ body: prose, url: "https://id.wikipedia.org/wiki/Laut" })).obstacle).toBeUndefined();
+    expect((await read({ body: `${prose}${login}` })).obstacle).toBeUndefined();
+  });
+
+  it("is a paywall: asked for, or declared above the part everybody is shown", async () => {
+    expect((await read({ status: 402, body: "" })).obstacle?.kind).toBe("paywall");
+    const r = await read({ body: `<script type="application/ld+json">{"@type":"NewsArticle","isAccessibleForFree":false}</script><article>${prose}</article>` });
+    expect(r.obstacle).toMatchObject({ kind: "paywall", status: 200 });
+    expect(r.text).toContain("coastal fisheries");
+  });
+
+  it("is a dead link, or a refusal nobody explains", async () => {
+    expect((await read({ status: 404, body: "gone" })).obstacle?.kind).toBe("dead");
+    expect((await read({ status: 410, body: "gone" })).obstacle?.kind).toBe("dead");
+    expect((await read({ status: 403, body: "<h1>Forbidden</h1>" })).obstacle).toEqual({
+      kind: "refused",
+      status: 403,
+      finalUrl: "https://journal.test/paper",
+      signals: ["status 403"],
+    });
+    expect((await read({ status: 451, body: "" })).obstacle?.kind).toBe("refused");
+  });
+
+  it("is nothing when the page was read, or when the answer is only 'later'", async () => {
+    expect((await read({ body: `<article>${prose}</article>` })).obstacle).toBeUndefined();
+    expect(readObstacle({ status: 429, finalUrl: "https://a.test/" })).toBeUndefined();
+    expect(readObstacle({ status: 403, finalUrl: "https://a.test/", rateLimited: true })).toBeUndefined();
+    expect(readObstacle({ status: 503, finalUrl: "https://a.test/" })).toBeUndefined();
+    expect(readObstacle({ status: 0, finalUrl: "https://a.test/" })).toBeUndefined();
+  });
+
+  it("is on a text the host brought, too", () => {
+    expect(readHostPage({ url: "https://journal.test/paper", text: cloudflare, by: "WebFetch" }).obstacle).toMatchObject({ kind: "check", by: "cloudflare" });
+  });
+});
+
+describe("a dead link behind a site that checks everybody", () => {
+  const DEAD = "https://www.nejm.org/doi/full/10.1056/NEJMoa9999999";
+  const ALIVE = "https://www.nejm.org/doi/full/10.1056/NEJMoa2034577";
+  const blocked = (registry: (doi: string) => MockResponse | undefined) =>
+    installFetchMock((url) => (url.startsWith("https://doi.org/api/handles/") ? registry(decodeURIComponent(url)) : { status: 403, body: cloudflare }));
+  const answers = (doi: string): MockResponse =>
+    doi.includes("NEJMoa9999999")
+      ? { status: 404, contentType: "application/json;charset=UTF-8", body: '{"responseCode":100,"handle":"10.1056/NEJMoa9999999"}' }
+      : { contentType: "application/json;charset=UTF-8", body: '{"responseCode":1,"handle":"10.1056/NEJMoa2034577","values":[]}' };
+  const asked = (spy: ReturnType<typeof blocked>) => spy.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("doi.org/api"));
+
+  it("is reported dead, and nobody is asked to pass its check", async () => {
+    const spy = blocked(answers);
+    const r = await fetchAndExtract(DEAD, off);
+    expect(r.obstacle).toMatchObject({ kind: "dead", status: 403, by: "cloudflare" });
+    expect(r.humanCheck).toBeUndefined();
+    expect(r.note).toContain("no such DOI is registered (10.1056/NEJMoa9999999)");
+    await fetchAndExtract(DEAD, off);
+    expect(asked(spy)).toHaveLength(1);
+    // Under our own name: the registry turns a browser's away.
+    const call = spy.mock.calls.find((c) => String(c[0]).includes("doi.org/api"))!;
+    expect((call[1]?.headers as Record<string, string>)["user-agent"]).not.toMatch(/Mozilla/);
+  });
+
+  it("stays a check when the article exists, or when the registry does not say", async () => {
+    blocked(answers);
+    expect((await fetchAndExtract(ALIVE, off)).obstacle?.kind).toBe("check");
+    for (const silent of [{ status: 503, body: "" }, { status: 404, body: "<html>not JSON</html>" }, { body: "{}", contentType: "application/json" }]) {
+      resetUnknownDois();
+      blocked(() => silent);
+      expect((await fetchAndExtract(DEAD, off)).obstacle?.kind).toBe("check");
+    }
+  });
+
+  it("asks about a whole DOI only, for a read that failed, where it may", async () => {
+    const spy = blocked(() => ({ status: 404, contentType: "application/json", body: '{"responseCode":100}' }));
+    for (const url of ["https://p.test/doi/10.1002/abc.1/full", "https://p.test/doi/10.1002/abc.1/suppl/a.pdf", "https://p.test/doi/pdf/10.1002/abc.1.pdf", "https://p.test/articles/10.1002/abc"]) {
+      expect((await fetchAndExtract(url, off)).obstacle?.kind, url).toBe("check");
+    }
+    expect((await fetchAndExtract(DEAD, { ...off, authorizeUrl: async (u) => u.includes("nejm.org") })).obstacle?.kind).toBe("check");
+    expect(asked(spy)).toEqual([]);
+  });
+});

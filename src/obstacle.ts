@@ -1,0 +1,145 @@
+// Why a read did not bring the page, as one value a caller can branch on.
+//
+// It was only ever said in the note, in prose: a 403 left the caller to guess
+// between a human check, a sign-in, a paywall and a plain refusal, each of which
+// calls for something else — hand the page over, ask for the account, look for a
+// free copy, look elsewhere — and a link that is dead behind a site that checks
+// everybody looked like a page worth handing over.
+
+import type { HumanCheck, HumanCheckVendor } from "./human-check.js";
+import { contactUa, httpJson } from "./fetch.js";
+
+/**
+ * - `check`: a human check (Cloudflare, a CAPTCHA…). Another reader, or a person, may get the page.
+ * - `sign-in`: it asks for an account.
+ * - `paywall`: it is paid for. `text` may hold the part everybody is shown.
+ * - `dead`: there is no such page. Nobody can read it; the link is wrong or old.
+ * - `refused`: it was refused and nothing says why. Do not read it as one of the others.
+ *
+ * Not one of them: a throttled or failing server (`rateLimited`, a 5xx, no
+ * answer), which says "later" rather than "no".
+ */
+export type ReadObstacleKind = "check" | "sign-in" | "paywall" | "dead" | "refused";
+
+export interface ReadObstacle {
+  kind: ReadObstacleKind;
+  /** The status the site answered with: a 200 as well as a 403. */
+  status: number;
+  /** Where the answer came from, after redirects. */
+  finalUrl: string;
+  /** Whose check it is, when a human check stands there — of a `dead` page too. */
+  by?: HumanCheckVendor;
+  /** What it was decided on, for a log. */
+  signals: string[];
+}
+
+/** The part of a read it is decided on; an ExtractResult fits. */
+export interface ObstacleInput {
+  status: number;
+  finalUrl: string;
+  humanCheck?: HumanCheck;
+  paywalled?: boolean;
+  rateLimited?: boolean;
+  obstacle?: ReadObstacle;
+}
+
+// "Later", not "no".
+const TRANSIENT = new Set([408, 425, 429]);
+
+/** What stands between a read and its page, or undefined when nothing does (or nothing that lasts). */
+export function readObstacle(read: ObstacleInput): ReadObstacle | undefined {
+  if (read.obstacle) return read.obstacle;
+  if (read.rateLimited && !read.humanCheck) return undefined;
+  const { status, finalUrl } = read;
+  const found = (kind: ReadObstacleKind, ...signals: string[]): ReadObstacle => ({ kind, status, finalUrl, signals });
+  if (read.humanCheck) {
+    const { by, signals } = read.humanCheck;
+    return { ...found("check", ...signals), by };
+  }
+  if (status === 401) return found("sign-in", "status 401");
+  if (status === 402) return found("paywall", "status 402");
+  if (status === 404 || status === 410) return found("dead", `status ${status}`);
+  if (status >= 400 && status < 500 && !TRANSIENT.has(status)) return found("refused", `status ${status}`);
+  if (read.paywalled) return found("paywall", "isAccessibleForFree: false");
+  return undefined;
+}
+
+// A site's own door, as a path or as a host.
+const SIGN_IN_PATH = /(?:^|[/_.-])(?:log-?in|log-?on|sign-?in|sign-?on|sso|connexion|anmelden|idp|saml2?|oauth2?|authenticate|authorize)(?:[/_.-]|$)/i;
+const SIGN_IN_HOST = /^(?:accounts|auth|cas|idp|login|signin|sso)\./i;
+const PASSWORD_FIELD = /<input\b[^<>]*\btype\s*=\s*["']?password\b/i;
+
+/**
+ * The sign-in page a response is, or undefined. Asked for one page and led to
+ * another whose address is a door, with a password to type or a refusal; or
+ * refused with a form that asks for a password. A page asked for by its own
+ * sign-in address is that page.
+ */
+export function signInPage(asked: string, res: { url: string; status: number; body?: string }): ReadObstacle | undefined {
+  const parse = (u: string): URL | undefined => {
+    try {
+      return new URL(u);
+    } catch {
+      return undefined;
+    }
+  };
+  const from = parse(asked);
+  const to = parse(res.url);
+  if (!from || !to) return undefined;
+  const door = (u: URL) => SIGN_IN_HOST.test(u.hostname) || SIGN_IN_PATH.test(u.pathname);
+  if (door(from)) return undefined;
+  const refused = res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 410 && !TRANSIENT.has(res.status);
+  const password = PASSWORD_FIELD.test(res.body ?? "");
+  const signals = [door(to) ? "sign-in address" : "", password ? "password field" : ""].filter(Boolean);
+  if (door(to) ? password || refused || SIGN_IN_HOST.test(to.hostname) : refused && password) return { kind: "sign-in", status: res.status, finalUrl: res.url, signals };
+  return undefined;
+}
+
+/**
+ * The DOI a publisher's address is made of, or undefined. Stricter than
+ * doiFromUrl: a registry asked about a DOI with a page's suffix left on it
+ * would call a living article dead, so anything after the DOI, or stuck to it, rules it out.
+ */
+function wholeDoi(url: string): string | undefined {
+  try {
+    const m = /\/doi\/(?:(?:abs|full|pdf|epdf|e?pub|book)\/)?(10\.\d{4,9}\/[^/]+)$/i.exec(new URL(url).pathname);
+    const doi = m && decodeURIComponent(m[1]!);
+    return doi && !/\.(?:e?pdf|full|abstract|short|html?)$/i.test(doi) ? doi : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const REGISTRY_TIMEOUT_MS = 5000;
+const KEPT = 500;
+const answers = new Map<string, boolean>();
+
+/**
+ * The DOI of `url` when the DOI registry has none by that name: the page does
+ * not exist, whatever its site answers. A publisher behind a human check gives
+ * the same 403 for an article and for a mistyped link. Undefined when it
+ * exists, when the address holds no DOI, and when the registry did not say.
+ */
+export async function unknownDoi(url: string, opts: { authorizeUrl?: (url: string) => Promise<boolean>; signal?: AbortSignal } = {}): Promise<string | undefined> {
+  const doi = wholeDoi(url);
+  if (!doi || opts.signal?.aborted) return undefined;
+  let missing = answers.get(doi);
+  if (missing === undefined) {
+    const ask = `https://doi.org/api/handles/${doi.split("/").map(encodeURIComponent).join("/")}?type=URL`;
+    if (opts.authorizeUrl && !(await opts.authorizeUrl(ask).catch(() => false))) return undefined;
+    // Under the tool's own name: the registry turns away a browser's from anything that is not one.
+    const res = await httpJson("GET", ask, undefined, { timeoutMs: REGISTRY_TIMEOUT_MS, retries: 0, userAgent: contactUa(), signal: opts.signal });
+    const code = (res?.data as { responseCode?: unknown } | undefined)?.responseCode;
+    // 1: it exists. 100: no such handle, which comes with a 404. Anything else is no answer.
+    if (code !== 1 && code !== 100) return undefined;
+    missing = code === 100;
+    if (answers.size >= KEPT) answers.clear();
+    answers.set(doi, missing);
+  }
+  return missing ? doi : undefined;
+}
+
+/** Test seam: forget what the registry said. */
+export function resetUnknownDois(): void {
+  answers.clear();
+}
