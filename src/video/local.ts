@@ -9,7 +9,7 @@ import { assessTranscript, videoDeps, type VideoDeps, type VideoTranscript } fro
 import { transcriptMarkdown } from "./markdown.js";
 import { readVideoRun, servesLang, type VideoRunMeta, type VideoRunResult } from "./run.js";
 import { mergeSegments, parseVtt, type VideoSegment } from "./vtt.js";
-import { DEFAULT_TIMEOUT_MS, PYAV_PIN, whisperLanguage, whisperModel, whisperSegments } from "./whisper.js";
+import { DEFAULT_TIMEOUT_MS, PYAV_PIN, whisperEnv, whisperLanguage, whisperModel, whisperSegments } from "./whisper.js";
 import { type VideoChapter, type VideoMeta, type VideoRunner, withTempDir } from "./ytdlp.js";
 
 // A video already on disk: a recording, a download, a screen capture.
@@ -155,7 +155,7 @@ async function whisperFile(
     ];
     const language = whisperLanguage(lang);
     if (language) args.push("--language", language);
-    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal });
+    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal, env: whisperEnv() });
     if (w.missing) return { failed: "whisper needs uvx (https://docs.astral.sh/uv/)" };
     if (signal?.aborted) return { failed: "whisper: cancelled" };
     if (w.status === 124) return timedOut;

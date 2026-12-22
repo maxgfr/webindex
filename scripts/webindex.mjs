@@ -2771,7 +2771,7 @@ async function whisperTranscribe(info, language, run, signal, knownOnly = false)
     const args = ["--with", PYAV_PIN, "whisper-ctranslate2", wav, "--model", whisperModel(), "--output_format", "json", "--output_dir", dir];
     const lang = whisperLanguage(language);
     if (lang) args.push("--language", lang);
-    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal });
+    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal, env: whisperEnv() });
     if (w.missing) return refund({ failed: "whisper needs uvx", unavailable: true });
     if (signal?.aborted) return { failed: "whisper: cancelled" };
     if (w.status === 124) return timedOut;
@@ -2780,7 +2780,7 @@ async function whisperTranscribe(info, language, run, signal, knownOnly = false)
     return { segments: whisperSegments(readFileSync9(out, "utf8")) };
   });
 }
-var DEFAULT_MAX, DEFAULT_TIMEOUT_MS2, DEFAULT_MODEL, PYAV_PIN, AUDIO_FORMAT, spent2;
+var DEFAULT_MAX, DEFAULT_TIMEOUT_MS2, DEFAULT_MODEL, PYAV_PIN, AUDIO_FORMAT, spent2, WHISPER_PYTHON, whisperEnv;
 var init_whisper = __esm({
   "src/video/whisper.ts"() {
     "use strict";
@@ -2792,6 +2792,8 @@ var init_whisper = __esm({
     PYAV_PIN = "av<18";
     AUDIO_FORMAT = "bestaudio/best";
     spent2 = 0;
+    WHISPER_PYTHON = ">=3.10,<3.15";
+    whisperEnv = () => ({ UV_PYTHON: WHISPER_PYTHON, ...process.env });
   }
 });
 
