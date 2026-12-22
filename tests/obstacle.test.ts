@@ -58,6 +58,21 @@ describe("what stood between a read and its page", () => {
     expect(moved.note).toBeUndefined();
   });
 
+  it("is no sign-in when the word is only part of what the address is about", async () => {
+    // Short, and under a header with a sign-in form of its own.
+    const header = '<header><form><input name="u"><input type="password" name="p"><button>Sign in</button></form></header>';
+    const article = `<html><body>${header}<article><h1>The login flow, explained</h1><p>The client sends the user to the provider, which sends back a code. The code is worth one token, once.</p></article></body></html>`;
+    for (const path of ["/blog/login-flow-explained", "/docs/oauth2-in-ten-minutes", "/news/the-sso-outage"]) {
+      const r = await read({ body: article, url: `https://journal.test${path}` });
+      expect(r.obstacle, path).toBeUndefined();
+      expect(r.note, path).toBeUndefined();
+      expect(r.text).toContain("worth one token");
+    }
+    // The form itself is one, in any address that says so.
+    for (const path of ["/login", "/wp-login.php", "/user/sign-in/", "/customer-login", "/members/please-log-in-first"])
+      expect((await read({ body: login, url: `https://journal.test${path}?next=/paper` })).obstacle?.kind, path).toBe("sign-in");
+  });
+
   it("is a paywall: asked for, or declared above the part everybody is shown", async () => {
     expect((await read({ status: 402, body: "" })).obstacle?.kind).toBe("paywall");
     const r = await read({
@@ -160,17 +175,43 @@ describe("a dead link behind a site that checks everybody", () => {
       : { contentType: "application/json;charset=UTF-8", body: '{"responseCode":1,"handle":"10.1056/NEJMoa2034577","values":[]}' };
   const asked = (spy: ReturnType<typeof blocked>) => spy.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("doi.org/api"));
 
-  it("is reported dead, and nobody is asked to pass its check", async () => {
+  // One answer of a third party is no proof against a site that only said "prove
+  // you are human": ACM's own articles were reported dead on it.
+  it("stays a check, and says that the registry knows no such DOI", async () => {
     const spy = blocked(answers);
     const r = await fetchAndExtract(DEAD, off);
-    expect(r.obstacle).toMatchObject({ kind: "dead", status: 403, by: "cloudflare" });
-    expect(r.humanCheck).toBeUndefined();
-    expect(r.note).toContain("no such DOI is registered (10.1056/NEJMoa9999999)");
+    expect(r.obstacle).toMatchObject({ kind: "check", status: 403, by: "cloudflare", signals: expect.arrayContaining(["DOI not registered"]) });
+    expect(r.humanCheck).toMatchObject({ by: "cloudflare" });
+    expect(r.note).toContain("cloudflare challenge stands in front of the page");
+    expect(r.note).toContain("The DOI registry knows no 10.1056/NEJMoa9999999: the link may be wrong");
     await fetchAndExtract(DEAD, off);
     expect(asked(spy)).toHaveLength(1);
     // Under our own name: the registry turns a browser's away.
     const call = spy.mock.calls.find((c) => String(c[0]).includes("doi.org/api"))!;
     expect((call[1]!.headers as Record<string, string>)["user-agent"]).not.toMatch(/Mozilla/);
+  });
+
+  it("is reported dead when the site refused it without a check", async () => {
+    installFetchMock((url) => (url.startsWith("https://doi.org/api/") ? answers(decodeURIComponent(url)) : { status: 403, body: "<h1>Forbidden</h1>" }));
+    const r = await fetchAndExtract(DEAD, off);
+    expect(r.obstacle).toMatchObject({ kind: "dead", status: 403 });
+    expect(r.note).toContain("no such DOI is registered (10.1056/NEJMoa9999999)");
+    expect((await fetchAndExtract(ALIVE, off)).obstacle?.kind).toBe("refused");
+  });
+
+  it("does not ask about ACM's unregistered prefix, whose articles exist", async () => {
+    const acm = "https://dl.acm.org/doi/10.5555/3295222.3295349";
+    const gone = { status: 404, contentType: "application/json", body: '{"responseCode":100}' };
+    for (const [answer, kind] of [
+      [{ status: 403, body: cloudflare, headers: { "cf-mitigated": "challenge" } }, "check"],
+      [{ status: 403, body: "<h1>Forbidden</h1>" }, "refused"],
+    ] as const) {
+      const spy = installFetchMock((url) => (url.startsWith("https://doi.org/api/") ? gone : answer));
+      const r = await fetchAndExtract(acm, off);
+      expect(r.obstacle?.kind).toBe(kind);
+      expect(r.note).not.toContain("DOI");
+      expect(asked(spy)).toEqual([]);
+    }
   });
 
   it("stays a check when the article exists, or when the registry does not say", async () => {

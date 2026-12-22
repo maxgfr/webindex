@@ -1696,14 +1696,24 @@ export async function fetchAndExtract(
 
 /**
  * A read with its obstacle named. A check or a bare refusal on an address made
- * of a DOI is looked up first: one the registry does not know is a dead link
- * behind a site that answers everybody the same, and is reported as that.
+ * of a DOI is looked up first. One the registry does not know, behind a bare
+ * refusal, is a dead link. Behind a human check it stays a check and the note
+ * says what the registry does: the site has not said there is no such page, and
+ * one answer of a third party is not worth an article nobody then looks at.
  */
 async function named(url: string, res: ExtractResult, opts: FetchOptions): Promise<ExtractResult> {
   const obstacle = readObstacle(res);
   if (!obstacle) return res;
   if ((obstacle.kind === "check" || obstacle.kind === "refused") && !res.text.trim()) {
     const doi = await unknownDoi(url, opts);
+    if (doi && obstacle.kind === "check")
+      return {
+        ...res,
+        note: [res.note, `The DOI registry knows no ${doi}: the link may be wrong, so check it before anybody is asked to pass this check.`]
+          .filter(Boolean)
+          .join(" "),
+        obstacle: { ...obstacle, signals: [...obstacle.signals, "DOI not registered"] },
+      };
     if (doi) {
       const { humanCheck: _check, ...read } = res;
       return {

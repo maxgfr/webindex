@@ -7,8 +7,9 @@
 // everybody looked like a page worth handing over.
 
 import type { HumanCheck, HumanCheckVendor } from "./human-check.js";
-import { contactUa, httpJson } from "./fetch.js";
+import { contactUa, htmlToText, httpJson } from "./fetch.js";
 import { collapsedLength, dropElements, METADATA_HIDDEN } from "./html.js";
+import { type StandIn, standIn } from "./stand-in.js";
 
 /**
  * - `check`: a human check (Cloudflare, a CAPTCHA…). Another reader, or a person, may get the page.
@@ -68,8 +69,12 @@ export function readObstacle(read: ObstacleInput): ReadObstacle | undefined {
 /** What a text its page declares paid carries, wherever it is served from. */
 export const paidNote = (url: string): string => `${url} declares itself paid content, so this text may be only the part shown before its paywall.`;
 
-// A site's own door, as a path or as a host.
-const SIGN_IN_PATH = /(?:^|[/_.-])(?:log-?in|log-?on|sign-?in|sign-?on|sso|connexion|anmelden|idp|saml2?|oauth2?|authenticate|authorize)(?:[/_.-]|$)/i;
+// A site's own door, as a path or as a host. In a path it is a whole segment
+// (`/login`, `/wp-login.php`, `/customer-login`): inside a longer one it is as
+// often a subject (`/blog/login-flow-explained`), and the text has to say so too.
+const DOOR = "(?:log-?in|log-?on|sign-?in|sign-?on|sso|connexion|anmelden|idp|saml2?|oauth2?|authenticate|authorize)";
+const SIGN_IN_PATH = new RegExp(`/(?:[a-z0-9]{1,12}[-_.])?${DOOR}(?:[-_.](?:page|form|required|redirect|start|gate))?(?:\\.[a-z]{2,5})?(?:/|$)`, "i");
+const SIGN_IN_WORD = new RegExp(`[/_.-]${DOOR}(?:[/_.-]|$)`, "i");
 const SIGN_IN_HOST = /^(?:accounts|auth|cas|idp|login|signin|sso)\./i;
 const PASSWORD_FIELD = /<input\b[^<>]*\btype\s*=\s*["']?password\b/i;
 
@@ -78,6 +83,26 @@ const SIGN_IN_PAGE_MAX = 5000;
 const readsLong = (html: string): boolean =>
   html.length > SIGN_IN_PAGE_MAX && collapsedLength(dropElements(html, METADATA_HIDDEN), 0, undefined, true) > SIGN_IN_PAGE_MAX;
 
+const parsed = (u: string): URL | undefined => {
+  try {
+    return new URL(u);
+  } catch {
+    return undefined;
+  }
+};
+const isDoor = (u: URL): boolean => SIGN_IN_HOST.test(u.hostname) || SIGN_IN_PATH.test(u.pathname);
+
+/**
+ * What a text supplied for a page is instead of it (see standIn), or undefined
+ * when it reads as a page. The sign-in form of a page asked for by its own
+ * sign-in address is that page.
+ */
+export function insteadOf(asked: string, read: { finalUrl: string; text: string; title?: string; html?: string }): StandIn | undefined {
+  const [from, to] = [parsed(asked), parsed(read.finalUrl)];
+  const found = standIn(read.text, { title: read.title, password: PASSWORD_FIELD.test(read.html ?? ""), door: !!to && isDoor(to) });
+  return found?.kind === "sign-in" && from && isDoor(from) ? undefined : found;
+}
+
 /**
  * The sign-in page a response is, or undefined. Asked for one page and led to
  * another whose address is a door, with a password to type or a refusal; or
@@ -85,24 +110,18 @@ const readsLong = (html: string): boolean =>
  * sign-in address is that page.
  */
 export function signInPage(asked: string, res: { url: string; status: number; body?: string }): ReadObstacle | undefined {
-  const parse = (u: string): URL | undefined => {
-    try {
-      return new URL(u);
-    } catch {
-      return undefined;
-    }
-  };
-  const from = parse(asked);
-  const to = parse(res.url);
-  if (!from || !to) return undefined;
-  const door = (u: URL) => SIGN_IN_HOST.test(u.hostname) || SIGN_IN_PATH.test(u.pathname);
-  if (door(from)) return undefined;
+  const from = parsed(asked);
+  const to = parsed(res.url);
+  if (!from || !to || isDoor(from)) return undefined;
   const refused = res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 410 && !TRANSIENT.has(res.status);
   const password = PASSWORD_FIELD.test(res.body ?? "");
-  const signals = [door(to) ? "sign-in address" : "", password ? "password field" : ""].filter(Boolean);
+  const door =
+    isDoor(to) ||
+    (password && SIGN_IN_WORD.test(to.pathname) && !readsLong(res.body!) && standIn(htmlToText(res.body!), { password, door: true })?.kind === "sign-in");
+  const signals = [door ? "sign-in address" : "", password ? "password field" : ""].filter(Boolean);
   // An article moved to `/blog/how-sso-works`, under a header that signs people in, is an article.
   const form = () => password && !readsLong(res.body ?? "");
-  if (door(to) ? refused || SIGN_IN_HOST.test(to.hostname) || form() : refused && password)
+  if (door ? refused || SIGN_IN_HOST.test(to.hostname) || form() : refused && password)
     return { kind: "sign-in", status: res.status, finalUrl: res.url, signals };
   return undefined;
 }
@@ -116,20 +135,24 @@ function wholeDoi(url: string): string | undefined {
   try {
     const m = /\/doi\/(?:(?:abs|full|pdf|epdf|e?pub|book)\/)?(10\.\d{4,9}\/[^/]+)$/i.exec(new URL(url).pathname);
     const doi = m && decodeURIComponent(m[1]!);
-    return doi && !/\.(?:e?pdf|full|abstract|short|html?)$/i.test(doi) ? doi : undefined;
+    return doi && !NEVER_REGISTERED.test(doi) && !/\.(?:e?pdf|full|abstract|short|html?)$/i.test(doi) ? doi : undefined;
   } catch {
     return undefined;
   }
 }
+
+// ACM's library names what has no DOI under this prefix, the one set aside for
+// examples: no registry knows them, and the articles are there.
+const NEVER_REGISTERED = /^10\.5555\//;
 
 const REGISTRY_TIMEOUT_MS = 5000;
 const KEPT = 500;
 const answers = new Map<string, boolean>();
 
 /**
- * The DOI of `url` when the DOI registry has none by that name: the page does
- * not exist, whatever its site answers. A publisher behind a human check gives
- * the same 403 for an article and for a mistyped link. Undefined when it
+ * The DOI of `url` when the DOI registry has none by that name: most likely a
+ * mistyped or invented link. A publisher that turns everybody away gives the
+ * same 403 for it and for an article. Undefined when it
  * exists, when the address holds no DOI, and when the registry did not say.
  */
 export async function unknownDoi(
