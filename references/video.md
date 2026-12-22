@@ -64,7 +64,8 @@ whose output passes the quality gate:
   `WEBINDEX_WHISPER_TIMEOUT_MS` for all of one video (default 30 min). A
   cancelled call kills yt-dlp, ffmpeg and whisper where they stand.
 - **A file on disk** (`fetchLocalRun`) has two of these rungs: the subtitle file
-  beside it (`manual-subs`), then `whisper`. With both off — `none`, or
+  beside it (`manual-subs`: `talk.vtt`, `talk.en.vtt`, `talk.pt-BR.srt`,
+  `talk.en.forced.srt`, never `talk.part2.en.srt`), then `whisper`. With both off — `none`, or
   `WEBINDEX_WHISPER_MAX=0` and no subtitle file — no command runs on it. Any
   other budget does not count files: one is read only when it is named.
 - `WEBINDEX_VIDEO_ENGINES` picks and orders the rungs (`auto-subs,whisper`,

@@ -86,11 +86,18 @@ async function ffprobe(
 
 const base = (tag: string) => tag.toLowerCase().split(/[-_]/)[0];
 
+// What may stand between a video's name and `.vtt`: one language tag, as yt-dlp
+// and players write it (`en`, `pt-BR`, `zh-Hans`, `en-orig`), then what kind of
+// track it is. Anything else — `part2`, `en.part2` — is the name of another video.
+const SUBTITLE_TAG = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*(?:\.(?:forced|sdh|cc))?$/i;
+const VIDEO_FILE = /\.(?:mp4|m4v|mkv|webm|mov|avi|wmv|flv|ts|mts|m2ts|mpe?g|ogv|3gp|mp3|m4a|ogg|opus|wav|flac|aac)$/i;
+
 /**
  * `<stem>.<lang>.vtt` (or `.srt`, or a bare `<stem>.vtt`) next to the file, as
  * yt-dlp's --write-subs leaves it: the track in `lang` when one is asked, else
  * the first. WebVTT before SRT, then by name, so the pick does not depend on
- * the file system's order.
+ * the file system's order. A file whose name starts with that of another, longer
+ * named video of the folder is that one's: `talk.en.vtt` beside `talk.en.mp4`.
  */
 function sidecarSubtitle(path: string, lang?: string): { file: string; track?: string } | undefined {
   const stem = basename(path, extname(path));
@@ -100,8 +107,14 @@ function sidecarSubtitle(path: string, lang?: string): { file: string; track?: s
   } catch {
     return undefined;
   }
+  const longer = names.filter((n) => n.startsWith(`${stem}.`) && VIDEO_FILE.test(n)).map((n) => basename(n, extname(n)));
+  const own = (sub: string) => {
+    if (!sub.startsWith(`${stem}.`) || !/\.(?:vtt|srt)$/i.test(sub)) return false;
+    const tag = sub.slice(stem.length + 1, -4);
+    return (tag === "" || SUBTITLE_TAG.test(tag)) && !longer.some((v) => v !== stem && sub.startsWith(`${v}.`));
+  };
   const subs = names
-    .filter((n) => n.startsWith(`${stem}.`) && /\.(?:vtt|srt)$/i.test(n))
+    .filter(own)
     .sort((a, b) => Number(a.toLowerCase().endsWith(".srt")) - Number(b.toLowerCase().endsWith(".srt")) || (a < b ? -1 : a > b ? 1 : 0))
     .map((n) => ({ file: join(dirname(path), n), track: n.slice(stem.length + 1, -4) || undefined }));
   if (!lang) return subs[0];

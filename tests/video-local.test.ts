@@ -183,6 +183,46 @@ describe("fetchLocalRun", () => {
     expect(existsSync(runs)).toBe(false);
   });
 
+  describe("the subtitle file beside the video", () => {
+    const track = async (name: string, runs: string) => {
+      const r = await fetchLocalRun(join(dir, name), join(dir, runs), { deps: { run: fakeTools([]) } });
+      return r.ok ? `${r.meta.via} ${r.meta.track ?? "-"}` : r.reason;
+    };
+    const subtitles = (...names: string[]) => {
+      for (const n of names) writeFileSync(join(dir, n), `WEBVTT\n\n00:01.000 --> 00:50.000\n${words(30)}\n`);
+    };
+
+    it("is never the one of a video whose name starts the same", async () => {
+      video("lecture.mp4");
+      subtitles("lecture.part2.en.vtt", "lecture.part2.vtt", "lecture.en.part2.srt");
+      expect(await track("lecture.mp4", "alone")).toBe("whisper -");
+      video("lecture.part2.mp4");
+      expect(await track("lecture.mp4", "both")).toBe("whisper -");
+      expect(await track("lecture.part2.mp4", "second")).toBe("manual-subs en");
+      // The longer name may be a language tag too.
+      video("talk.mp4");
+      video("talk.en.webm");
+      subtitles("talk.en.vtt");
+      expect(await track("talk.mp4", "short")).toBe("whisper -");
+      expect(await track("talk.en.webm", "long")).toBe("manual-subs -");
+      subtitles("talk.fr.vtt");
+      expect(await track("talk.mp4", "french")).toBe("manual-subs fr");
+    });
+
+    it("is found under each way a language is written", async () => {
+      video("clip.mp4");
+      for (const [i, tag] of ["en", "EN", "eng", "pt-BR", "zh-Hans", "zh_CN", "en-orig", "es-419", "en.forced", "fr.sdh", "de.cc"].entries()) {
+        subtitles(`clip.${tag}.vtt`);
+        expect(await track("clip.mp4", `runs${i}`)).toBe(`manual-subs ${tag}`);
+        rmSync(join(dir, `clip.${tag}.vtt`));
+      }
+      // The same video in another container is not another video.
+      video("clip.mkv");
+      subtitles("clip.en.srt");
+      expect(await track("clip.mp4", "container")).toBe("manual-subs en");
+    });
+  });
+
   describe("with rungs switched off", () => {
     const read = async (runs = "runs", opts: { lang?: string } = {}) => {
       const calls: string[][] = [];
