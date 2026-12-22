@@ -18,7 +18,11 @@ import { knownVideo, videoRunKey, youtubeListKind } from "./url.js";
 // after `--`, so no string handed to this module is ever read as an option.
 
 /** Runs a command. The default is shAsync; tests inject their own. */
-export type VideoRunner = (cmd: string, args: string[], opts?: { timeoutMs?: number; cwd?: string; signal?: AbortSignal }) => Promise<ShResult>;
+export type VideoRunner = (
+  cmd: string,
+  args: string[],
+  opts?: { timeoutMs?: number; cwd?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
+) => Promise<ShResult>;
 
 export const defaultVideoRunner: VideoRunner = (cmd, args, opts) => shAsync(cmd, args, opts);
 

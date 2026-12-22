@@ -27,6 +27,15 @@ export const AUDIO_FORMAT = "bestaudio/best";
 
 let spent = 0;
 
+// whisper-ctranslate2 stands on wheels (ctranslate2, onnxruntime) published for
+// each Python by name, months after it: where the newest Python was the only
+// one, every transcription ended on "no wheels with a matching Python ABI tag".
+// uv takes the best interpreter in the range, and fetches one when there is none.
+const WHISPER_PYTHON = ">=3.10,<3.15";
+
+/** The environment uvx runs whisper in. A `UV_PYTHON` already set is the user's choice. */
+export const whisperEnv = (): NodeJS.ProcessEnv => ({ UV_PYTHON: WHISPER_PYTHON, ...process.env });
+
 /** Test seam: refill the per-process whisper budget. */
 export function resetWhisperBudget(): void {
   spent = 0;
@@ -120,7 +129,7 @@ export async function whisperTranscribe(
     const args = ["--with", PYAV_PIN, "whisper-ctranslate2", wav, "--model", whisperModel(), "--output_format", "json", "--output_dir", dir];
     const lang = whisperLanguage(language);
     if (lang) args.push("--language", lang);
-    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal });
+    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal, env: whisperEnv() });
     if (w.missing) return refund({ failed: "whisper needs uvx", unavailable: true });
     if (signal?.aborted) return { failed: "whisper: cancelled" };
     if (w.status === 124) return timedOut;

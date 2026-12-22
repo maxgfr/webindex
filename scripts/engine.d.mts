@@ -427,6 +427,7 @@ type VideoRunner = (cmd: string, args: string[], opts?: {
     timeoutMs?: number;
     cwd?: string;
     signal?: AbortSignal;
+    env?: NodeJS.ProcessEnv;
 }) => Promise<ShResult>;
 interface VideoChapter {
     start: number;

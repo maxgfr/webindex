@@ -216,6 +216,23 @@ describe("transcribeVideo", () => {
     expect(uvx[uvx.indexOf("--model") + 1]).toBe("small");
   });
 
+  it("runs whisper on a Python its wheels exist for, unless the user chose one", async () => {
+    // The newest Python has no ctranslate2 or onnxruntime wheel for months.
+    const info = { ...INFO, subtitles: {}, automatic_captions: {} };
+    const pythons: (string | undefined)[] = [];
+    const inner = runner({ info, whisper: talk(130) });
+    const run: VideoRunner = (cmd, args, opts) => {
+      if (cmd === "uvx") pythons.push(opts?.env?.UV_PYTHON);
+      return inner(cmd, args, opts);
+    };
+    vi.stubEnv("UV_PYTHON", undefined);
+    await transcribeVideo(URL, { deps: { run, have: haveAll } });
+    vi.stubEnv("UV_PYTHON", "3.12");
+    await transcribeVideo(URL, { deps: { run, have: haveAll } });
+    vi.unstubAllEnvs();
+    expect(pythons).toEqual([">=3.10,<3.15", "3.12"]);
+  });
+
   it("says so plainly when there are no subtitles and no whisper", async () => {
     const info = { ...INFO, subtitles: {}, automatic_captions: {} };
     const t = await transcribeVideo(URL, { deps: { run: runner({ info }), have: haveNone } });
