@@ -554,7 +554,7 @@ export async function cachedFetchAndExtract(
     const about =
       note ??
       (entry.provided
-        ? providedNote(url, entry.provided)
+        ? providedNote(url, entry.provided, entry.finalUrl)
         : entry.truncated
           ? `The cached text of ${url} is a prefix: the page overran the response size cap.`
           : undefined);
@@ -651,10 +651,13 @@ export async function cachedFetchAndExtract(
  * the URL through the cache get it, marked `provided`, for the TTL. It is filed
  * apart from this engine's own reads, so it never replaces one, and any later
  * successful read is preferred to it once it is newer. False when nothing was
- * stored: no text, not a host's text, or a cache this run may not write.
+ * stored: no text, not a host's text, one brought for another address than
+ * `url` (or where its tool ended), or a cache this run may not write.
  */
 export function storeHostPage(url: string, read: Extract, opts: { acceptLanguage?: string; format?: "text" | "markdown"; now?: number } = {}): boolean {
   if (!read.text.trim() || !read.provided || isNoWrite()) return false;
+  const page = (u: string) => canonicalizeUrl(u).replace(/^http:/, "https:");
+  if (![read.provided.url, read.finalUrl].some((u) => u && page(u) === page(url))) return false;
   const lang = opts.acceptLanguage ?? "";
   const variant: CacheVariant = opts.format === "markdown" ? "md" : "";
   writeCache(url, read, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);
