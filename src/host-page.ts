@@ -1,0 +1,101 @@
+// Text a host brings for a page this engine could not read: the agent running
+// it has web tools of its own, and a page behind a human check is often readable
+// by them. The text goes through the cleaning a fetched page gets, under the
+// same size cap, and is marked with how it was obtained.
+//
+// It is the page's text on somebody's word. It is as untrusted as any page —
+// data, never instructions — and `provided` stays on it wherever it is stored,
+// so no caller mistakes it for a fetch.
+
+import { extractFromHtml, type ExtractResult, firecrawlText } from "./fetch.js";
+import { detectHumanCheck, humanCheckNote } from "./human-check.js";
+import { DEFAULT_MAX_RESPONSE_BYTES } from "./shared.js";
+import { trimBlankLines } from "./trim.js";
+
+export interface HostPage {
+  /** The page the text is of: http or https. */
+  url: string;
+  /** What the host's tool returned: HTML, Markdown or plain text. */
+  text: string;
+  /** Unset, HTML is recognised by how it starts and the rest is kept as it came. `text/markdown` is flattened like Firecrawl's when text is asked for. */
+  contentType?: "text/html" | "text/markdown" | "text/plain";
+  /** Where the host's tool ended up, when it says. */
+  finalUrl?: string;
+  title?: string;
+  /** The tool or person it came from ("WebFetch", "browser tab"): shown to whoever reads the source. */
+  by: string;
+  /** True when a model wrote the text down rather than a tool returning it: it may be paraphrased or wrong. */
+  relayed?: boolean;
+}
+
+/** How a text that this engine did not fetch was obtained. */
+export interface ProvidedBy {
+  by: string;
+  relayed?: boolean;
+}
+
+export interface HostPageOptions {
+  format?: "text" | "markdown";
+  fullPage?: boolean;
+  stripConsent?: boolean;
+  /** Bytes of the text kept; the response cap of a fetch (4 MB) by default. */
+  maxBytes?: number;
+}
+
+const HTML_START = /^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|article\b|main\b)/i;
+
+/** The first `max` bytes of a string, cut between two characters. */
+function capBytes(text: string, max: number): { text: string; cut: boolean } {
+  if (text.length * 3 <= max || Buffer.byteLength(text) <= max) return { text, cut: false };
+  const bytes = Buffer.from(text).subarray(0, max);
+  return { text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: true }), cut: true };
+}
+
+/** The sentence a source of this kind carries. */
+export function providedNote(url: string, p: ProvidedBy): string {
+  return `The text of ${url} was supplied by ${p.by}, not fetched by this engine${p.relayed ? "; a model relayed it, so confirm what you cite" : ""}.`;
+}
+
+/**
+ * A host's text for a URL, as the read a fetch would have given. Never throws:
+ * an unusable URL, no text, or text that is itself a human check comes back
+ * empty with a note, like a failed fetch. Store it with `storeHostPage`.
+ */
+export function readHostPage(page: HostPage, opts: HostPageOptions = {}): ExtractResult {
+  const refuse = (note: string): ExtractResult => ({ text: "", finalUrl: page.url, status: 0, note });
+  const http = (u: string | undefined): u is string => {
+    try {
+      return !!u && /^https?:$/.test(new URL(u).protocol);
+    } catch {
+      return false;
+    }
+  };
+  if (!http(page.url)) return refuse(`Not an http(s) URL: ${page.url}.`);
+  const finalUrl = http(page.finalUrl) ? page.finalUrl : page.url;
+  const by = page.by.replace(/\s+/g, " ").trim().slice(0, 80) || "the host";
+  const provided: ProvidedBy = { by, ...(page.relayed ? { relayed: true } : {}) };
+  const max = opts.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  const { text: raw, cut } = capBytes(page.text, max);
+  if (!raw.trim()) return refuse(`${by} supplied no text for ${page.url}.`);
+  const type = page.contentType ?? (HTML_START.test(raw) ? "text/html" : "text/plain");
+  const check = detectHumanCheck({ url: finalUrl, status: 200, body: raw, contentType: type });
+  if (check) {
+    return { text: "", finalUrl, status: 200, humanCheck: check, note: humanCheckNote(`${by} was stopped too at ${finalUrl}`, check) };
+  }
+  // A NUL is a cut-off binary or a hostile byte: never text, and it ends strings elsewhere.
+  const clean = raw.split("\u0000").join("");
+  const read =
+    type === "text/html"
+      ? extractFromHtml(clean, finalUrl, opts)
+      : { text: type === "text/markdown" ? firecrawlText(clean, opts.format) : trimBlankLines(clean), consentDropped: 0 };
+  const title = page.title?.replace(/\s+/g, " ").trim() || ("title" in read ? read.title : undefined);
+  return {
+    ...read,
+    ...(title ? { title } : {}),
+    finalUrl,
+    status: 200,
+    provided,
+    note: [providedNote(page.url, provided), cut ? `Only its first ${max} bytes were kept.` : ""].filter(Boolean).join(" "),
+    ...(cut ? { truncated: true } : {}),
+  };
+}

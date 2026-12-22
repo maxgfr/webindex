@@ -94,13 +94,42 @@ const datadome: Rule = (h) => {
   return out;
 };
 
+/**
+ * The interstitial's title, which its script translates once the page runs —
+ * the whole of it: "Just a moment with the author" is an article.
+ */
+const CF_TITLES = new Set(
+  [
+    "just a moment",
+    "un instant",
+    "nur einen moment",
+    "einen moment",
+    "un momento",
+    "um momento",
+    "een moment geduld",
+    "ett ogonblick",
+    "один момент",
+    "bir dakika lutfen",
+    "しばらくお待ちください",
+    "请稍候",
+    "請稍候",
+    "잠시만 기다리십시오",
+    "tunggu sebentar",
+  ].map(norm),
+);
+/** With its ellipsis it is the template's own title; without, an article may have it too, so only on a page with little text. */
+const isCfTitle = (title: string, text: string): boolean => {
+  const bare = title.replace(/\s*(?:\.{3}|…)$/, "");
+  return CF_TITLES.has(bare) && (bare !== title || text.length < PHRASE_TEXT_MAX);
+};
+
 /** The interstitial's challenge flow: `/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1`, `…/orchestrate/jsch/v1`. */
 const CF_ORCHESTRATE = /\/cdn-cgi\/challenge-platform\/(?:h\/[a-z]\/)?orchestrate\//;
 
 const cloudflare: Rule = (h) => {
   const out: Evidence[] = [];
   const t = h.title.trim();
-  add(out, t.includes("just a moment") || t.startsWith("un instant") || t.includes("attention required! | cloudflare"), {
+  add(out, isCfTitle(t, h.text) || t.includes("attention required! | cloudflare"), {
     signal: `title "${h.title.trim()}"`,
     interstitial: true,
   });

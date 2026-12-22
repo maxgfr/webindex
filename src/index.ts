@@ -130,6 +130,12 @@ export * from "./rank.js";
 // prose-outweighs-wall override, and the near-empty floor. Pure.
 export * from "./walls.js";
 
+// ── Human checks: who stopped a read, and the text a host brings instead ────
+// detectHumanCheck tells a check from a page whatever its status; readHostPage
+// takes the page's text from the agent running this engine, cleaned and marked.
+export { detectHumanCheck, type HumanCheck, type HumanCheckInput, type HumanCheckVendor } from "./human-check.js";
+export { type HostPage, type HostPageOptions, type ProvidedBy, readHostPage } from "./host-page.js";
+
 // ── Is this URL worth citing, and where does its text live? ─────────────────
 // Whether a URL addresses a specific document or is a bare API endpoint, and
 // how to turn a landing page into the readable version of the same work.

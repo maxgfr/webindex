@@ -38,13 +38,16 @@ import { extractDocument, docFormatForUrl, docFormatForContentType, sniffDocumen
 import { type FirecrawlScrape, firecrawlRole, scrapeViaFirecrawl } from "./firecrawl.js";
 import { dropSkipChrome, markdownToText } from "./markdown-text.js";
 import { githubRawUrl } from "./forge-host.js";
+import { challengeHeader, detectHumanCheck, type HumanCheck, type HumanCheckVendor, humanCheckNote } from "./human-check.js";
+import type { ProvidedBy } from "./host-page.js";
 import { knownVideo, transcribeVideo, transcriptMarkdown } from "./video.js";
 // Only the mode is read here; the browser itself (src/browser/read.ts) is
 // imported inside the rung, so nothing of it loads unless a page needs it.
 import { type BrowserFetchMode, browserFetchModeFor, type HumanHandoff, type HumanOutcome, humanWall, worthRendering } from "./browser/mode.js";
 import { challengePage, looksLikeJunkExtraction, readFellShort } from "./junk.js";
 import { challengeUrl, usefulChars } from "./walls.js";
-import { REDIRECT_STATUS } from "./shared.js";
+import { DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
+import { trimBlankLines } from "./trim.js";
 
 export { challengePage, looksLikeJunkExtraction, readFellShort };
 
@@ -153,6 +156,8 @@ export interface HttpResult {
    * is 0 as for a failure, yet nothing failed to answer.
    */
   redirectFailed?: boolean;
+  /** The vendor whose response header says this is a human check, not the page (challengeHeader). */
+  challengedBy?: { by: HumanCheckVendor; signal: string };
 }
 
 /**
@@ -276,9 +281,6 @@ async function readMeasuredBody(res: Response, max: number): Promise<{ bytes: Bu
   const bytes = read.subarray(0, max);
   return { bytes, bytesRead: bytes.length, truncated: read.length > max };
 }
-
-/** The body cap for a text or JSON response. PDFs and office documents get their own, larger one. */
-const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 /** A response whose content-type names a PDF or an office document — a body only an extractor can read. */
 function isBinaryDocument(contentType: string): boolean {
@@ -457,6 +459,7 @@ export async function httpGet(
           : { response: await fetch(url, init) };
       if ("failure" in requested) return requested.failure;
       const res = requested.response;
+      const challengedBy = challengeHeader(res.headers);
       const meta = {
         contentType: res.headers.get("content-type") ?? "",
         url: res.url || url,
@@ -464,6 +467,7 @@ export async function httpGet(
         lastModified: res.headers.get("last-modified") ?? undefined,
         rateLimited: detectRateLimited(res.status, res.headers),
         retryAfterMs: parseRetryAfter(res.headers, Number.POSITIVE_INFINITY),
+        ...(challengedBy ? { challengedBy } : {}),
       };
       const mime = mimeOf(meta.contentType);
       const filename = dispositionFilename(res.headers.get("content-disposition"));
@@ -500,7 +504,8 @@ export async function httpGet(
       // page, a rate limiter's HTML), which used to be downloaded in full — up
       // to the document cap — only to be dropped during the back-off. The last
       // attempt's body is still read below: that one is the answer.
-      const wait = RETRY_STATUS.has(res.status) && attempt < attempts - 1 ? retryDelayMs(meta.retryAfterMs) : undefined;
+      // A human check answers the same however often it is asked: not retried.
+      const wait = RETRY_STATUS.has(res.status) && attempt < attempts - 1 && !challengedBy ? retryDelayMs(meta.retryAfterMs) : undefined;
       if (wait !== undefined) {
         await res.body?.cancel();
         last = { ok: false, status: res.status, body: "", bytesRead: 0, truncated: false, ...meta };
@@ -1306,6 +1311,14 @@ export interface ExtractResult {
   finalUrl: string;
   status: number;
   extractor?: ExtractorId;
+  /**
+   * The read was stopped by a human check (Cloudflare, DataDome, a CAPTCHA…):
+   * `text` is empty, and that says nothing about the page. Set whatever the
+   * status, which is the check's.
+   */
+  humanCheck?: HumanCheck;
+  /** The text was brought by the host (readHostPage), not fetched by this engine. */
+  provided?: ProvidedBy;
   /** Document type detected from the URL or response, independent of converter. */
   documentType?: "pdf" | "doc" | "video";
   canonical?: string; // the url the page declares for itself (rel=canonical / og:url)
@@ -1603,6 +1616,8 @@ function firecrawlPage(url: string, data: FirecrawlScrape, format: FetchOptions[
   if ((data.statusCode ?? 200) >= 400) return undefined;
   const text = firecrawlText(data.markdown, format);
   if (!text.trim()) return undefined;
+  // Its browser was stopped where ours may be: the built-in read says by whom.
+  if (detectHumanCheck({ url: data.finalUrl || url, status: 200, body: text, contentType: "text/markdown" })) return undefined;
   return { text, title: data.title, finalUrl: data.finalUrl || url, status: data.statusCode ?? 200, extractor: "firecrawl" };
 }
 
@@ -1700,7 +1715,8 @@ async function readNatively(
   // it, whatever the UA; asking again at once would be ducking the limit.
   const toldToWait = (res.retryAfterMs ?? 0) > RETRY_AFTER_CAP_MS;
   let asBrowser = brand().defaultUa !== "contact";
-  if (!res.ok && !toldToWait && !asBrowser && (res.status === 403 || res.status === 429)) {
+  // Never for a human check: another User-Agent there would be a disguise.
+  if (!res.ok && !toldToWait && !asBrowser && (res.status === 403 || res.status === 429) && !detectHumanCheck(res)) {
     res = await httpGet(url, { ...fetchOpts, userAgent: browserUa(), acceptLanguage: opts.acceptLanguage ?? "en-US,en;q=0.9" });
     asBrowser = true;
   }
@@ -1720,9 +1736,24 @@ async function readNatively(
   }
   // Whatever its status — Apple's verify-human page is a 200 — a read that
   // ended on a challenge did not reach the page: its text is the challenge's.
-  if (challengeUrl(res.url)) {
+  // So does one whose answer IS the check: a 403 or a 200, or an empty 202.
+  const check = detectHumanCheck(res);
+  if (check) {
     seen.page = true;
-    return { text: "", finalUrl: res.url, status: res.status, note: `Could not read ${url}: it was redirected to an anti-bot challenge (${res.url}).` };
+    const lead = challengeUrl(res.url)
+      ? `Could not read ${url}: it was redirected to an anti-bot challenge (${res.url})`
+      : res.ok
+        ? `Could not read ${url} (status ${res.status})`
+        : `Could not fetch ${url} (status ${res.status})`;
+    return {
+      text: "",
+      finalUrl: res.url,
+      status: res.status,
+      note: humanCheckNote(lead, check),
+      humanCheck: check,
+      ...(res.rateLimited ? { rateLimited: true } : {}),
+      ...(res.retryAfterMs !== undefined ? { retryAfterMs: res.retryAfterMs } : {}),
+    };
   }
   // 304 is a SUCCESS with no body: the caller sent validators and the origin
   // confirmed nothing changed. Reported as-is so a cache can serve what it
@@ -1908,30 +1939,6 @@ export function extractFromHtml(
     metaDescription: metaDescriptionOf(clean),
     ...(opts.keepHtml ? { html } : {}),
   };
-}
-
-/**
- * A plain-text body without the blank lines before its first line of text and
- * after its last — an RFC opens with four, the printed page's top margin.
- * Everything between, indentation and page breaks included, stays literal, and
- * so does the newline that ends the last line: that is a terminator, not a line.
- * Two scans, not a regex: a run of blank lines that ends in text is exactly
- * what makes an anchored whitespace regex retry from every position.
- */
-function trimBlankLines(s: string): string {
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 10) start = i + 1;
-    else if (c !== 32 && c !== 9 && c !== 13) break;
-  }
-  let end = s.length;
-  for (let i = s.length - 1; i >= start; i--) {
-    const c = s.charCodeAt(i);
-    if (c === 10) end = i + 1;
-    else if (c !== 32 && c !== 9 && c !== 13) break;
-  }
-  return start === 0 && end === s.length ? s : s.slice(start, end);
 }
 
 const HTML_TYPE_RE = /^(?:text\/html|application\/xhtml\+xml)$/;

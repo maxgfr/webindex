@@ -6,6 +6,7 @@ import { fetchAndExtract, looksLikePdfUrl, type ExtractorId } from "./fetch.js";
 import { docFormatForUrl } from "./doc.js";
 import { knownVideo } from "./video.js";
 import { firecrawlRole } from "./firecrawl.js";
+import { providedNote } from "./host-page.js";
 import { canonicalizeUrl, domainOf, fnv1a64 } from "./url.js";
 import { isNoWrite, writeFileAtomic } from "./no-write.js";
 import { openPrivateTmpDir } from "./private-dir.js";
@@ -166,7 +167,9 @@ const DOC_CACHE_NS = "doc" as const;
 // A video's transcript rung is only known after the ladder has run, exactly as
 // a PDF's is, so every transcript shares one namespace too.
 const VIDEO_CACHE_NS = "video" as const;
-type CacheNamespace = ExtractorId | typeof PDF_CACHE_NS | typeof DOC_CACHE_NS | typeof VIDEO_CACHE_NS;
+/** Text the host brought for a page (storeHostPage): apart from what this engine read itself, which it never replaces. */
+const HOST_CACHE_NS = "host" as const;
+type CacheNamespace = ExtractorId | typeof HOST_CACHE_NS | typeof PDF_CACHE_NS | typeof DOC_CACHE_NS | typeof VIDEO_CACHE_NS;
 
 async function currentExtractor(
   opts: { firecrawl?: string; fullPage?: boolean; browser?: BrowserFetchMode },
@@ -187,11 +190,11 @@ async function currentExtractor(
 // Keep reading those alongside the format namespaces so upgrading keeps both
 // online and offline caches usable.
 const DOCUMENT_NAMESPACES: CacheNamespace[] = [PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, "pdf-inspector", "pdftotext", "anydoc", "ocr"];
-const WRITTEN_NAMESPACES: CacheNamespace[] = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES];
-/** The variant `ns` files `variant` under: all of it for the built-in reader's namespaces, the format alone for Firecrawl's, nothing for a document's. */
+const WRITTEN_NAMESPACES: CacheNamespace[] = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES, HOST_CACHE_NS];
+/** The variant `ns` files `variant` under: all of it for the built-in reader's namespaces, the format alone for Firecrawl's and the host's, nothing for a document's. */
 function variantKey(ns: CacheNamespace, variant: CacheVariant): CacheVariant {
   if (ns === "native" || ns === "browser") return variant;
-  if (ns === "firecrawl") return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
+  if (ns === "firecrawl" || ns === HOST_CACHE_NS) return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
   return "";
 }
 
@@ -522,7 +525,13 @@ export async function cachedFetchAndExtract(
     // A note stored by an older engine is dropped for the reason writeCache
     // no longer stores one.
     const { note: _stored, browserTried: _tried, firecrawlTried: _rescued, ...rest } = entry;
-    const about = note ?? (entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : undefined);
+    const about =
+      note ??
+      (entry.provided
+        ? providedNote(url, entry.provided)
+        : entry.truncated
+          ? `The cached text of ${url} is a prefix: the page overran the response size cap.`
+          : undefined);
     return { ...rest, cached: true, ...(about ? { note: about } : {}) };
   };
 
@@ -562,6 +571,10 @@ export async function cachedFetchAndExtract(
   // is there, not to stop caching for the run.
   const hit = refresh ? undefined : lookup(url, lang, ns, variant, fallback, rescue);
   if (hit && isCacheFresh(hit, now)) return served(hit);
+  // Brought by the host because this engine was stopped at the page: asking the
+  // page again within the TTL would only meet the same check.
+  const given = refresh ? undefined : cacheReader(url, lang).entry(HOST_CACHE_NS, variant);
+  if (given && isCacheFresh(given, now) && given.cachedAt > (hit?.cachedAt ?? 0)) return served(given);
 
   // Stale but revalidatable: ask the origin whether anything changed. A 304
   // answers with headers and no body, which is the entire point — the previous
@@ -588,7 +601,7 @@ export async function cachedFetchAndExtract(
     // themselves were refused) or a 2xx with nothing readable. A 5xx, a 429, a
     // 404 or a timeout would come back the same, and asking again doubled the
     // load on a struggling origin and the wait before the stale copy below.
-    if (probe.status !== 412 && !(probe.status >= 200 && probe.status < 300)) res = probe;
+    if (probe.humanCheck || (probe.status !== 412 && !(probe.status >= 200 && probe.status < 300))) res = probe;
   }
 
   const unconditional = res === undefined;
@@ -605,6 +618,21 @@ export async function cachedFetchAndExtract(
   const stale = hit ?? readAnyCopy(url, lang, variant);
   if (stale) return served(stale, `${url} returned ${res.status || "no response"}; served the cached copy from ${new Date(stale.cachedAt).toISOString()}.`);
   return res;
+}
+
+/**
+ * Keep a host's text (readHostPage) where a fetched page is kept: later reads of
+ * the URL through the cache get it, marked `provided`, for the TTL. It is filed
+ * apart from this engine's own reads, so it never replaces one, and any later
+ * successful read is preferred to it once it is newer. False when nothing was
+ * stored: no text, not a host's text, or a cache this run may not write.
+ */
+export function storeHostPage(url: string, read: Extract, opts: { acceptLanguage?: string; format?: "text" | "markdown"; now?: number } = {}): boolean {
+  if (!read.text.trim() || !read.provided || isNoWrite()) return false;
+  const lang = opts.acceptLanguage ?? "";
+  const variant: CacheVariant = opts.format === "markdown" ? "md" : "";
+  writeCache(url, read, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);
+  return cacheReader(url, lang).entry(HOST_CACHE_NS, variant)?.provided !== undefined;
 }
 
 // The entry a lookup made now may serve: its own namespace (or a document's),
