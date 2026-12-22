@@ -22,7 +22,7 @@ import {
   uncitedIds,
   unitTexts,
 } from "../src/cite.js";
-import { CPU_BUDGET_MS } from "./budget.js";
+import { CPU_BUDGET_MS, growth, LINEAR_GROWTH } from "./budget.js";
 
 const isSource = (t: string) => SOURCE_TOKEN.test(t);
 const texts = (units: ClaimUnit[]) => units.flatMap(unitTexts);
@@ -509,6 +509,15 @@ describe("citations that must not ground a claim", () => {
   });
 });
 
+describe("a bracket that closes far away", () => {
+  it("is looked for once, not once per line before it", () => {
+    const lines = (n: number) => `${"claim [\n".repeat(n)}]`;
+    expect(growth((n) => void citationTokensIn(lines(n), isSource), 25_000)).toBeLessThan(LINEAR_GROWTH);
+    expect(growth((n) => void extractNumerals(lines(n)), 25_000)).toBeLessThan(LINEAR_GROWTH);
+    expect(citationTokensIn(`${lines(3)} and [S1]`, isSource)).toEqual(["S1"]);
+  });
+});
+
 describe("figures as other scripts and countries write them", () => {
   it("reads full-width digits", () => {
     expect(extractNumerals("売上は１２３４円、前年比２５％増")).toEqual(["1234", "25"]);
@@ -540,6 +549,34 @@ describe("figures as other scripts and countries write them", () => {
     // Factors: none of their pairs is a figure the text states.
     expect(extractNumerals("3·5·7 units, 12·13·14 cm, 1.2·3 mm")).toEqual(["12", "13", "14", "1.2"]);
     expect(extractNumerals("see v.12 and 10.5.2")).toEqual(["12", "10.5"]);
+  });
+
+  it("reads a raised dot as a decimal point only where it can be nothing else", () => {
+    // A formula, a product, a hydrate: the dot joins two things.
+    expect(extractNumerals("Blue vitriol is CuSO4·5H2O")).toEqual([]);
+    expect(extractNumerals("Washing soda is Na2CO3·10H2O")).toEqual(["10"]);
+    expect(extractNumerals("6 = 2·3")).toEqual([]);
+    expect(extractNumerals("3·5 = 15")).toEqual(["15"]);
+    expect(extractNumerals("1·2 + 2·3 + 3·4 = 20")).toEqual(["20"]);
+    // A zero before it, a range or a percentage beside it: a figure, as medical journals print them.
+    expect(extractNumerals("relative risk 0·94")).toEqual(["0.94"]);
+    expect(extractNumerals("HR 3·5 (95% CI 2·1–4·8)")).toEqual(["3.5", "95", "2.1", "4.8"]);
+    expect(extractNumerals("12·3% of patients")).toEqual(["12.3"]);
+  });
+
+  it("does not ground a figure on a formula, nor lose one a formula holds", () => {
+    const held = (claim: string, source: string) => extractNumerals(claim).every((n) => extractNumerals(source).includes(n));
+    expect(held("The hazard ratio was 4.5", "Blue vitriol is CuSO4·5H2O")).toBe(false);
+    for (const source of ["CuSO₄·5H₂O", "CuSO4 · 5H2O"]) expect(held("CuSO4·5H2O", source)).toBe(true);
+  });
+
+  it("keeps an address, a German decimal and a year after a stop what they are", () => {
+    expect(extractNumerals("1.234,567 kg")).toEqual(["1234.567"]);
+    expect(extractNumerals("1,234,567 kg")).toEqual(["1234567"]);
+    expect(extractNumerals("192.168.100.200")).toEqual(["192.168", "100.200"]);
+    expect(extractNumerals("1.234.567.890")).toEqual(["1234567890"]);
+    expect(extractNumerals("updated in May .2024 edition")).toEqual(["2024"]);
+    expect(extractNumerals("p = .2024")).toEqual(["0.2024"]);
   });
 
   it("keeps two neighbouring figures apart when their separators differ", () => {

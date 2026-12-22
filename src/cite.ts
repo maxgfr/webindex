@@ -43,9 +43,12 @@ export const TOKEN_RE = /\[([^\]\n]+)\](?!\()/g;
 // took seconds, here and in every helper below.
 function* bracketTokens(text: string): Generator<{ index: number; end: number; inner: string }> {
   let i = text.indexOf("[");
+  // The next `]` and the next line end, each looked for again only once passed:
+  // lines of `[` that a far `]` closes read the rest of the text at every line.
+  let close = -1;
   let newline = -1;
   while (i >= 0) {
-    const close = text.indexOf("]", i + 1);
+    if (close < i) close = text.indexOf("]", i + 1);
     if (close < 0) return;
     if (newline < i) newline = (text.indexOf("\n", i) + 1 || text.length + 1) - 1;
     if (newline < close) {
@@ -625,13 +628,14 @@ export function uncitedIds(cited: Iterable<string>, known: Iterable<string>): st
  * figure of a million or more was misread.
  */
 export function normalizeNumeralText(text: string): string {
+  // Full-width digits, and the marks between them, as Japanese and Chinese
+  // text writes them. A full-width comma elsewhere is punctuation.
+  const narrow = text
+    .replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,")
+    .replace(/([０-９])．(?=[０-９])/g, "$1.")
+    .replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0));
   return (
-    text
-      // Full-width digits, and the marks between them, as Japanese and Chinese
-      // text writes them. A full-width comma elsewhere is punctuation.
-      .replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,")
-      .replace(/([０-９])．(?=[０-９])/g, "$1.")
-      .replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0))
+    raisedPoints(narrow)
       .replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1")
       // A figure or thin space and a typographic apostrophe group digits too,
       // but also stand between two figures: only before a group of three.
@@ -642,25 +646,68 @@ export function normalizeNumeralText(text: string): string {
       // ahead for its end from every group read a page of them again at each one.
       .replace(/(?<![\d.,])\d[\d.,]*/g, (run) => {
         const [, groups = "", decimals] = /^(\d{1,3}(?:\.\d{3})+)(,\d+)?[.,]*$/.exec(run) ?? [];
-        const says = decimals || groups.indexOf(".") !== groups.lastIndexOf(".");
-        return says ? groups.replace(/\./g, "") + run.slice(groups.length) : run;
+        // That comma is a decimal one whatever follows it: "1.234,567" is not 1234567.
+        if (decimals) return `${groups.replace(/\./g, "")}.${run.slice(groups.length + 1)}`;
+        return groups.indexOf(".") !== groups.lastIndexOf(".") && !isAddress(groups) ? groups.replace(/\./g, "") + run.slice(groups.length) : run;
       })
       // A run of groups, matched from the start of its digits (the lookbehind
       // keeps it linear on a long digit run). A plain space groups only after a
       // lead of one to three digits: "2019 150" is two figures, not 2019150.
-      .replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
+      // Nor do decimals lead one: "0.5 100" is two figures as well.
+      .replace(/(?<![\d.])\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
         // "2019 150 000": the year stands alone, and what follows it is a figure of its own.
         const year = /^(\d{4,}) (.*)$/s.exec(run);
         if (year) return `${year[1]} ${ungroup(year[2] as string)}`;
         return /^\d{4,}/.test(run) ? run.replace(/,/g, "") : ungroup(run);
       })
-      // The decimal point of the Lancet and of older British print, and one with
-      // nothing before it (p = .04). "2·10⁵" is a product, "v.12" and "10.5.2" are not decimals.
-      // Nor is "3·5·7", three factors, a 3.5 a claim could rest on.
-      .replace(/(?<![\d.\u00B7\u2219])(\d+)[\u00B7\u2219](?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))(?=\d+(?![\d\u00B7\u2219]|\.\d))/g, "$1.")
-      .replace(/(?<![\p{L}\p{N}_.)\]])\.(?=\d)/gu, "0.")
+      // A decimal point with nothing before it: "p = .04", "(.86)". A year after a word is one a full stop strayed in front of.
+      .replace(/(?<![\p{L}\p{N}_.)\]])(?<!\p{L}\s{1,3}(?=\.(?:19|20)\d\d(?!\d)))\.(?=\d)/gu, "0.")
       .replace(/(\d),(?=\d)/g, "$1.")
   );
+}
+
+// Four groups that all fit a byte are a network address, not a figure of billions.
+const isAddress = (groups: string): boolean => {
+  const parts = groups.split(".");
+  return parts.length === 4 && parts.every((p) => Number(p) <= 255);
+};
+
+// The decimal point of the Lancet and of older British print, "0·94". The same
+// sign multiplies ("6 = 2·3"), joins the parts of a formula ("CuSO4·5H2O") and
+// writes a power ("2·10⁵"), so a pair is read as a decimal only where it can be
+// nothing else: it starts with a zero, its second half does ("1·02"), a percent
+// sign follows, or it ends a range ("1·12–1·60"). A text that writes one such
+// pair writes its decimals that way, and the others are read alike.
+//
+// Never one of three factors ("3·5·7"), nor digits that end a word or a formula,
+// nor a side of a calculation, which a sign ("−0·94") or a power of ten
+// ("3·5 × 10⁹") does not make.
+const RAISED_PAIR =
+  /(?<![\p{L}\p{N}.\u00B7\u2219])(\d+)[\u00B7\u2219](?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))(\d+)(?![\d\u00B7\u2219]|\.\d)/gu;
+const CALCULATED_AFTER = /^\s{0,3}(?:[=+*\u00F7\u2212]|\u00D7(?!\s?10))/;
+const CALCULATED_BEFORE = /(?:[\d)]\s{0,3}[=+\u2212]|[*\u00D7\u00F7])\s{0,3}$/;
+const RANGE_AFTER = /^\s?\u2013\s?\d+[\u00B7\u2219]\d/;
+
+function raisedPoints(text: string): string {
+  if (!/\d[\u00B7\u2219]\d/.test(text)) return text;
+  let sure = false;
+  const pairs: { point: number }[] = [];
+  for (const m of text.matchAll(RAISED_PAIR)) {
+    const end = m.index + m[0].length;
+    const after = text.slice(end, end + 12);
+    if (CALCULATED_AFTER.test(after) || CALCULATED_BEFORE.test(text.slice(Math.max(0, m.index - 8), m.index))) continue;
+    const [, whole, decimals] = m as unknown as [string, string, string];
+    pairs.push({ point: m.index + whole.length });
+    sure ||= whole === "0" || /^0\d/.test(decimals) || /^\s?%/.test(after) || RANGE_AFTER.test(after);
+  }
+  if (!sure) return text;
+  let out = "";
+  let from = 0;
+  for (const { point } of pairs) {
+    out += `${text.slice(from, point)}.`;
+    from = point + 1;
+  }
+  return out + text.slice(from);
 }
 
 // The figures of a run of three-digit groups. One number keeps one separator, so
