@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.42.6](https://github.com/maxgfr/webindex/compare/v1.42.5...v1.42.6) (2026-12-22)
+
+
+### Bug Fixes
+
+* **browser:** do not ask for a keychain that this HOME does not have ([6d02bfb](https://github.com/maxgfr/webindex/commit/6d02bfbb59b634d673c9de27fb4d227019e074cd))
+
 ## [1.42.5](https://github.com/maxgfr/webindex/compare/v1.42.4...v1.42.5) (2026-12-21)
 
 
