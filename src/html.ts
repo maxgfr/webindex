@@ -275,6 +275,32 @@ export function balancedRegions(html: string, tag: string, isCandidate: (open: s
   return out;
 }
 
+const TAG_OPEN = /<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])/y;
+
+/**
+ * The names of the elements whose opening tag matches `attribute`, a global
+ * pattern for one attribute with the whitespace before it.
+ *
+ * Found from the attribute back to its tag: a page has thousands of tags and a
+ * dozen roles, and starting from the tags read every one of them to its end.
+ */
+export function elementsWith(html: string, attribute: RegExp): Set<string> {
+  const names = new Set<string>();
+  let last = 0;
+  for (const m of html.matchAll(attribute)) {
+    // Only back to the previous match: with no tag opening in between, this
+    // one is in the tag already looked at, or in none.
+    const open = html.slice(last, m.index).lastIndexOf("<");
+    const at = last + open;
+    last = m.index;
+    if (open < 0 || html.slice(at, m.index).includes(">")) continue;
+    TAG_OPEN.lastIndex = at;
+    const name = TAG_OPEN.exec(html)?.[1];
+    if (name) names.add(name.toLowerCase());
+  }
+  return names;
+}
+
 /**
  * Remove every element whose ARIA `role` is one of `roles`, content and all.
  *
@@ -287,8 +313,7 @@ export function balancedRegions(html: string, tag: string, isCandidate: (open: s
 export function dropLandmarks(html: string, roles: readonly string[]): string {
   const role = `\\srole\\s*=\\s*["']?(?:${roles.join("|")})(?=["'\\s/>])`;
   const hasRole = new RegExp(role, "i");
-  const names = new Set<string>();
-  for (const m of html.matchAll(new RegExp(`<([a-zA-Z][a-zA-Z0-9-]*)(?=[\\s/>])[^<>]*${role}`, "gi"))) names.add(m[1]!.toLowerCase());
+  const names = elementsWith(html, new RegExp(role, "gi"));
   if (!names.size) return html;
   const regions = [...names].flatMap((name) => balancedRegions(html, name, (open) => hasRole.test(open))).sort((a, b) => a.from - b.from);
   let out = "";
@@ -425,6 +450,52 @@ function countVisible(html: string, from: number, to: number): number {
   for (let i = from; i < to; i++) {
     const c = html.charCodeAt(i);
     if (c > 32) n++;
+  }
+  return n;
+}
+
+// What `\s` and trim() call whitespace.
+const isSpace = (c: number): boolean =>
+  c <= 32
+    ? c === 32 || (c >= 9 && c <= 13)
+    : c >= 160 &&
+      (c === 0xa0 ||
+        c === 0x1680 ||
+        (c >= 0x2000 && c <= 0x200a) ||
+        c === 0x2028 ||
+        c === 0x2029 ||
+        c === 0x202f ||
+        c === 0x205f ||
+        c === 0x3000 ||
+        c === 0xfeff);
+
+/**
+ * The length of `html` between two offsets with its whitespace collapsed and
+ * its ends trimmed, and its tags read as spaces when `tags` is set. Counted in
+ * place: a page is measured in thousands of pieces, and copying each one twice
+ * to read its length was a sixth of an extraction.
+ */
+export function collapsedLength(html: string, from = 0, to = html.length, tags = false): number {
+  let n = 0;
+  let gap = false;
+  for (let i = from; i < to; i++) {
+    const c = html.charCodeAt(i);
+    if (isSpace(c)) {
+      gap = true;
+      continue;
+    }
+    if (tags && c === 60) {
+      let j = i + 1;
+      while (j < to && html.charCodeAt(j) !== 60 && html.charCodeAt(j) !== 62) j++;
+      if (j < to && html.charCodeAt(j) === 62) {
+        gap = true;
+        i = j;
+        continue;
+      }
+    }
+    if (gap && n) n++;
+    gap = false;
+    n++;
   }
   return n;
 }

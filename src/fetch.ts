@@ -8,9 +8,11 @@ import {
   CHROME_ROLES,
   canonicalHref,
   closeTagRe,
+  collapsedLength,
   dropElements,
   dropLandmarks,
   dropLanguageSelectors,
+  elementsWith,
   firstElementText,
   HIDDEN_ELEMENTS,
   htmlAttributes,
@@ -930,11 +932,7 @@ function absoluteCanonical(href: string | undefined, base: string): string | und
 // common content containers.
 
 // Length of the text a reader would see: tags out, whitespace collapsed.
-const visibleLength = (h: string) =>
-  h
-    .replace(/<[^<>]*>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim().length;
+const visibleLength = (h: string) => collapsedLength(h, 0, h.length, true);
 
 // The ARIA landmark for the main region. Sphinx/Read the Docs, MediaWiki,
 // Discourse and many CMS themes mark it this way instead of with <main>.
@@ -943,7 +941,7 @@ const ROLE_MAIN = /\srole\s*=\s*["']?main(?=["'\s/>])/i;
 // Case-blind, as ROLE_MAIN and dropLandmarks already are: attribute names are
 // in HTML, so `<DIV ROLE="main">` found no tag to balance and the page fell
 // through to a weaker tier, sidebar and all.
-const ROLE_MAIN_TAG = /<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])[^<>]*\srole\s*=\s*["']?main(?=["'\s/>])/gi;
+const ROLE_MAIN_ANY = new RegExp(ROLE_MAIN.source, "gi");
 
 // Words in an id or class that mark a content container, and words that mark
 // the chrome around one. `entry-content` and `main-outlet` are content;
@@ -1050,7 +1048,7 @@ function textProfile(html: string): (from: number, to: number) => TextStats {
   let para = 0;
   let last = 0;
   for (const m of html.matchAll(LOOSE_TAG_RE)) {
-    const n = html.slice(last, m.index).replace(/\s+/g, " ").trim().length;
+    const n = collapsedLength(html, last, m.index);
     total += n;
     if (inA) linked += n;
     else if (inP) para += n;
@@ -1176,8 +1174,7 @@ function headlineProse(clean: string, stats: (from: number, to: number) => TextS
  */
 export function extractMainHtml(html: string): string {
   const clean = dropElements(html, ["script", "style", "template", "svg"]);
-  const roleMainTags = new Set(["main"]);
-  for (const m of clean.matchAll(ROLE_MAIN_TAG)) roleMainTags.add(m[1]!.toLowerCase());
+  const roleMainTags = new Set(["main", ...elementsWith(clean, ROLE_MAIN_ANY)]);
   const stats = textProfile(clean);
   // Strongest tier first; the first tier with a candidate decides.
   const tiers: { tags: string[]; isCandidate: (open: string) => boolean }[] = [
