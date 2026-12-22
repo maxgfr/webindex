@@ -12,6 +12,8 @@ import {
   collapsedLength,
   dropElements,
   dropHidden,
+  hiddenNote,
+  type HiddenText,
   dropInlineControls,
   dropLandmarks,
   dropLanguageSelectors,
@@ -1139,7 +1141,12 @@ const MIN_PROSE = 200;
  * own wrapper, not inside it). Prose here is text in <p>s and outside links,
  * which a row of cards — a heading, a time, a link — hardly has.
  */
-function headlineProse(clean: string, stats: (from: number, to: number) => TextStats, lists: readonly Region[], minProse: number): string | undefined {
+function headlineProse(
+  clean: string,
+  stats: (from: number, to: number) => TextStats,
+  lists: readonly Region[],
+  minProse: number,
+): { html: string; region: Region } | undefined {
   const firstAtOrAfter = (pos: number) => {
     let lo = 0;
     let hi = lists.length;
@@ -1191,7 +1198,7 @@ function headlineProse(clean: string, stats: (from: number, to: number) => TextS
     out += `${clean.slice(last, r.from)} `;
     last = r.to;
   }
-  return out + clean.slice(last, region.end);
+  return { html: out + clean.slice(last, region.end), region };
 }
 
 // The blocks whose prose is not the page's own: asides, forms, and what readers
@@ -1260,9 +1267,22 @@ function leavesMostOut(clean: string, kept: readonly Region[], stats: (from: num
  * does, those lists cut out, when there is enough of it.
  */
 export function extractMainHtml(html: string): string {
+  return mainContent(html).html;
+}
+
+/**
+ * extractMainHtml, with what that region held that the page does not show and
+ * nothing on it opens: left out, and counted.
+ */
+export function mainContent(html: string): { html: string; hidden: HiddenText } {
   const rendered = dropElements(html, ["script", "style", "template", "svg"]);
-  const clean = dropHidden(rendered);
-  const whole = clean === rendered ? html : clean;
+  const { html: clean, leftOut } = dropHidden(rendered);
+  // Only what the kept regions held: the rest of the page is left out whether it hides or not.
+  const from = (html: string, ...regions: { start: number; end: number }[]) => {
+    const held = leftOut.filter((x) => regions.some((r) => x.at >= r.start && x.at <= r.end));
+    return { html, hidden: { parts: held.length, chars: held.reduce((n, x) => n + x.chars, 0) } };
+  };
+  const whole = from(clean === rendered ? html : clean, { start: 0, end: clean.length });
   const roleMainTags = new Set(["main", ...elementsWith(clean, ROLE_MAIN_ANY)]);
   const stats = textProfile(clean);
   // Strongest tier first; the first tier with a candidate decides.
@@ -1306,7 +1326,7 @@ export function extractMainHtml(html: string): string {
     if (bestIsList) {
       const listProse = kept.reduce((n, r) => n + stats(r.start, r.end).prose, 0);
       const prose = headlineProse(clean, stats, outer.filter(linkList), Math.max(MIN_PROSE, listProse + 1));
-      if (prose !== undefined) return prose;
+      if (prose !== undefined) return from(prose.html, prose.region);
     }
     const keptLen = kept.reduce((n, r) => n + r.len, 0);
     // Size gate: a tiny region (short absolutely AND a small share of the page)
@@ -1314,8 +1334,8 @@ export function extractMainHtml(html: string): string {
     // page is only measured when the region is short enough for it to matter.
     if (keptLen < 500 && keptLen < visibleLength(clean) * 0.3) return whole;
     if (Number.isFinite(tier.most) && leavesMostOut(clean, kept, stats, tier.most)) return whole;
-    if (kept.length === 1) return clean.slice(best.start, best.end);
-    return kept.map((r) => `<div>${clean.slice(r.start, r.end)}</div>`).join("\n");
+    if (kept.length === 1) return from(clean.slice(best.start, best.end), best);
+    return from(kept.map((r) => `<div>${clean.slice(r.start, r.end)}</div>`).join("\n"), ...kept);
   }
   return whole;
 }
@@ -1386,6 +1406,12 @@ export type ExtractorId =
 export interface ExtractResult {
   text: string;
   consentDropped?: number;
+  /**
+   * Text the page hides from its readers and that nothing on it was seen to
+   * open, left out of `text`; the note says so too. Unset when there was none,
+   * and under `fullPage`, which keeps it.
+   */
+  hiddenDropped?: HiddenText;
   title?: string;
   note?: string;
   finalUrl: string;
@@ -2047,6 +2073,7 @@ async function readNatively(
     : {
         text: dropTagCharacters(trimBlankLines(body)),
         consentDropped: 0,
+        hiddenDropped: undefined,
         title: undefined,
         canonical: undefined,
         metaDescription: undefined,
@@ -2066,13 +2093,14 @@ async function readNatively(
       : undefined;
   const paid = extracted.paywalled && extracted.text ? paidNote(url) : undefined;
   const led = isHtml && door ? `${url} led to a sign-in page (${res.url}): this is that page's text, not the one asked for.` : undefined;
-  const { paywalled, ...read } = extracted;
+  const { paywalled, hiddenDropped, ...read } = extracted;
   return {
     ...read,
     ...(paywalled ? { paywalled } : {}),
+    ...(hiddenDropped ? { hiddenDropped } : {}),
     finalUrl: res.url,
     status: res.status,
-    note: [firecrawlNote, notDocument, cut, blank, led, paid].filter(Boolean).join(" ") || undefined,
+    note: [firecrawlNote, notDocument, cut, blank, led, paid, hiddenNote(hiddenDropped)].filter(Boolean).join(" ") || undefined,
     ...(led ? { obstacle: door } : {}),
     ...(res.truncated ? { truncated: true } : {}),
     ...validators,
@@ -2091,9 +2119,9 @@ export function extractFromHtml(
   html: string,
   finalUrl: string,
   opts: { format?: "text" | "markdown"; fullPage?: boolean; stripConsent?: boolean; keepHtml?: boolean } = {},
-): Pick<ExtractResult, "text" | "consentDropped" | "title" | "canonical" | "metaDescription" | "html" | "paywalled"> {
+): Pick<ExtractResult, "text" | "consentDropped" | "hiddenDropped" | "title" | "canonical" | "metaDescription" | "html" | "paywalled"> {
   const markdown = opts.format === "markdown";
-  const main = opts.fullPage ? html : extractMainHtml(html);
+  const { html: main, hidden } = opts.fullPage ? { html, hidden: undefined } : mainContent(html);
   // The base is read off the whole page: its <base href> sits in the <head>
   // that main-content isolation has just cut away. It is applied once — with
   // fullPage, or when isolation keeps the whole document, the <base> is still
@@ -2108,6 +2136,7 @@ export function extractFromHtml(
   return {
     text: dropTagCharacters(consent.text),
     consentDropped: consent.dropped,
+    ...(hidden?.parts ? { hiddenDropped: hidden } : {}),
     title: title && dropTagCharacters(title),
     canonical: absoluteCanonical(canonicalHref(clean), finalUrl),
     metaDescription: description && dropTagCharacters(description),
@@ -2115,6 +2144,8 @@ export function extractFromHtml(
     ...(opts.keepHtml ? { html } : {}),
   };
 }
+
+export type { HiddenText } from "./html.js";
 
 const HTML_TYPE_RE = /^(?:text\/html|application\/xhtml\+xml)$/;
 

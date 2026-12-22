@@ -649,7 +649,8 @@ const HANDLERS: Record<Action, (ctx: Ctx) => Promise<Out>> = {
           : "(no readable text on this page: take a snapshot, or read one element with a ref or a selector)";
     const lines = [`url: ${r.url}`, `title: ${r.title}`, ...(note ? [`note: ${note}`] : []), "", body];
     if (r.truncated) lines.push(`… [truncated at ${max} of ${r.chars} characters: ${follow(ctx).textMore}]`);
-    return { json: note ? { ...r, note } : r, text: lines.join("\n") };
+    if (r.note) lines.push(`[${r.note}]`);
+    return { json: note ? { ...r, note: [note, r.note].filter(Boolean).join(" ") } : r, text: lines.join("\n") };
   },
 
   async click(ctx) {

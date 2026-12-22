@@ -333,6 +333,15 @@ describe("extract", () => {
     expect(result).toMatchObject({ fullPage, consentDropped: fullPage ? 0 : 2 });
   });
 
+  it("counts the hidden text it leaves out, and says so", async () => {
+    const f = join(dir, "hidden.html");
+    writeFileSync(f, articlePage("<p hidden>Not shown.</p>"));
+    expect(await run(["extract", f, "--json"])).toBe(0);
+    expect(JSON.parse(stdout())).toMatchObject({ hiddenDropped: { parts: 1, chars: 9 }, note: expect.stringContaining("Left out 1 hidden part") });
+    expect(await run(["extract", f])).toBe(0);
+    expect(stderr()).toContain("Left out 1 hidden part of the page (9 characters)");
+  });
+
   it("writes Markdown with --format markdown, isolated and consent-filtered like text", async () => {
     const f = join(dir, "page.html");
     const extra = '<p>See <a href="https://x.test/ref">the reference</a> and run <code>npm i</code>.</p><p>Accept all cookies</p>';

@@ -36,6 +36,7 @@
 import { type HumanAnswer, humanAskMode, humanAskTimeoutMs } from "../ask.js";
 import { brand, envInt, envName } from "../brand.js";
 import { type ExtractResult, extractFromHtml } from "../fetch.js";
+import { hiddenNote } from "../html.js";
 import { type CdpHandler, isSessionGone } from "./cdp.js";
 import { type Challenge, detectChallenge } from "./challenge.js";
 import { asksForAHuman } from "../human-check.js";
@@ -288,7 +289,9 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
       );
       const finalUrl = typeof got.result?.value?.url === "string" ? got.result.value.url : nav.url;
       const html = typeof got.result?.value?.html === "string" ? got.result.value.html : "";
-      return { ...extractFromHtml(html, finalUrl, opts), finalUrl, status: statusNow(), extractor: "browser" };
+      const read = extractFromHtml(html, finalUrl, opts);
+      const note = hiddenNote(read.hiddenDropped);
+      return { ...read, finalUrl, status: statusNow(), extractor: "browser", ...(note ? { note } : {}) };
     };
     const challenge = await detectChallenge(session);
     const first = await take();

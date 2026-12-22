@@ -7,6 +7,7 @@ import { docFormatForUrl } from "./doc.js";
 import { knownVideo } from "./video.js";
 import { firecrawlRole } from "./firecrawl.js";
 import { providedNote } from "./host-page.js";
+import { hiddenNote } from "./html.js";
 import { paidNote } from "./obstacle.js";
 import { canonicalizeUrl, domainOf, fnv1a64 } from "./url.js";
 import { isNoWrite, writeFileAtomic } from "./no-write.js";
@@ -531,6 +532,7 @@ export async function cachedFetchAndExtract(
       entry.provided && providedNote(url, entry.provided, entry.finalUrl),
       entry.truncated && `The cached text of ${url} is a prefix: the page overran the response size cap.`,
       entry.paywalled && paidNote(url),
+      hiddenNote(entry.hiddenDropped),
     ]
       .filter(Boolean)
       .join(" ");

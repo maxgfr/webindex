@@ -46,7 +46,17 @@ import { ANYDOC_SPEC, PDF_INSPECTOR_SPEC } from "./pdf/exec.js";
 import { enginesFromEnv } from "./pdf/ladder.js";
 import { npxCacheState } from "./pdf/npx.js";
 import { have } from "./exec.js";
-import { type ExtractResult, extractMainHtml, fetchAndExtract, htmlToText, httpGet, httpJson, looksLikePdfUrl, stripConsentBoilerplate } from "./fetch.js";
+import {
+  type ExtractResult,
+  fetchAndExtract,
+  type HiddenText,
+  htmlToText,
+  httpGet,
+  httpJson,
+  looksLikePdfUrl,
+  mainContent,
+  stripConsentBoilerplate,
+} from "./fetch.js";
 import { firecrawlBase, firecrawlEngine, type FirecrawlEngine, firecrawlIsExplicit, probeFirecrawl } from "./firecrawl.js";
 import {
   embedModel,
@@ -82,7 +92,7 @@ import { fetchRobots, isAllowed } from "./robots.js";
 import { discoverFeeds, fetchFeed, fetchSitemap, parseFeed } from "./feed.js";
 import { pageMetadata } from "./structured.js";
 import { type RepoRef, resolveRepo } from "./repo.js";
-import { dropTagCharacters } from "./html.js";
+import { dropTagCharacters, hiddenNote } from "./html.js";
 import { apiBase, type ForgeKind, forgeAuthHeaders, forgeRef, listReleases, listTags, repoFactsResult, searchIssues } from "./forge.js";
 import { configuredForgeHosts, normalizeForgeHost } from "./forge-host.js";
 import { type RegistryKind, resolvePackageResult, splitRegistryPrefix } from "./registry.js";
@@ -873,7 +883,7 @@ async function extractLocal(
   fullPage = false,
   given?: Buffer,
   format: "text" | "markdown" = "text",
-): Promise<{ text: string; extractor: string; reason?: string; consentDropped: number }> {
+): Promise<{ text: string; extractor: string; reason?: string; consentDropped: number; hiddenDropped?: HiddenText }> {
   let bytes: Buffer;
   try {
     bytes = given ?? readFileSync(path);
@@ -908,12 +918,17 @@ async function extractLocal(
   if (raw.slice(0, 1024).includes("\u0000")) return { text: "", extractor: "none", reason: "binary data, not a text document", consentDropped: 0 };
   const looksHtml = !explicitText && ([".html", ".htm", ".xhtml"].includes(extension) || /^\s*<(?:!doctype\s+html|html|head|body)\b/i.test(raw));
   const markdown = format === "markdown";
-  const main = looksHtml && !fullPage ? extractMainHtml(raw) : raw;
+  const { html: main, hidden } = looksHtml && !fullPage ? mainContent(raw) : { html: raw, hidden: undefined };
   // A file has no address of its own to resolve against — only the <base href>
   // a saved page may carry, and only when that one is absolute.
   const text = !looksHtml ? raw : markdown ? markdownAgainst(main, documentBaseUrl(raw), fullPage) : htmlToText(main, { fullPage });
   const consent = looksHtml && !fullPage ? stripConsentBoilerplate(text, { markdown }) : { text, dropped: 0 };
-  return { text: dropTagCharacters(consent.text), extractor: looksHtml ? "native" : "plain", consentDropped: consent.dropped };
+  return {
+    text: dropTagCharacters(consent.text),
+    extractor: looksHtml ? "native" : "plain",
+    consentDropped: consent.dropped,
+    ...(hidden?.parts ? { hiddenDropped: hidden } : {}),
+  };
 }
 
 /**
@@ -1930,7 +1945,8 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
       if (name === "webindex_extract") {
         const r = await extractLocal(localPath(String(args.path ?? "")), args.fullPage === true, undefined, args.format === "markdown" ? "markdown" : "text");
         if (!r.text) throw new ToolError(`Nothing readable in that file${r.reason ? ` — ${r.reason}` : ""}.`);
-        return { text: `${r.text}\n\n---\nextractor: ${r.extractor}` };
+        const note = hiddenNote(r.hiddenDropped);
+        return { text: `${r.text}\n\n---\n${note ? `note: ${note}\n` : ""}extractor: ${r.extractor}` };
       }
       if (name === "webindex_rank") {
         const question = String(args.question ?? "").trim();
@@ -2392,6 +2408,7 @@ async function dispatch(argv: string[]): Promise<void> {
       text: r.text,
       fullPage,
       consentDropped: r.consentDropped ?? 0,
+      ...(r.hiddenDropped ? { hiddenDropped: r.hiddenDropped } : {}),
       ...(r.harness ? { harness: r.harness, relayed: r.relayed === true } : {}),
     });
     if (urls.length > 1) {
@@ -2422,16 +2439,28 @@ async function dispatch(argv: string[]): Promise<void> {
     // `-` reads stdin, so another tool's output can be extracted without a
     // temp file; its bytes are routed by what they are, having no name.
     const r = await extractLocal(path, fullPage, path === "-" ? readStdin(EXTRACT_USAGE) : undefined, format);
+    const note = hiddenNote(r.hiddenDropped);
     if (argBool(args, "json")) {
       process.stdout.write(
         JSON.stringify(
-          { file: basename(path), extractor: r.extractor, chars: r.text.length, reason: r.reason, text: r.text, fullPage, consentDropped: r.consentDropped },
+          {
+            file: basename(path),
+            extractor: r.extractor,
+            chars: r.text.length,
+            reason: r.reason,
+            text: r.text,
+            fullPage,
+            consentDropped: r.consentDropped,
+            ...(r.hiddenDropped ? { hiddenDropped: r.hiddenDropped } : {}),
+            ...(note ? { note } : {}),
+          },
           null,
           2,
         ) + "\n",
       );
     } else if (r.text) {
       process.stdout.write(r.text + "\n");
+      if (note) process.stderr.write(`  ${note}\n`);
     }
     if (!r.text) fail(`nothing readable in ${path}${r.reason ? ` — ${r.reason}` : ""}`);
     return;

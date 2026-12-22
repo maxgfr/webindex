@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { envName } from "./brand.js";
 import { offlineRefusal } from "./cache-mode.js";
-import { extractMainHtml, htmlToText } from "./fetch.js";
+import { htmlToText, mainContent } from "./fetch.js";
+import { hiddenNote } from "./html.js";
 import { runWithInput } from "./pdf/exec.js";
 import { looksLikeWall, MIN_USEFUL_CHARS, usefulChars } from "./walls.js";
 
@@ -389,8 +390,11 @@ export interface HarnessRead {
 }
 
 // A fetch tool's raw output may be the page's HTML: read it the way a fetched page is read.
-function asText(raw: string): string {
-  return /^\s*<(?:!doctype|html|head|body)\b/i.test(raw) ? htmlToText(extractMainHtml(raw)) : raw;
+function asText(raw: string): { text: string; note?: string } {
+  if (!/^\s*<(?:!doctype|html|head|body)\b/i.test(raw)) return { text: raw };
+  const { html, hidden } = mainContent(raw);
+  const note = hiddenNote(hidden);
+  return { text: htmlToText(html), ...(note ? { note } : {}) };
 }
 
 /** Ask one harness to read `url`. Never throws. */
@@ -400,13 +404,14 @@ export async function readVia(h: HarnessName, url: string, opts: { timeoutMs?: n
   const raw = r.fetched.get(url) ?? [...r.fetched.values()][0];
   const obj = firstJsonObject(r.answer) as { status?: string; title?: string; text?: string } | undefined;
   if (raw?.trim()) {
+    const page = asText(raw);
     return {
       harness: h,
       status: "read",
       ...(obj?.title ? { title: obj.title } : {}),
-      text: asText(raw),
+      text: page.text,
       relayed: false,
-      note: `Read ${url} via ${h}'s own fetch tool.`,
+      note: [`Read ${url} via ${h}'s own fetch tool.`, page.note].filter(Boolean).join(" "),
     };
   }
   if (obj?.status !== "read" || !obj.text?.trim()) return { harness: h, status: "blocked", relayed: true, note: `${h} could not read ${url} either.` };

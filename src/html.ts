@@ -381,14 +381,60 @@ function saysHidden(tag: string): boolean {
   return HIDDEN_ATTR.test(tag.replace(/"[^"]*"|'[^']*'/g, '""')) && !/\shidden\s*=\s*["']?until-found/i.test(tag);
 }
 
+// A handler written on an element: `onclick="document.getElementById('more')…"`.
+const HANDLER = /\son[a-z]+\s*=/i;
+const HANDLER_NAMES = /(["'`])#?([\w:-]{1,100})\1/g;
+/** The title of what comes under it: a question, a term, a section's heading. */
+const TITLES: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "dt"]);
+// How a class says which one of a set is on screen, alone or at the end of a name ("tab--active").
+const STATE_CLASS =
+  /(?:^|[-_])(?:active|inactive|current|selected|open|opened|closed|collapsed|expanded|show|shown|visible|invisible|hidden|hide|first|last|next|prev)$/i;
+
+/**
+ * What the elements of one set share: their name and their classes, but for the
+ * one that says which is on screen. Undefined without a class: two paragraphs
+ * are no set.
+ */
+function kindOf(tag: string): string | undefined {
+  const names = (htmlAttributes(tag).get("class") ?? "").split(/\s+/).filter((c) => c && !STATE_CLASS.test(c));
+  return names.length ? `${tagName(tag)} ${names.sort().join(" ")}` : undefined;
+}
+
+/** Text of a page its readers are not shown, and that was left out of what was read. */
+export interface HiddenText {
+  parts: number;
+  /** Characters of them all, whitespace apart. */
+  chars: number;
+}
+
+/** What a read that left hidden text out says of it. */
+export const hiddenNote = (hidden: HiddenText | undefined): string | undefined =>
+  hidden?.parts
+    ? `Left out ${hidden.parts} hidden part${hidden.parts === 1 ? "" : "s"} of the page (${hidden.chars} characters) that nothing on it was seen to open; a full-page read keeps ${hidden.parts === 1 ? "it" : "them"}.`
+    : undefined;
+
+/** A hidden element that was left out: where, in what is left of the page, and how much text it held. */
+export interface LeftOut {
+  at: number;
+  chars: number;
+}
+
 /**
  * Remove every element the page says it does not show: `hidden`, or
  * `display:none` in its own `style`. A reader never sees that text, and an
  * agent given it cannot tell: error messages waiting for an error, a modal's
  * form, and whatever somebody wanted the agent alone to read.
  *
- * Kept, because readers do get to it or because it is all there is:
- * - a panel something on the page opens by its id: a tab, an accordion, a note;
+ * What is removed is counted (`leftOut`), so that a reader is told: whether a
+ * script would have shown a part cannot always be told from the page.
+ *
+ * Kept, because the page itself shows how a reader gets to it, or because it is
+ * all there is:
+ * - a panel something on the page opens by its id: a tab, an accordion, a note,
+ *   the rest of an article behind a button whose handler names it;
+ * - one of a set shown in turn: a tab's pane, a slide or a step beside one of
+ *   the same class that is on screen;
+ * - the answers of a FAQ: two or more alike, each the only thing under a title;
  * - an element holding MathML: Wikipedia shows an image of each formula and
  *   hides the only text of it;
  * - an element holding the page's own body, or most of its text;
@@ -402,8 +448,9 @@ function saysHidden(tag: string): boolean {
  *
  * One pass over the tags, and only on a page that hides something.
  */
-export function dropHidden(html: string): string {
-  if (!/\shidden(?=[\s/>=])|display\s*:\s*none/i.test(html)) return html;
+export function dropHidden(html: string): { html: string; leftOut: LeftOut[] } {
+  const asIs = { html, leftOut: [] };
+  if (!/\shidden(?=[\s/>=])|display\s*:\s*none/i.test(html)) return asIs;
   interface Open {
     name: string;
     from: number;
@@ -411,14 +458,26 @@ export function dropHidden(html: string): string {
     gap: number;
     hides: boolean;
     keep: boolean;
+    id?: string;
+    /** The element around it, and its place among that one's children. */
+    parent?: Open;
+    nth: number;
+    /** Where its children open. */
+    children: number[];
+    /** The kinds of its children that are on screen, once asked. */
+    shown?: Set<string>;
   }
+  const root: Open = { name: "", from: -1, gap: 0, hides: false, keep: false, nth: 0, children: [] };
   const stack: Open[] = [];
   // How many elements of each name are on the stack, and the ones that hide.
   const open = new Map<string, number>();
   const hiding: Open[] = [];
   const opened = new Set<string>();
+  // Named by a handler: the first and the last tag that does. One inside the
+  // element closes it (a modal's own cross) and opens nothing.
+  const handled = new Map<string, { first: number; last: number }>();
   const ids: { at: number; id: string }[] = [];
-  const hidden: { from: number; to: number; gap: number; gapEnd: number }[] = [];
+  const hidden: { el: Open; from: number; to: number; gap: number; gapEnd: number; chrome: boolean }[] = [];
   // The text between the tags, as pairs of offsets: counted at the end, and only
   // as far as a hidden element asks.
   const gaps: number[] = [];
@@ -432,17 +491,39 @@ export function dropHidden(html: string): string {
     if (tag[1] !== "/") {
       const hides = MAY_HIDE.test(tag) && saysHidden(tag);
       const opens = MAY_OPEN.test(tag);
-      const attrs = opens || hides || (hiding.length && tag.includes("=")) ? htmlAttributes(tag) : undefined;
+      const handles = HANDLER.test(tag);
+      const attrs = opens || hides || handles || (hiding.length && tag.includes("=")) ? htmlAttributes(tag) : undefined;
       for (const a of opens ? OPENER_ATTRS : []) {
         const v = attrs!.get(a);
         if (v && (a !== "href" || v[0] === "#")) for (const ref of v.split(/\s+/)) opened.add(ref.replace(/^#/, ""));
+      }
+      if (handles) {
+        for (const [a, v] of attrs!) {
+          if (!a.startsWith("on")) continue;
+          for (const [, , ref] of decodeEntities(v).matchAll(HANDLER_NAMES)) {
+            const by = handled.get(ref!);
+            if (by) by.last = m.index;
+            else handled.set(ref!, { first: m.index, last: m.index });
+          }
+        }
       }
       const id = attrs?.get("id");
       if (id && (hides || hiding.length)) ids.push({ at: m.index, id });
       // Told to the nearest hiding element, which tells the one around it as it closes.
       if (hiding.length && (name === "math" || PAGE_ELEMENTS.has(name))) hiding.at(-1)!.keep = true;
       if (VOID_ELEMENTS.has(name) || tag.endsWith("/>")) continue;
-      const el = { name, from: m.index, gap: gaps.length, hides, keep: PAGE_ELEMENTS.has(name) || attrs?.get("role")?.toLowerCase() === "tabpanel" };
+      const parent = stack.at(-1) ?? root;
+      const el: Open = {
+        name,
+        from: m.index,
+        gap: gaps.length,
+        hides,
+        keep: PAGE_ELEMENTS.has(name) || attrs?.get("role")?.toLowerCase() === "tabpanel",
+        parent,
+        nth: parent.children.push(m.index) - 1,
+        children: [],
+        ...(id ? { id } : {}),
+      };
       stack.push(el);
       if (hides) hiding.push(el);
       open.set(name, (open.get(name) ?? 0) + 1);
@@ -459,23 +540,62 @@ export function dropHidden(html: string): string {
       hiding.pop();
       if (el.keep && hiding.length) hiding.at(-1)!.keep = true;
     } while (el.name !== name);
-    if (el.hides && !el.keep) hidden.push({ from: el.from, to: last, gap: el.gap, gapEnd: gaps.length });
+    // A menu's closed list goes with the menu, whatever is hidden.
+    const chrome = CHROME_ELEMENTS.includes(el.name) || CHROME_ELEMENTS.some((c) => open.get(c));
+    if (el.hides && !el.keep) hidden.push({ el, from: el.from, to: last, gap: el.gap, gapEnd: gaps.length, chrome });
   }
   gaps.push(last, html.length);
-  const shown = (from: number, to: number) => {
-    let n = 0;
-    for (let g = from; g < to; g += 2) n += countVisible(html, gaps[g]!, gaps[g + 1]!);
-    return n;
+  // Characters of text up to each gap, counted once however many hidden elements
+  // nest around them, and no further than one of them asks.
+  const upTo = [0];
+  const textTo = (gap: number): number => {
+    for (let k = upTo.length - 1; k * 2 < gap; k++) upTo.push(upTo[k]! + countVisible(html, gaps[k * 2]!, gaps[k * 2 + 1]!));
+    return upTo[gap / 2]!;
   };
-  let counted = 0;
-  let pageText = 0;
   /** Whether the page holds at least `n` characters of text. */
   const holds = (n: number) => {
-    for (; pageText < n && counted < gaps.length; counted += 2) pageText += shown(counted, counted + 2);
-    return pageText >= n;
+    let gap = (upTo.length - 1) * 2;
+    while (upTo.at(-1)! < n && gap < gaps.length) textTo((gap += 2));
+    return upTo.at(-1)! >= n;
+  };
+
+  const tagAt = (at: number): string => {
+    TAG_AT.lastIndex = at;
+    return TAG_AT.exec(html)?.[0] ?? "";
+  };
+  const shownIn = (parent: Open): Set<string> => {
+    if (!parent.shown) {
+      parent.shown = new Set();
+      for (const at of parent.children) {
+        const tag = tagAt(at);
+        const kind = saysHidden(tag) ? undefined : kindOf(tag);
+        if (kind) parent.shown.add(kind);
+      }
+    }
+    return parent.shown;
+  };
+  /** Its kind, when it is the only thing under a title: what a reader clicks the title for. */
+  const answers = ({ parent, nth, from }: Open): string | undefined => {
+    const [before, after] = [parent!.children[nth - 1], parent!.children[nth + 1]].map((at) => (at === undefined ? "" : tagAt(at)));
+    if (!before || !TITLES.has(tagName(before)) || saysHidden(before) || (after && !TITLES.has(tagName(after)))) return undefined;
+    const tag = tagAt(from);
+    return kindOf(tag) ?? tagName(tag);
+  };
+  const alike = new Map<string, number>();
+  for (const h of hidden) {
+    const kind = answers(h.el);
+    if (kind) alike.set(kind, (alike.get(kind) ?? 0) + 1);
+  }
+  const reachable = ({ el, from, to }: (typeof hidden)[number]): boolean => {
+    const by = el.id ? handled.get(el.id) : undefined;
+    if (by && (by.first < from || by.last >= to)) return true;
+    const kind = kindOf(tagAt(from));
+    if (kind && shownIn(el.parent!).has(kind)) return true;
+    return (alike.get(answers(el) ?? "") ?? 0) > 1;
   };
 
   const reached = ids.filter((i) => opened.has(i.id));
+  const leftOut: LeftOut[] = [];
   let out = "";
   let at = 0;
   let next = 0;
@@ -483,15 +603,17 @@ export function dropHidden(html: string): string {
   for (const r of hidden.sort((a, b) => a.from - b.from)) {
     while (next < reached.length && reached[next]!.at < r.from) next++;
     // Most of the page is not a part of it: it waits for a script.
-    if (r.from < at || (reached[next] && reached[next]!.at < r.to)) continue;
-    const text = shown(r.gap, r.gapEnd);
+    if (r.from < at || (reached[next] && reached[next]!.at < r.to) || reachable(r)) continue;
+    const text = textTo(r.gapEnd) - textTo(r.gap);
     if (!holds(text * 2)) continue;
     out += `${html.slice(at, r.from)} `;
     at = r.to;
     dropped += text;
+    if (text && !r.chrome) leftOut.push({ at: out.length, chars: text });
   }
-  return at === 0 || !holds(dropped * 2) ? html : out + html.slice(at);
+  return at === 0 || !holds(dropped * 2) ? asIs : { html: out + html.slice(at), leftOut };
 }
+const TAG_AT = new RegExp(TAG_RE.source, "y");
 
 // A flag's subdivision (Scotland's is six tags and an end) is all these are for.
 const MAX_FLAG_TAGS = 7;
@@ -527,28 +649,35 @@ export function dropInlineControls(html: string): string {
   if (!/<button(?=[\s/>])/i.test(s)) return s;
   const close = closeTagRe("button");
   const buttons: Pick<Region, "from" | "to">[] = [];
+  // Those of the block being read: taken out once it closes. A <pre> that never
+  // does holds, as far as anyone can tell, the rest of the page and its accordions.
+  let found: typeof buttons = [];
   let inPre = false;
-  let c: RegExpExecArray | null = null; // the next </button>, searched for once per close
+  let end = { from: -1, to: -1 }; // the next </button>, searched for once per close
   const closePre = /<\/pre\s*>/gi;
   let preEnd = -1; // the next </pre>, searched for once per close too
   PRE_BUTTON.lastIndex = 0;
   for (let m = PRE_BUTTON.exec(s); m; m = PRE_BUTTON.exec(s)) {
     const name = m[0].toLowerCase();
-    if (name !== "<button") inPre = name === "<pre";
-    else if (inPre) {
-      if (!c || c.index < m.index) {
+    if (name !== "<button") {
+      if (inPre && name !== "<pre") buttons.push(...found);
+      found = [];
+      inPre = name === "<pre";
+    } else if (inPre) {
+      if (end.from < m.index) {
         close.lastIndex = PRE_BUTTON.lastIndex;
-        c = close.exec(s);
+        const c = close.exec(s);
+        const from = c ? c.index : Number.POSITIVE_INFINITY;
+        end = { from, to: from + (c?.[0].length ?? 0) };
       }
-      if (!c) break; // no </button> anywhere after
       // One that never closes must not take the code after it along.
       if (preEnd < m.index) {
         closePre.lastIndex = m.index;
         preEnd = closePre.exec(s)?.index ?? Number.POSITIVE_INFINITY;
       }
-      if (preEnd < c.index) continue;
-      buttons.push({ from: m.index, to: c.index + c[0].length });
-      PRE_BUTTON.lastIndex = c.index + c[0].length;
+      if (preEnd <= end.from) continue;
+      found.push({ from: m.index, to: end.to });
+      PRE_BUTTON.lastIndex = end.to;
     }
   }
   return cut(s, buttons);

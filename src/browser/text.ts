@@ -9,6 +9,7 @@
 // as Markdown. Nothing is clicked, typed or navigated; no field's value is read.
 
 import { type ExtractResult, extractFromHtml } from "../fetch.js";
+import { hiddenNote } from "../html.js";
 import { type ActionSession, resolveRef } from "./actions.js";
 import { CdpError } from "./cdp.js";
 import { READ_DOCUMENT } from "./overlay.js";
@@ -35,6 +36,8 @@ export interface PageText {
   /** How long the whole text is. */
   chars: number;
   truncated: boolean;
+  /** Hidden text the page holds and `text` leaves out, when it does. */
+  note?: string;
 }
 
 /** An element's text as the page shows it, and its markup for Markdown. */
@@ -72,13 +75,14 @@ async function readElement(session: ActionSession, opts: PageTextOptions, url: s
   }
 }
 
-async function readDocument(session: ActionSession, opts: PageTextOptions): Promise<{ text: string; url: string }> {
+async function readDocument(session: ActionSession, opts: PageTextOptions): Promise<{ text: string; url: string; note?: string }> {
   const got = await session.page.send<Remote>("Runtime.evaluate", { expression: READ_DOCUMENT, returnByValue: true });
   const value = (got.result?.value ?? {}) as { html?: unknown; url?: unknown };
   const url = typeof value.url === "string" ? value.url : await session.currentUrl();
   const html = typeof value.html === "string" ? value.html : "";
-  const r: Pick<ExtractResult, "text"> = extractFromHtml(html, url, { format: opts.markdown ? "markdown" : "text", stripConsent: true });
-  return { text: r.text, url };
+  const r: Pick<ExtractResult, "text" | "hiddenDropped"> = extractFromHtml(html, url, { format: opts.markdown ? "markdown" : "text", stripConsent: true });
+  const note = hiddenNote(r.hiddenDropped);
+  return { text: r.text, url, ...(note ? { note } : {}) };
 }
 
 /**
@@ -90,8 +94,9 @@ export async function readPageText(session: ActionSession, opts: PageTextOptions
   const element = opts.ref !== undefined || opts.selector !== undefined;
   let url = await session.currentUrl();
   let text: string;
+  let note: string | undefined;
   if (element) text = await readElement(session, opts, url);
-  else ({ text, url } = await readDocument(session, opts));
+  else ({ text, url, note } = await readDocument(session, opts));
   text = text.trim();
   const title = await session.title();
   const max = opts.maxChars;
@@ -105,5 +110,6 @@ export async function readPageText(session: ActionSession, opts: PageTextOptions
     text: truncated ? text.slice(0, max).trimEnd() : text,
     chars: text.length,
     truncated,
+    ...(note ? { note } : {}),
   };
 }

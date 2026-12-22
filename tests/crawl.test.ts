@@ -200,6 +200,18 @@ describe("crawlSite", () => {
     expect(r.pages.map((p) => p.depth)).toEqual([0, 1, 1, 2]);
   });
 
+  it("says how much hidden text it left out, on the page and in one note", async () => {
+    installFetchMock((url) =>
+      url === "https://h.test/"
+        ? { body: `<main><h1>Home</h1><p>${"Plain words of the page. ".repeat(20)}</p><p hidden>Not shown.</p></main>` }
+        : { status: 404, body: "" },
+    );
+    const r = await crawlSite("https://h.test/", { maxPages: 1, useSitemap: false, delayMs: 0 });
+    expect(r.pages[0]).toMatchObject({ hiddenDropped: { parts: 1, chars: 9 } });
+    expect(r.pages[0]!.text).not.toContain("Not shown");
+    expect(r.notes.join(" ")).toContain("left hidden text that nothing was seen to open out of 1 page(s) (9 characters");
+  });
+
   it("stops at the page budget and says what it left", async () => {
     // A budget that ran out and a site that ended look identical from outside.
     site();

@@ -21,7 +21,7 @@
 
 import { envFlag, envInt, envName, MAX_TIMER_MS } from "./brand.js";
 import { cacheMode } from "./cache-mode.js";
-import { decodeEntities, type ExtractResult, fetchAndExtract, sleep } from "./fetch.js";
+import { decodeEntities, type ExtractResult, fetchAndExtract, type HiddenText, sleep } from "./fetch.js";
 import { fetchSitemap, type Sitemap } from "./feed.js";
 import { mapLimit } from "./pool.js";
 import { dropElements, htmlAttributes, RAW_TEXT_ELEMENTS } from "./html.js";
@@ -221,6 +221,8 @@ export interface CrawledPage {
   extractor: string;
   /** Links found on this page, already absolute and canonicalised. */
   links: string[];
+  /** Text the page hides and that `text` leaves out (see ExtractResult). */
+  hiddenDropped?: HiddenText;
 }
 
 export interface CrawlResult {
@@ -956,6 +958,7 @@ export async function crawlSite(seed: string, opts: CrawlOptions = {}): Promise<
         text: got.text,
         extractor: got.extractor ?? "native",
         links: got.html ? linksFrom(got.html, got.finalUrl) : [],
+        ...(got.hiddenDropped ? { hiddenDropped: got.hiddenDropped } : {}),
       },
     };
   };
@@ -1067,6 +1070,11 @@ export async function crawlSite(seed: string, opts: CrawlOptions = {}): Promise<
     notes.push(`stopped after ${requests} page requests, ${failed} of them failed — the ceiling for a ${maxPages}-page budget${queued}.`);
   else if (budgetStopped && pending.length) notes.push(`stopped at the ${maxPages}-page budget${queued}.`);
   if (skippedFiles) notes.push(`skipped ${skippedFiles} link(s) to images, media, fonts or archives without fetching them.`);
+  const hiding = pages.filter((p) => p.hiddenDropped);
+  if (hiding.length)
+    notes.push(
+      `left hidden text that nothing was seen to open out of ${hiding.length} page(s) (${hiding.reduce((n, p) => n + p.hiddenDropped!.chars, 0)} characters; hiddenDropped on each).`,
+    );
 
   return { pages, pending, disallowed, notes: [...(await policyNotes()), ...notes] };
 }
