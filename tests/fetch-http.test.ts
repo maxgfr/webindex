@@ -828,6 +828,48 @@ describe("fetchAndExtract", () => {
 // route answering `application/octet-stream` (or no type at all) fell through
 // to the text branch, and the PDF's source or a ZIP's bytes came back as
 // "readable text" with exit 0 — cited, and cached for the TTL.
+describe("fetchAndExtract says what a 200 did not give", () => {
+  const read = async (body: string) => {
+    installFetchMock(() => ({ body }));
+    return fetchAndExtract("https://ex.test/a");
+  };
+
+  it("says why a page that answered has no text", async () => {
+    // It came back as an empty string with no word of explanation: a page that
+    // only a browser draws read as a page with nothing on it.
+    const shell = await read('<!doctype html><html><head><title>App</title></head><body><div id="root"></div><script src="/a.js"></script></body></html>');
+    expect(shell).toMatchObject({ text: "", title: "App", status: 200 });
+    expect(shell.note).toBe("Read https://ex.test/a but its HTML holds no text: its scripts draw the page, and only a browser runs them.");
+    expect((await read("<!doctype html><html><body><div></div></body></html>")).note).toBe("Read https://ex.test/a but its HTML holds no text.");
+  });
+
+  const article = (ld: unknown) =>
+    `<html><head><script type="application/ld+json">${JSON.stringify(ld)}</script></head><body><p>The first two paragraphs.</p></body></html>`;
+
+  it.each([
+    ["false", { "@type": "NewsArticle", isAccessibleForFree: false }],
+    ["the word", { "@graph": [{ "@type": "WebSite" }, { "@type": ["Article", "ScholarlyArticle"], isAccessibleForFree: "False" }] }],
+    ["the schema.org address", { "@type": "WebPage", isAccessibleForFree: "http://schema.org/False" }],
+  ])("says a page declares itself paid content: %s", async (_, ld) => {
+    // A teaser passed for the whole article.
+    const r = await read(article(ld));
+    expect(r).toMatchObject({ text: "The first two paragraphs.", paywalled: true });
+    expect(r.note).toContain("may be only the part shown before its paywall");
+  });
+
+  it.each([
+    ["a free one", { "@type": "NewsArticle", isAccessibleForFree: true }],
+    ["one that does not say", { "@type": "NewsArticle", headline: "isAccessibleForFree" }],
+    ["a page that lists paid ones", { "@type": "ItemList", itemListElement: [{ "@type": "NewsArticle", isAccessibleForFree: false }] }],
+    ["a place that charges for entry", { "@type": "Museum", isAccessibleForFree: false }],
+    ["a broken block", [null, 3, "x"]],
+  ])("says nothing of %s", async (_, ld) => {
+    const r = await read(article(ld));
+    expect(r).not.toHaveProperty("paywalled");
+    expect(r.note).toBeUndefined();
+  });
+});
+
 describe("fetchAndExtract routes on what the bytes are", () => {
   const PDF = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Length 44 >>\nstream\nBT (Octet stream PDF body text) Tj ET\nendstream\nendobj\n%%EOF\n", "latin1");
 

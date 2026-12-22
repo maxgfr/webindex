@@ -1465,7 +1465,7 @@ function wordText(xml, budget, styles) {
   const blocks = [];
   const paragraphs = [];
   const tables = [];
-  let inText2 = 0;
+  let inText = 0;
   let fallback = 0;
   let tabStops = 0;
   let moved = 0;
@@ -1487,7 +1487,7 @@ function wordText(xml, budget, styles) {
       const table = tables[tables.length - 1];
       if (n === "moveFrom") moved++;
       else if (n === "p") paragraphs.push({ text: "", prefix: "" });
-      else if (n === "t") inText2++;
+      else if (n === "t") inText++;
       else if (n === "tab" && !tabStops) add2(p, "	");
       else if (n === "br" || n === "cr") add2(p, "\n");
       else if (n === "noBreakHyphen") add2(p, "-");
@@ -1510,7 +1510,7 @@ function wordText(xml, budget, styles) {
       if (fallback) return;
       const table = tables[tables.length - 1];
       if (n === "moveFrom") moved = Math.max(0, moved - 1);
-      else if (n === "t") inText2 = Math.max(0, inText2 - 1);
+      else if (n === "t") inText = Math.max(0, inText - 1);
       else if (n === "p") {
         const p = paragraphs.pop();
         if (p?.text.trim()) emit(table?.cell ? p.text.trim() : p.prefix ? p.prefix + p.text.trim() : p.text.trimEnd());
@@ -1526,7 +1526,7 @@ function wordText(xml, budget, styles) {
       }
     },
     text(s) {
-      if (!fallback && inText2) add2(paragraphs[paragraphs.length - 1], s);
+      if (!fallback && inText) add2(paragraphs[paragraphs.length - 1], s);
     }
   });
   return joinBlocks(blocks);
@@ -1535,13 +1535,13 @@ function sharedStrings(xml) {
   const strings3 = [];
   if (!xml) return strings3;
   let current2;
-  let inText2 = 0;
+  let inText = 0;
   let phonetic = 0;
   walkXml(xml, {
     open(name2) {
       const n = local(name2);
       if (n === "si") current2 = "";
-      else if (n === "t") inText2++;
+      else if (n === "t") inText++;
       else if (n === "rPh") phonetic++;
     },
     close(name2) {
@@ -1549,11 +1549,11 @@ function sharedStrings(xml) {
       if (n === "si" && current2 !== void 0) {
         strings3.push(current2);
         current2 = void 0;
-      } else if (n === "t") inText2 = Math.max(0, inText2 - 1);
+      } else if (n === "t") inText = Math.max(0, inText - 1);
       else if (n === "rPh") phonetic = Math.max(0, phonetic - 1);
     },
     text(s) {
-      if (current2 !== void 0 && inText2 && !phonetic) current2 += s;
+      if (current2 !== void 0 && inText && !phonetic) current2 += s;
     }
   });
   return strings3;
@@ -1681,7 +1681,7 @@ function drawingText(xml, budget, onlyBody = false) {
   const shapes = [];
   const tables = [];
   let para;
-  let inText2 = 0;
+  let inText = 0;
   let fallback = 0;
   const add2 = (s) => {
     if (para !== void 0 && budget.take(s.length)) para += s;
@@ -1703,7 +1703,7 @@ function drawingText(xml, budget, onlyBody = false) {
         const type = attr(attrs, "type");
         shapes[shapes.length - 1].kind = type === "title" || type === "ctrTitle" ? "title" : type === "body" ? "body" : "other";
       } else if (n === "p" && name2.startsWith("a:")) para = "";
-      else if (n === "t") inText2++;
+      else if (n === "t") inText++;
       else if (n === "br") add2("\n");
       else if (name2 === "a:tbl") tables.push({ rows: [] });
       else if (name2 === "a:tr" && table) table.row = [];
@@ -1717,7 +1717,7 @@ function drawingText(xml, budget, onlyBody = false) {
       }
       if (fallback) return;
       const table = tables[tables.length - 1];
-      if (n === "t") inText2 = Math.max(0, inText2 - 1);
+      if (n === "t") inText = Math.max(0, inText - 1);
       else if (n === "p" && name2.startsWith("a:") && para !== void 0) {
         const line = para.trim();
         para = void 0;
@@ -1741,7 +1741,7 @@ ${markdownTable(done.rows, budget)}
       }
     },
     text(s) {
-      if (!fallback && inText2) add2(s);
+      if (!fallback && inText) add2(s);
     }
   });
   return { title: titles.join(" ").trim(), text: lines.join("\n").trim() };
@@ -2116,21 +2116,6 @@ function trimTrailing(s, ch) {
   let end = s.length;
   while (end > 0 && s[end - 1] === ch) end--;
   return s.slice(0, end);
-}
-function trimBlankLines(s) {
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 10) start = i + 1;
-    else if (c !== 32 && c !== 9 && c !== 13) break;
-  }
-  let end = s.length;
-  for (let i = s.length - 1; i >= start; i--) {
-    const c = s.charCodeAt(i);
-    if (c === 10) end = i + 1;
-    else if (c !== 32 && c !== 9 && c !== 13) break;
-  }
-  return start === 0 && end === s.length ? s : s.slice(start, end);
 }
 var init_trim = __esm({
   "src/trim.ts"() {
@@ -3054,14 +3039,13 @@ var init_private_dir = __esm({
 function spentSlackMs(budgetMs) {
   return budgetMs === void 0 ? 0 : Math.min(25, budgetMs / 4);
 }
-var REDIRECT_STATUS, DOT_SEGMENT, MAX_IDENT, DEFAULT_MAX_RESPONSE_BYTES;
+var REDIRECT_STATUS, DOT_SEGMENT, MAX_IDENT;
 var init_shared = __esm({
   "src/shared.ts"() {
     "use strict";
     REDIRECT_STATUS = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
     DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i;
     MAX_IDENT = 64;
-    DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
   }
 });
 
@@ -5631,270 +5615,6 @@ var init_locale = __esm({
   }
 });
 
-// src/browser/challenge.ts
-function add(out, cond, e) {
-  if (cond) out.push(e);
-}
-function genericEvidence(h, sig) {
-  const out = [];
-  const inTitle = GENERIC_PHRASES.find((p) => h.title.includes(p));
-  add(out, inTitle, { signal: `title mentions "${inTitle}"` });
-  if (h.text.length < PHRASE_TEXT_MAX) {
-    const inText2 = GENERIC_PHRASES.find((p) => h.text.includes(p));
-    add(out, inText2, { signal: `text mentions "${inText2}"` });
-  }
-  add(out, frameHas(h, "captcha"), { signal: "captcha frame", widget: true });
-  add(out, sig.status !== void 0 && BLOCKED_STATUS.has(sig.status) && sig.status !== 503 && h.text.trim().length < LITTLE_TEXT, {
-    signal: `status ${sig.status} with almost no text`,
-    interstitial: true
-  });
-  return out;
-}
-function classifyChallenge(sig) {
-  const text = norm((sig.text ?? "").slice(0, 4096));
-  const h = {
-    title: norm(sig.title),
-    text,
-    urls: [...sig.frameUrls ?? [], ...sig.scriptUrls ?? []].map(norm),
-    frames: (sig.frameUrls ?? []).map(norm),
-    scripts: (sig.scriptUrls ?? []).map(norm),
-    cookies: (sig.cookieNames ?? []).map(norm),
-    selectors: (sig.selectors ?? []).map(norm)
-  };
-  const statusBlocked = sig.status !== void 0 && BLOCKED_STATUS.has(sig.status);
-  const littleText = sig.text !== void 0 && sig.text.trim().length < LITTLE_TEXT;
-  const finish2 = (kind, ev2) => ({
-    kind,
-    // An empty page makes a block of what is not a widget or a tag; a widget or a tag needs a blocked status.
-    blocking: statusBlocked || ev2.some((e) => e.interstitial || littleText && !e.weak && !e.widget),
-    signals: ev2.map((e) => e.signal)
-  });
-  for (const [kind, rule] of VENDORS) {
-    const ev2 = rule(h);
-    if (ev2.some((e) => !e.weak) || ev2.length > 0 && statusBlocked) return finish2(kind, ev2);
-  }
-  const ev = genericEvidence(h, sig);
-  return ev.length > 0 ? finish2("generic", ev) : null;
-}
-function frameUrls(node, out = []) {
-  if (!node) return out;
-  if (node.frame?.url) out.push(node.frame.url);
-  for (const c of node.childFrames ?? []) frameUrls(c, out);
-  return out;
-}
-async function probeChallenge(session) {
-  try {
-    const r = await session.page.send(
-      "Runtime.evaluate",
-      { expression: PROBE, returnByValue: true },
-      { timeoutMs: PROBE_TIMEOUT_MS2 }
-    );
-    const v = r.result?.value;
-    if (typeof v !== "object" || v === null) return { ok: false };
-    const p = v;
-    let tree = [];
-    try {
-      tree = frameUrls((await session.page.send("Page.getFrameTree")).frameTree);
-    } catch {
-    }
-    const challenge = classifyChallenge({
-      url: typeof p.url === "string" ? p.url : "",
-      title: typeof p.title === "string" ? p.title : "",
-      text: typeof p.text === "string" ? p.text : void 0,
-      frameUrls: [...strings(p.iframeSrcs), ...tree],
-      scriptUrls: strings(p.scriptUrls),
-      cookieNames: strings(p.cookieNames),
-      selectors: strings(p.selectors),
-      status: typeof p.status === "number" ? p.status : void 0
-    });
-    return { ok: true, challenge };
-  } catch {
-    return { ok: false };
-  }
-}
-async function detectChallenge(session) {
-  const probe = await probeChallenge(session);
-  return probe.ok ? probe.challenge : null;
-}
-var CHALLENGE_SELECTORS, LITTLE_TEXT, PHRASE_TEXT_MAX, BLOCKED_STATUS, norm, urlHas, frameHas, scriptHas, selHas, datadome, CF_TITLES, isCfTitle, CF_ORCHESTRATE, cloudflare, perimeterx, akamai, imperva, arkose, hcaptcha, recaptcha, VENDORS, GENERIC_PHRASES, PROBE_TIMEOUT_MS2, PROBE, strings;
-var init_challenge = __esm({
-  "src/browser/challenge.ts"() {
-    "use strict";
-    CHALLENGE_SELECTORS = [
-      "#challenge-form",
-      ".cf-turnstile",
-      ".g-recaptcha",
-      ".h-captcha",
-      "#px-captcha",
-      'iframe[src*="datadome"]',
-      "#sec-if-cpt-container"
-    ];
-    LITTLE_TEXT = 200;
-    PHRASE_TEXT_MAX = 1500;
-    BLOCKED_STATUS = /* @__PURE__ */ new Set([403, 429, 503]);
-    norm = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").replace(/[‘’]/g, "'").toLowerCase();
-    urlHas = (h, needle) => h.urls.find((u) => u.includes(needle));
-    frameHas = (h, needle) => h.frames.find((u) => u.includes(needle));
-    scriptHas = (h, needle) => h.scripts.find((u) => u.includes(needle));
-    selHas = (h, needle) => h.selectors.some((s) => s.includes(needle));
-    datadome = (h) => {
-      const out = [];
-      const frame = frameHas(h, "captcha-delivery.com");
-      add(out, frame, { signal: "captcha-delivery.com", interstitial: true });
-      add(out, scriptHas(h, "captcha-delivery.com"), { signal: "captcha-delivery.com script", weak: true });
-      add(out, selHas(h, "datadome"), { signal: "datadome frame" });
-      add(out, h.cookies.includes("datadome"), { signal: "datadome cookie", weak: true });
-      add(out, urlHas(h, "datadome.co"), { signal: "datadome.co script", weak: true });
-      return out;
-    };
-    CF_TITLES = new Set(
-      [
-        "just a moment",
-        "un instant",
-        "nur einen moment",
-        "einen moment",
-        "un momento",
-        "um momento",
-        "een moment geduld",
-        "ett ogonblick",
-        "\u043E\u0434\u0438\u043D \u043C\u043E\u043C\u0435\u043D\u0442",
-        "bir dakika lutfen",
-        "\u3057\u3070\u3089\u304F\u304A\u5F85\u3061\u304F\u3060\u3055\u3044",
-        "\u8BF7\u7A0D\u5019",
-        "\u8ACB\u7A0D\u5019",
-        "\uC7A0\uC2DC\uB9CC \uAE30\uB2E4\uB9AC\uC2ED\uC2DC\uC624",
-        "tunggu sebentar"
-      ].map(norm)
-    );
-    isCfTitle = (title, text) => {
-      const bare2 = title.replace(/\s*(?:\.{3}|…)$/, "");
-      return CF_TITLES.has(bare2) && (bare2 !== title || text.length < PHRASE_TEXT_MAX);
-    };
-    CF_ORCHESTRATE = /\/cdn-cgi\/challenge-platform\/(?:h\/[a-z]\/)?orchestrate\//;
-    cloudflare = (h) => {
-      const out = [];
-      const t = h.title.trim();
-      add(out, isCfTitle(t, h.text) || t.includes("attention required! | cloudflare"), {
-        signal: `title "${h.title.trim()}"`,
-        interstitial: true
-      });
-      add(out, selHas(h, "#challenge-form"), { signal: "#challenge-form", interstitial: true });
-      add(out, urlHas(h, "cf-chl") || urlHas(h, "__cf_chl"), { signal: "cf-chl", interstitial: true });
-      const platform = h.urls.filter((u) => u.includes("/cdn-cgi/challenge-platform/") && !u.includes("turnstile"));
-      add(
-        out,
-        platform.some((u) => CF_ORCHESTRATE.test(u)),
-        { signal: "/cdn-cgi/challenge-platform/ orchestrate", interstitial: true }
-      );
-      add(
-        out,
-        platform.some((u) => !CF_ORCHESTRATE.test(u)),
-        { signal: "/cdn-cgi/challenge-platform/", weak: true }
-      );
-      add(
-        out,
-        h.cookies.some((c) => c.startsWith("cf-chl") || c.startsWith("__cf_chl")),
-        { signal: "cf-chl cookie", weak: true }
-      );
-      add(out, selHas(h, ".cf-turnstile"), { signal: ".cf-turnstile", widget: true });
-      add(out, frameHas(h, "challenges.cloudflare.com"), { signal: "challenges.cloudflare.com frame", widget: true });
-      add(out, scriptHas(h, "challenges.cloudflare.com"), { signal: "challenges.cloudflare.com script", weak: true });
-      return out;
-    };
-    perimeterx = (h) => {
-      const out = [];
-      add(out, selHas(h, "px-captcha"), { signal: "#px-captcha", interstitial: true });
-      add(out, h.text.includes("press & hold") || h.text.includes("appuyez et maintenez"), { signal: "Press & Hold", interstitial: true });
-      add(out, urlHas(h, "captcha.px-cdn.net"), { signal: "captcha.px-cdn.net", widget: true });
-      const tag = urlHas(h, "px-cdn.net") ?? urlHas(h, "px-cloud.net");
-      add(out, tag, { signal: "px script", weak: true });
-      add(
-        out,
-        h.cookies.some((c) => c === "_px3" || c === "_pxvid" || c === "_pxhd"),
-        { signal: "_px cookie", weak: true }
-      );
-      return out;
-    };
-    akamai = (h) => {
-      const out = [];
-      add(out, h.title.includes("access denied") && h.text.includes("reference #"), { signal: "Access Denied + Reference #", interstitial: true });
-      add(out, urlHas(h, "sec-if-cpt") || selHas(h, "sec-if-cpt") || selHas(h, "sec-cpt"), { signal: "sec-if-cpt", interstitial: true });
-      add(out, urlHas(h, "edgesuite.net") || h.text.includes("edgesuite.net"), { signal: "edgesuite.net" });
-      add(out, h.cookies.includes("sec_cpt"), { signal: "sec_cpt cookie", weak: true });
-      return out;
-    };
-    imperva = (h) => {
-      const out = [];
-      add(out, h.text.includes("incapsula incident id"), { signal: "Incapsula incident ID", interstitial: true });
-      add(out, urlHas(h, "_incapsula_resource") || h.text.includes("_incapsula_resource"), { signal: "_Incapsula_Resource", weak: true });
-      add(
-        out,
-        h.cookies.some((c) => c.startsWith("incap_ses")),
-        { signal: "incap_ses cookie", weak: true }
-      );
-      return out;
-    };
-    arkose = (h) => {
-      const out = [];
-      const f = frameHas(h, "arkoselabs.com") ?? frameHas(h, "funcaptcha");
-      add(out, f, { signal: f?.includes("funcaptcha") ? "funcaptcha" : "arkoselabs.com", widget: true });
-      add(out, scriptHas(h, "arkoselabs.com") ?? scriptHas(h, "funcaptcha"), { signal: "arkose script", weak: true });
-      return out;
-    };
-    hcaptcha = (h) => {
-      const out = [];
-      add(out, frameHas(h, "hcaptcha.com"), { signal: "hcaptcha.com frame", widget: true });
-      add(out, scriptHas(h, "hcaptcha.com"), { signal: "hcaptcha.com script", weak: true });
-      add(out, selHas(h, ".h-captcha"), { signal: ".h-captcha", widget: true });
-      return out;
-    };
-    recaptcha = (h) => {
-      const out = [];
-      add(out, frameHas(h, "google.com/recaptcha") || frameHas(h, "recaptcha.net"), { signal: "recaptcha frame", widget: true });
-      add(out, scriptHas(h, "google.com/recaptcha") || scriptHas(h, "recaptcha.net"), { signal: "recaptcha script", weak: true });
-      add(out, selHas(h, ".g-recaptcha"), { signal: ".g-recaptcha", widget: true });
-      return out;
-    };
-    VENDORS = [
-      ["datadome", datadome],
-      ["cloudflare", cloudflare],
-      ["perimeterx", perimeterx],
-      ["akamai", akamai],
-      ["imperva", imperva],
-      ["arkose", arkose],
-      ["hcaptcha", hcaptcha],
-      ["recaptcha", recaptcha]
-    ];
-    GENERIC_PHRASES = [
-      "captcha",
-      "are you a robot",
-      "are you human",
-      "verify you are human",
-      "verify you're human",
-      "unusual traffic",
-      "checking your browser",
-      "verifiez que vous etes humain",
-      "je ne suis pas un robot"
-    ];
-    PROBE_TIMEOUT_MS2 = 3e3;
-    PROBE = `(() => {
-  const sel = ${JSON.stringify(CHALLENGE_SELECTORS)}.filter((s) => { try { return !!document.querySelector(s); } catch { return false; } });
-  const nav = performance.getEntriesByType("navigation")[0];
-  return {
-    url: location.href,
-    title: document.title || "",
-    text: (document.body ? document.body.innerText : "").slice(0, 4096),
-    scriptUrls: Array.from(document.scripts, (s) => s.src).filter(Boolean),
-    iframeSrcs: Array.from(document.querySelectorAll("iframe"), (f) => f.src).filter(Boolean),
-    cookieNames: (() => { try { return document.cookie.split(";").map((c) => c.split("=")[0].trim()).filter(Boolean); } catch (e) { return []; } })(),
-    selectors: sel,
-    status: nav && nav.responseStatus > 0 ? nav.responseStatus : undefined,
-  };
-})()`;
-    strings = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-  }
-});
-
 // src/junk.ts
 function challengePage(text) {
   const t = text.trim();
@@ -5971,178 +5691,6 @@ var init_junk = __esm({
   }
 });
 
-// src/challenge-url.ts
-function challengeUrl(url) {
-  return challengeUrlVendor(url) ? "anti-bot challenge page" : void 0;
-}
-function challengeUrlVendor(url) {
-  let u;
-  try {
-    u = new URL(url);
-  } catch {
-    return void 0;
-  }
-  const target = `${u.pathname}${u.search}`;
-  if (GOOGLE_GATE.test(target) && GOOGLE_HOST.test(u.hostname)) return "google";
-  return CHALLENGE_URLS.find(([re]) => re.test(target))?.[1];
-}
-var CHALLENGE_URLS, GOOGLE_HOST, GOOGLE_GATE;
-var init_challenge_url = __esm({
-  "src/challenge-url.ts"() {
-    "use strict";
-    CHALLENGE_URLS = [
-      [/\/apology_objects?\//i, "akamai"],
-      // fda.gov and other Akamai-fronted sites: abuse-detection-apology.html
-      [/\/abuse[-_]detection\b/i, "generic"],
-      [/\/verify[-_]human\//i, "generic"],
-      // developer.apple.com/forums/verify-human/verify.html
-      [/\/cdn-cgi\/challenge-platform\//i, "cloudflare"],
-      [/[?&]__cf_chl_\w*=/i, "cloudflare"],
-      [/\/\.within\.website\/x\/cmd\/anubis\//i, "anubis"],
-      [/\/\.well-known\/sgcaptcha\b/i, "generic"],
-      // SiteGround
-      [/\/_incapsula_resource\b/i, "imperva"],
-      [/\/distil_r_(?:captcha|blocked)\b/i, "generic"],
-      // Distil
-      [/\/px\/captcha(?:-v\d+)?\//i, "perimeterx"],
-      // skyscanner.fr/sttc/px/captcha-v2/index.html
-      // A gate at the site's root; anywhere deeper (/wiki/CAPTCHA) it is a topic.
-      [/^\/(?:captcha|bot[-_]?check|are[-_]you[-_](?:a[-_])?(?:human|robot))(?:\/|\.html?\b|$|\?)/i, "generic"]
-    ];
-    GOOGLE_HOST = /(?:^|\.)google\.[a-z]{2,3}(?:\.[a-z]{2})?$/i;
-    GOOGLE_GATE = /^\/(?:sorry|sgsync)(?:\/|\?|$)/i;
-  }
-});
-
-// src/human-check.ts
-function challengeHeader(headers) {
-  for (const [name2, value, by] of CHALLENGE_HEADERS) {
-    const got = headers.get(name2)?.trim();
-    if (got && value.test(got)) return { by, signal: `${name2}: ${got}` };
-  }
-  return void 0;
-}
-function scan(res) {
-  const html = (res.body ?? "").slice(0, SCAN_CHARS);
-  const scriptUrls = [];
-  const frameUrls2 = [];
-  const selectors = /* @__PURE__ */ new Set();
-  const inline = [];
-  let form = false;
-  for (const m of html.matchAll(TAG_RE)) {
-    const tag = m[0];
-    if (tag[1] === "/" || tag[1] === "!" || tag[1] === "?") continue;
-    const name2 = tagName(tag);
-    const attrs = htmlAttributes(tag);
-    if (name2 === "script") {
-      const src = attrs.get("src");
-      if (src) scriptUrls.push(src);
-      else if (!/json/i.test(attrs.get("type") ?? "")) {
-        const from = m.index + tag.length;
-        const end = html.indexOf("</script", from);
-        const code = html.slice(from, end < 0 ? html.length : end);
-        for (const [re, by, signal] of INLINE) if (re.test(code)) inline.push({ by, signal });
-      }
-    } else if (name2 === "iframe") frameUrls2.push(attrs.get("src") ?? "");
-    else if (name2 === "textarea" || name2 === "input" && TYPED_INPUT.has((attrs.get("type") ?? "").toLowerCase())) form = true;
-    const id = attrs.get("id");
-    const classes = attrs.get("class");
-    if (!id && !classes) continue;
-    for (const s of CHALLENGE_SELECTORS) {
-      if (s[0] === "#" ? id === s.slice(1) : s[0] === "." && classes?.split(/\s+/).includes(s.slice(1))) selectors.add(s);
-    }
-  }
-  const title = decodeEntities(/<title[^<>]*>([^<]*)/i.exec(html)?.[1] ?? "").trim();
-  const text = decodeEntities(dropElements(html, HIDDEN_ELEMENTS).replace(TAG_RE, " ")).replace(/\s+/g, " ").trim();
-  return {
-    sig: { url: res.url, title, text, frameUrls: frameUrls2.filter(Boolean), scriptUrls, selectors: [...selectors], status: res.status },
-    text,
-    inline,
-    form
-  };
-}
-function asksForAHuman(c) {
-  return c.blocking && !c.signals.every((s) => /^status \d+ with almost no text$|^Access Denied \+ Reference #$|^edgesuite\.net$/.test(s));
-}
-function detectHumanCheck(res) {
-  const found = (by, ...signals) => ({ by, finalUrl: res.url, status: res.status, signals });
-  if (res.challengedBy) return found(res.challengedBy.by, res.challengedBy.signal);
-  const parked = challengeUrlVendor(res.url);
-  if (parked) return found(parked, "challenge address");
-  const body = res.body ?? "";
-  if (!body.trim()) return void 0;
-  if (!/\bhtml\b/i.test(res.contentType ?? "") && !/^\s*<(?:!doctype|html|head|body|title|script)\b/i.test(body)) {
-    return res.contentType && !/^text\//i.test(res.contentType) ? void 0 : inText(body, found);
-  }
-  const page = scan(res);
-  const small = page.text.length < PAGE_TEXT;
-  if (small && page.inline.length) return found(page.inline[0].by, ...page.inline.map((x) => x.signal));
-  if (DENIED.test(page.text)) return void 0;
-  const c = classifyChallenge(page.sig);
-  if (c && small && !page.form && asksForAHuman(c)) {
-    const loose = c.signals.every((s) => s === "/cdn-cgi/challenge-platform/" || / mentions "captcha"$/.test(s));
-    if (!loose) return found(c.kind, ...c.signals);
-  }
-  if (c && small && !page.form && asksTheVisitor(`${page.sig.title}
-${page.text}`)) return found(c.kind, ...c.signals);
-  return inText(page.text, found, page.sig.title, page.form);
-}
-function inText(text, found, title = "", form = false) {
-  const template = challengePage(text) ?? challengePage(title);
-  if (template) return found(/proof-of-work/.test(template) ? "anubis" : "generic", template);
-  if (form) return void 0;
-  const junk = looksLikeJunkExtraction(text);
-  if (junk !== "anti-bot interstitial" || DENIED.test(text) || /\baccess denied\b/i.test(text)) return void 0;
-  return found("generic", junk);
-}
-function humanCheckNote(lead, check) {
-  const who = check.by === "generic" ? "an anti-bot challenge" : `${/^[aeiou]/.test(check.by) ? "an" : "a"} ${check.by} challenge`;
-  return `${lead}: ${who} stands in front of the page. This is not the page's text, and asking again will not change it \u2014 read the page with your own web tools, or let a person open it.`;
-}
-var CHALLENGE_HEADERS, SCAN_CHARS, PAGE_TEXT, INLINE, GATE_PHRASE, asksTheVisitor, TYPED_INPUT, DENIED;
-var init_human_check = __esm({
-  "src/human-check.ts"() {
-    "use strict";
-    init_challenge();
-    init_html();
-    init_entities();
-    init_junk();
-    init_challenge_url();
-    CHALLENGE_HEADERS = [
-      ["cf-mitigated", /^challenge$/i, "cloudflare"],
-      ["x-vercel-mitigated", /^challenge$/i, "vercel"],
-      ["x-amzn-waf-action", /^(?:challenge|captcha)$/i, "aws-waf"]
-    ];
-    SCAN_CHARS = 262144;
-    PAGE_TEXT = 1500;
-    INLINE = [
-      [/\b_cf_chl_opt\s*=/, "cloudflare", "_cf_chl_opt"],
-      [/\/cdn-cgi\/challenge-platform\/(?:h\/[a-z]\/)?orchestrate\//, "cloudflare", "challenge-platform orchestrate"],
-      [/\bcaptcha-delivery\.com\b/, "datadome", "captcha-delivery.com"],
-      [/\bgokuProps\s*=/, "aws-waf", "gokuProps"],
-      [/\/\.well-known\/vercel\/security\//, "vercel", "vercel security checkpoint"]
-    ];
-    GATE_PHRASE = /\b(?:verify(?:ing)?|confirm|prove) (?:that )?(?:you are|you're) (?:a )?human\b|\bverifying you are human\b|\bare you (?:a )?(?:human|robot)\b|\bchecking your browser\b|\bverif(?:iez|ier|ication) que vous etes (?:un )?humain\b|\bbestatigen sie, dass sie ein mensch sind\b|\bverifi(?:que|car|ca) que (?:usted )?(?:es|eres) (?:un )?humano\b|人間であることを(?:確認|検証)|请(?:验证|确认)您是真人|請(?:驗證|確認)您是(?:人類|真人)/i;
-    asksTheVisitor = (text) => GATE_PHRASE.test(text) || GATE_PHRASE.test(text.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), ""));
-    TYPED_INPUT = /* @__PURE__ */ new Set(["", "text", "email", "password", "search", "tel", "url", "number"]);
-    DENIED = /\bsorry, you have been blocked\b|\byou are unable to access\b/i;
-  }
-});
-
-// src/host-page.ts
-function providedNote(url, p) {
-  return `The text of ${url} was supplied by ${p.by}, not fetched by this engine${p.relayed ? "; a model relayed it, so confirm what you cite" : ""}.`;
-}
-var init_host_page = __esm({
-  "src/host-page.ts"() {
-    "use strict";
-    init_fetch();
-    init_human_check();
-    init_shared();
-    init_trim();
-  }
-});
-
 // src/browser/mode.ts
 function browserFetchMode(explicit) {
   const m = (explicit ?? env("BROWSER_FETCH"))?.toLowerCase();
@@ -6206,7 +5754,7 @@ async function currentExtractor(opts, url) {
 }
 function variantKey(ns, variant) {
   if (ns === "native" || ns === "browser") return variant;
-  if (ns === "firecrawl" || ns === HOST_CACHE_NS) return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
+  if (ns === "firecrawl") return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
   return "";
 }
 function namespaceFor(result, predicted) {
@@ -6350,7 +5898,7 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   const served = (entry, note) => {
     countFetch(Buffer.byteLength(entry.text), true);
     const { note: _stored, browserTried: _tried, firecrawlTried: _rescued, ...rest } = entry;
-    const about = note ?? (entry.provided ? providedNote(url, entry.provided) : entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : void 0);
+    const about = note ?? (entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : void 0);
     return { ...rest, cached: true, ...about ? { note: about } : {} };
   };
   if (offline) {
@@ -6371,8 +5919,6 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   };
   const hit = refresh ? void 0 : lookup(url, lang, ns, variant, fallback, rescue);
   if (hit && isCacheFresh(hit, now)) return served(hit);
-  const given = refresh ? void 0 : cacheReader(url, lang).entry(HOST_CACHE_NS, variant);
-  if (given && isCacheFresh(given, now) && given.cachedAt > (hit?.cachedAt ?? 0)) return served(given);
   let res;
   const revalidate = hit ? revalidationHeaders(hit) : {};
   if (hit && Object.keys(revalidate).length) {
@@ -6386,7 +5932,7 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
       store(probe);
       return probe;
     }
-    if (probe.humanCheck || probe.status !== 412 && !(probe.status >= 200 && probe.status < 300)) res = probe;
+    if (probe.status !== 412 && !(probe.status >= 200 && probe.status < 300)) res = probe;
   }
   const unconditional = res === void 0;
   res ??= await fetchAndExtract(url, opts);
@@ -6508,7 +6054,7 @@ function cacheClean(all = false, now = Date.now()) {
   }
   return removed;
 }
-var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, HOST_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, mode, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
+var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, mode, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
 var init_cache = __esm({
   "src/cache.ts"() {
     "use strict";
@@ -6516,7 +6062,6 @@ var init_cache = __esm({
     init_doc();
     init_video();
     init_firecrawl();
-    init_host_page();
     init_url();
     init_no_write();
     init_private_dir();
@@ -6532,9 +6077,8 @@ var init_cache = __esm({
     PDF_CACHE_NS = "pdf";
     DOC_CACHE_NS = "doc";
     VIDEO_CACHE_NS = "video";
-    HOST_CACHE_NS = "host";
     DOCUMENT_NAMESPACES = [PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, "pdf-inspector", "pdftotext", "anydoc", "ocr"];
-    WRITTEN_NAMESPACES = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES, HOST_CACHE_NS];
+    WRITTEN_NAMESPACES = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES];
     mode = { refresh: false, offline: false };
     hashBody = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 16);
     ensured = /* @__PURE__ */ new Set();
@@ -7726,7 +7270,7 @@ function firecrawlEngine(base2) {
   engineCache.set(base2, entry);
   entry.verdict = (async () => {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS3);
+    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS2);
     try {
       const res = await fetch(`${base2}/health`, { signal: ctrl.signal, headers: authHeaders() });
       const body = await readCappedBytes(res, PROBE_BODY_BYTES).then(
@@ -7825,7 +7369,7 @@ function looksLikeFirecrawl(contentType, body) {
 function probeFirecrawl(base2, explicit = false) {
   return probeCache.get(`${base2}|${explicit}`, async () => {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS3);
+    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS2);
     try {
       const res = await fetch(`${base2}/`, { signal: ctrl.signal });
       const body = await readCappedBytes(res, PROBE_BODY_BYTES).then(
@@ -8041,7 +7585,7 @@ async function searchViaFirecrawl(query, limit, opts = {}) {
   }
   return { hits: mapSearchResponse(r.data) };
 }
-var FIRECRAWL_DEFAULT_BASE, PROBE_TIMEOUT_MS3, PROBE_BODY_BYTES, SCRAPE_TIMEOUT_MS, SEARCH_TIMEOUT_MS, SERVER_MARGIN_MS, SCRAPE_MAX_AGE_MS, PROBE_DOWN_TTL_MS, ProbeMemo, probeCache, engineCache, CRAWL_POLL_MS, CRAWL_STATUS_MAX_BYTES, CRAWL_START_TIMEOUT_MS, CRAWL_CANCEL_TIMEOUT_MS, prefixCache, OPTIONAL_SCRAPE_KEYS, refusedScrapeKeys;
+var FIRECRAWL_DEFAULT_BASE, PROBE_TIMEOUT_MS2, PROBE_BODY_BYTES, SCRAPE_TIMEOUT_MS, SEARCH_TIMEOUT_MS, SERVER_MARGIN_MS, SCRAPE_MAX_AGE_MS, PROBE_DOWN_TTL_MS, ProbeMemo, probeCache, engineCache, CRAWL_POLL_MS, CRAWL_STATUS_MAX_BYTES, CRAWL_START_TIMEOUT_MS, CRAWL_CANCEL_TIMEOUT_MS, prefixCache, OPTIONAL_SCRAPE_KEYS, refusedScrapeKeys;
 var init_firecrawl = __esm({
   "src/firecrawl.ts"() {
     "use strict";
@@ -8051,7 +7595,7 @@ var init_firecrawl = __esm({
     init_stack();
     init_trim();
     FIRECRAWL_DEFAULT_BASE = "http://localhost:3002";
-    PROBE_TIMEOUT_MS3 = 2e3;
+    PROBE_TIMEOUT_MS2 = 2e3;
     PROBE_BODY_BYTES = 4096;
     SCRAPE_TIMEOUT_MS = 45e3;
     SEARCH_TIMEOUT_MS = 3e4;
@@ -8530,12 +8074,21 @@ function looksLikeWall(text) {
   const n = usefulChars(text);
   return n < MIN_USEFUL_CHARS ? `near-empty page (${n} useful characters)` : void 0;
 }
-var MIN_USEFUL_CHARS, LOCAL_WALLS, WALL_MAX_CHARS, ADDRESSES_READER, ADDRESSES_READER_DE, IMPERATIVE;
+function challengeUrl(url) {
+  let target;
+  try {
+    const u = new URL(url);
+    target = `${u.pathname}${u.search}`;
+  } catch {
+    return void 0;
+  }
+  return CHALLENGE_URLS.some((re) => re.test(target)) ? "anti-bot challenge page" : void 0;
+}
+var MIN_USEFUL_CHARS, LOCAL_WALLS, WALL_MAX_CHARS, ADDRESSES_READER, ADDRESSES_READER_DE, IMPERATIVE, CHALLENGE_URLS;
 var init_walls = __esm({
   "src/walls.ts"() {
     "use strict";
     init_junk();
-    init_challenge_url();
     MIN_USEFUL_CHARS = 300;
     LOCAL_WALLS = [
       [/\bcookies? (must|need to|have to|should) be (enabled|turned on|allowed)\b/i, "cookie wall"],
@@ -8551,6 +8104,287 @@ var init_walls = __esm({
     ADDRESSES_READER = /\b(you|your|yours|vous|votre|vos)\b/i;
     ADDRESSES_READER_DE = /\b(Sie|Ihr|Ihre|Ihnen)\b/;
     IMPERATIVE = /^\W*(please\s+)?(accept|allow|agree|enable|turn on|reload|refresh|click|tap|continue|manage|reject|decline|sign in|log in|subscribe|veuillez|acceptez|activez|cliquez|continuer)\b/i;
+    CHALLENGE_URLS = [
+      /\/apology_objects?\//i,
+      // fda.gov and other Akamai-fronted sites: abuse-detection-apology.html
+      /\/abuse[-_]detection\b/i,
+      /\/verify[-_]human\//i,
+      // developer.apple.com/forums/verify-human/verify.html
+      /\/cdn-cgi\/challenge-platform\//i,
+      // Cloudflare
+      /[?&]__cf_chl_\w*=/i,
+      /\/\.within\.website\/x\/cmd\/anubis\//i,
+      // Anubis
+      /\/\.well-known\/sgcaptcha\b/i,
+      // SiteGround
+      /\/_incapsula_resource\b/i,
+      // Imperva
+      /\/distil_r_(?:captcha|blocked)\b/i,
+      // Distil
+      // A gate at the site's root; anywhere deeper (/wiki/CAPTCHA) it is a topic.
+      /^\/(?:captcha|bot[-_]?check|are[-_]you[-_](?:a[-_])?(?:human|robot))(?:\/|\.html?\b|$|\?)/i
+    ];
+  }
+});
+
+// src/structured.ts
+function parseJsonLd(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+  }
+  const lenient = raw.replace(/^\s*(?:\/\*\s*<!\[CDATA\[\s*\*\/|\/\/\s*<!\[CDATA\[|<!\[CDATA\[)/, "").replace(/(?:\/\*\s*\]\]>\s*\*\/|\/\/\s*\]\]>|\]\]>)\s*$/, "").replace(/\s+/g, " ").replace(/,(\s*[}\]])/g, "$1");
+  try {
+    return JSON.parse(lenient);
+  } catch {
+    return void 0;
+  }
+}
+function nestsDeeper(v, max) {
+  const stack = [[v, 0]];
+  while (stack.length) {
+    const [x, depth] = stack.pop();
+    if (!x || typeof x !== "object") continue;
+    if (depth >= max) return true;
+    for (const y of Array.isArray(x) ? x : Object.values(x)) if (y && typeof y === "object") stack.push([y, depth + 1]);
+  }
+  return false;
+}
+function flattenJsonLd(v, out) {
+  if (Array.isArray(v)) for (const x of v) flattenJsonLd(x, out);
+  else if (v && typeof v === "object" && Array.isArray(v["@graph"])) {
+    for (const x of v["@graph"]) out.push(x);
+  } else out.push(v);
+}
+function extractJsonLd(html) {
+  const out = [];
+  const open2 = new RegExp(`<!--|${openTag("script").source}`, "gi");
+  const close = closeTagRe("script");
+  let commentsClose = true;
+  let m;
+  while (m = open2.exec(html)) {
+    if (m[0] === "<!--") {
+      const end = commentsClose ? html.indexOf("-->", m.index + 2) : -1;
+      if (end < 0) commentsClose = false;
+      else open2.lastIndex = end + 3;
+      continue;
+    }
+    close.lastIndex = open2.lastIndex;
+    const c = close.exec(html);
+    if (!c) break;
+    const type = (htmlAttributes(m[0]).get("type") ?? "").split(";")[0].trim().toLowerCase();
+    if (type === "application/ld+json") {
+      const raw = html.slice(open2.lastIndex, c.index).replace(/^\s*<!--/, "").replace(/-->\s*$/, "").trim();
+      const parsed = raw ? parseJsonLd(raw) : void 0;
+      if (parsed !== void 0 && !nestsDeeper(parsed, MAX_JSONLD_DEPTH)) flattenJsonLd(parsed, out);
+    }
+    open2.lastIndex = c.index + c[0].length;
+  }
+  return out;
+}
+function declaresPaidContent(html) {
+  if (!html.includes("isAccessibleForFree")) return false;
+  return extractJsonLd(html).some((node) => {
+    if (!isNode(node)) return false;
+    const { "@type": type, isAccessibleForFree: free } = node;
+    if (free !== false && !/^(?:https?:\/\/schema\.org\/)?false$/i.test(typeof free === "string" ? free.trim() : "")) return false;
+    return (Array.isArray(type) ? type : [type]).some((t) => typeof t === "string" && PAGE_TYPE.test(t));
+  });
+}
+function metaEntriesIn(clean3) {
+  const out = [];
+  for (const m of clean3.matchAll(openTag("meta"))) {
+    const attrs = htmlAttributes(m[0]);
+    const key = (attrs.get("property") ?? attrs.get("name") ?? attrs.get("itemprop"))?.trim().toLowerCase();
+    const content = attrs.has("content") ? decodeEntities(attrs.get("content")).trim() : "";
+    if (key && content) out.push([key, content]);
+  }
+  return out;
+}
+function rank(n) {
+  const types = typesOf(n);
+  if (!types.length) return 1;
+  if (types.some(isWork)) return 4;
+  if (types.some((t) => !CHROME_TYPES.has(t) && !PAGE_TYPES.has(t))) return 3;
+  return types.some((t) => PAGE_TYPES.has(t)) ? 2 : 0;
+}
+function indexById(nodes) {
+  const byId = /* @__PURE__ */ new Map();
+  const visit = (v, depth) => {
+    if (depth > 6) return;
+    if (Array.isArray(v)) {
+      for (const x of v) visit(x, depth + 1);
+      return;
+    }
+    if (!isNode(v)) return;
+    const id = v["@id"];
+    if (typeof id === "string" && Object.keys(v).length > 1 && !byId.has(id)) byId.set(id, v);
+    for (const x of Object.values(v)) if (typeof x === "object") visit(x, depth + 1);
+  };
+  visit(nodes, 0);
+  return byId;
+}
+function allStrings(v) {
+  if (typeof v === "string") return v.trim() ? [v.trim()] : [];
+  if (Array.isArray(v)) return v.flatMap(allStrings);
+  return [];
+}
+function firstString(v) {
+  return allStrings(v)[0];
+}
+function pageMetadata(html, opts = {}) {
+  const clean3 = dropElements(html, METADATA_HIDDEN);
+  const entries = metaEntriesIn(clean3);
+  const meta = /* @__PURE__ */ new Map();
+  for (const [key, content] of entries) if (!meta.has(key)) meta.set(key, content);
+  const jsonLd = extractJsonLd(html);
+  const out = { authors: [], jsonLd };
+  const set = (k, v) => {
+    if (v !== void 0 && out[k] === void 0) out[k] = v;
+  };
+  const authorSeen = /* @__PURE__ */ new Set();
+  const addAuthor = (a) => {
+    if (out.authors.length >= MAX_AUTHORS || authorSeen.has(a)) return;
+    authorSeen.add(a);
+    out.authors.push(a);
+  };
+  const nodes = jsonLd.filter(isNode);
+  const byId = indexById(jsonLd);
+  const deref = (v) => {
+    if (!isNode(v) || typeof v["@id"] !== "string" || "name" in v || "url" in v) return v;
+    return byId.get(v["@id"]) ?? v;
+  };
+  const names = (v) => {
+    if (Array.isArray(v)) return v.flatMap(names);
+    const d = deref(v);
+    return isNode(d) ? allStrings(d.name) : allStrings(d);
+  };
+  const image = (v) => {
+    if (Array.isArray(v)) return v.map(image).find(Boolean);
+    const d = deref(v);
+    return isNode(d) ? firstString(d.url) ?? firstString(d.contentUrl) : firstString(d);
+  };
+  let primary;
+  for (const n of nodes) if (rank(n) > (primary ? rank(primary) : 0)) primary = n;
+  const sources = primary ? [primary, ...nodes.filter((n) => n !== primary && rank(n) === 2)] : [];
+  for (const n of sources) {
+    set("type", firstString(n["@type"]));
+    set("title", firstString(n.headline) ?? names(n.name)[0]);
+    set("description", firstString(n.description));
+    set("publishedAt", firstString(n.datePublished));
+    set("modifiedAt", firstString(n.dateModified));
+    set("imageUrl", image(n.image));
+    set("siteName", names(n.publisher)[0]);
+    if (!out.authors.length) for (const a of names(n.author)) addAuthor(a);
+  }
+  const nameOfA = (...types) => nodes.filter((n) => typesOf(n).some((t) => types.includes(t))).flatMap((n) => names(n.name))[0];
+  set("siteName", nameOfA("WebSite"));
+  set("title", meta.get("og:title") ?? meta.get("twitter:title"));
+  set("description", meta.get("og:description") ?? meta.get("description") ?? meta.get("twitter:description"));
+  set("type", meta.get("og:type"));
+  set("siteName", meta.get("og:site_name"));
+  set("siteName", nameOfA("Organization", "NewsMediaOrganization", "Corporation"));
+  set("publishedAt", meta.get("article:published_time") ?? meta.get("datepublished") ?? meta.get("citation_publication_date"));
+  set("modifiedAt", meta.get("article:modified_time") ?? meta.get("datemodified"));
+  set("imageUrl", meta.get("og:image") ?? meta.get("twitter:image"));
+  set("canonicalUrl", canonicalHref(clean3) ?? sources.map((n) => firstString(n.url)).find(Boolean));
+  const authorKeys = /* @__PURE__ */ new Set(["article:author", "author", "citation_author", "dc.creator"]);
+  for (const [key, v] of entries) if (authorKeys.has(key)) addAuthor(v);
+  if (!primary || rank(primary) < 4) {
+    const read3 = new Set(sources);
+    const rest = nodes.filter((n) => !read3.has(n) && rank(n) > 0);
+    for (const n of rest) {
+      if (out.authors.length) break;
+      for (const a of names(n.author)) addAuthor(a);
+    }
+    set("publishedAt", rest.map((n) => firstString(n.datePublished)).find(Boolean));
+  }
+  set("title", firstElementText(clean3, "title"));
+  if (opts.baseUrl) {
+    for (const k of ["canonicalUrl", "imageUrl"]) {
+      if (out[k] === void 0) continue;
+      const abs = resolveUrl(out[k], opts.baseUrl);
+      if (abs) out[k] = abs;
+      else delete out[k];
+    }
+  }
+  return out;
+}
+function resolveUrl(url, base2) {
+  try {
+    const abs = new URL(url, base2);
+    return abs.protocol === "http:" || abs.protocol === "https:" ? abs.href : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var openTag, MAX_JSONLD_DEPTH, PAGE_TYPE, isNode, CHROME_TYPES, PAGE_TYPES, WORK_TYPES, WORK_SUFFIX, isWork, typesOf, MAX_AUTHORS;
+var init_structured = __esm({
+  "src/structured.ts"() {
+    "use strict";
+    init_entities();
+    init_html();
+    openTag = (name2) => new RegExp(`<${name2}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>`, "gi");
+    MAX_JSONLD_DEPTH = 32;
+    PAGE_TYPE = /(?:Article|Posting|Report|Page|CreativeWork|Review|Recipe)$/;
+    isNode = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+    CHROME_TYPES = /* @__PURE__ */ new Set([
+      "Organization",
+      "Corporation",
+      "NewsMediaOrganization",
+      "WebSite",
+      "BreadcrumbList",
+      "ListItem",
+      "SiteNavigationElement",
+      "WPHeader",
+      "WPFooter",
+      "WPSideBar",
+      "WPAdBlock",
+      "Person",
+      "ImageObject",
+      "SearchAction",
+      "ContactPoint",
+      "PostalAddress"
+    ]);
+    PAGE_TYPES = /* @__PURE__ */ new Set([
+      "WebPage",
+      "ItemPage",
+      "AboutPage",
+      "CollectionPage",
+      "ContactPage",
+      "ProfilePage",
+      "SearchResultsPage",
+      "CheckoutPage",
+      "QAPage",
+      "FAQPage",
+      "MedicalWebPage"
+    ]);
+    WORK_TYPES = /* @__PURE__ */ new Set([
+      "CreativeWork",
+      "Blog",
+      "Book",
+      "Chapter",
+      "Course",
+      "Dataset",
+      "Game",
+      "Guide",
+      "HowTo",
+      "Legislation",
+      "Movie",
+      "MusicAlbum",
+      "Question",
+      "Recipe",
+      "Report",
+      "SoftwareSourceCode",
+      "Thesis",
+      "VideoGame",
+      "VideoObject",
+      "AudioObject"
+    ]);
+    WORK_SUFFIX = /(?:Article|Posting|Event|Review|Product|Application|Episode|Series|Recording)$/;
+    isWork = (t) => WORK_TYPES.has(t) || WORK_SUFFIX.test(t);
+    typesOf = (n) => allStrings(n["@type"]).map((t) => t.slice(Math.max(t.lastIndexOf("/"), t.lastIndexOf(":")) + 1));
+    MAX_AUTHORS = 1e4;
   }
 });
 
@@ -8580,7 +8414,7 @@ function humanCheckLabel(check, lang = "en") {
   const fr = lang === "fr";
   if (/captcha/.test(t)) return "CAPTCHA";
   const vendor = /\b(cloudflare|turnstile|datadome|perimeterx|akamai|imperva|arkose)\b/.exec(t)?.[1];
-  if (vendor) return fr ? `v\xE9rification ${VENDORS2[vendor]}` : `${VENDORS2[vendor]} check`;
+  if (vendor) return fr ? `v\xE9rification ${VENDORS[vendor]}` : `${VENDORS[vendor]} check`;
   if (/\b(?:log|sign) ?-?in\b|\bsignin\b/.test(t)) return fr ? "connexion requise" : "sign-in";
   if (/consent|cookie/.test(t)) return fr ? "bandeau de consentement" : "consent wall";
   return fr ? "v\xE9rification anti-robot" : "human check";
@@ -8755,7 +8589,7 @@ async function notifyHumanDone(cleared, total, opts = {}) {
   const { lang: _l, defaultLocale: _d, ...rest } = opts;
   return notifyHuman(humanAskText([], lang, opts.title).done(cleared, total), { ...rest, platform, env: e, run });
 }
-var HUMAN_ASK_TIMEOUT_MS, GRACE_MS, isFrench, VENDORS2, SITES_SHOWN, MAC_DIALOG, WIN_POPUP;
+var HUMAN_ASK_TIMEOUT_MS, GRACE_MS, isFrench, VENDORS, SITES_SHOWN, MAC_DIALOG, WIN_POPUP;
 var init_ask = __esm({
   "src/ask.ts"() {
     "use strict";
@@ -8765,7 +8599,7 @@ var init_ask = __esm({
     HUMAN_ASK_TIMEOUT_MS = 12e4;
     GRACE_MS = 15e3;
     isFrench = (locale) => /^fr(?:$|[_.@-])/i.test(locale.trim());
-    VENDORS2 = {
+    VENDORS = {
       cloudflare: "Cloudflare",
       turnstile: "Cloudflare",
       datadome: "DataDome",
@@ -8786,6 +8620,247 @@ var init_ask = __esm({
       "end run"
     ];
     WIN_POPUP = "$s = New-Object -ComObject WScript.Shell; [Console]::Out.Write($s.Popup($env:HUMAN_ASK_TEXT, [int]$env:HUMAN_ASK_SECS, $env:HUMAN_ASK_TITLE, 4132))";
+  }
+});
+
+// src/browser/challenge.ts
+function add(out, cond, e) {
+  if (cond) out.push(e);
+}
+function genericEvidence(h, sig) {
+  const out = [];
+  const inTitle = GENERIC_PHRASES.find((p) => h.title.includes(p));
+  add(out, inTitle, { signal: `title mentions "${inTitle}"` });
+  if (h.text.length < PHRASE_TEXT_MAX) {
+    const inText = GENERIC_PHRASES.find((p) => h.text.includes(p));
+    add(out, inText, { signal: `text mentions "${inText}"` });
+  }
+  add(out, frameHas(h, "captcha"), { signal: "captcha frame", widget: true });
+  add(out, sig.status !== void 0 && BLOCKED_STATUS.has(sig.status) && sig.status !== 503 && h.text.trim().length < LITTLE_TEXT, {
+    signal: `status ${sig.status} with almost no text`,
+    interstitial: true
+  });
+  return out;
+}
+function classifyChallenge(sig) {
+  const text = norm((sig.text ?? "").slice(0, 4096));
+  const h = {
+    title: norm(sig.title),
+    text,
+    urls: [...sig.frameUrls ?? [], ...sig.scriptUrls ?? []].map(norm),
+    frames: (sig.frameUrls ?? []).map(norm),
+    scripts: (sig.scriptUrls ?? []).map(norm),
+    cookies: (sig.cookieNames ?? []).map(norm),
+    selectors: (sig.selectors ?? []).map(norm)
+  };
+  const statusBlocked = sig.status !== void 0 && BLOCKED_STATUS.has(sig.status);
+  const littleText = sig.text !== void 0 && sig.text.trim().length < LITTLE_TEXT;
+  const finish2 = (kind, ev2) => ({
+    kind,
+    // An empty page makes a block of what is not a widget or a tag; a widget or a tag needs a blocked status.
+    blocking: statusBlocked || ev2.some((e) => e.interstitial || littleText && !e.weak && !e.widget),
+    signals: ev2.map((e) => e.signal)
+  });
+  for (const [kind, rule] of VENDORS2) {
+    const ev2 = rule(h);
+    if (ev2.some((e) => !e.weak) || ev2.length > 0 && statusBlocked) return finish2(kind, ev2);
+  }
+  const ev = genericEvidence(h, sig);
+  return ev.length > 0 ? finish2("generic", ev) : null;
+}
+function frameUrls(node, out = []) {
+  if (!node) return out;
+  if (node.frame?.url) out.push(node.frame.url);
+  for (const c of node.childFrames ?? []) frameUrls(c, out);
+  return out;
+}
+async function probeChallenge(session) {
+  try {
+    const r = await session.page.send(
+      "Runtime.evaluate",
+      { expression: PROBE, returnByValue: true },
+      { timeoutMs: PROBE_TIMEOUT_MS3 }
+    );
+    const v = r.result?.value;
+    if (typeof v !== "object" || v === null) return { ok: false };
+    const p = v;
+    let tree = [];
+    try {
+      tree = frameUrls((await session.page.send("Page.getFrameTree")).frameTree);
+    } catch {
+    }
+    const challenge = classifyChallenge({
+      url: typeof p.url === "string" ? p.url : "",
+      title: typeof p.title === "string" ? p.title : "",
+      text: typeof p.text === "string" ? p.text : void 0,
+      frameUrls: [...strings(p.iframeSrcs), ...tree],
+      scriptUrls: strings(p.scriptUrls),
+      cookieNames: strings(p.cookieNames),
+      selectors: strings(p.selectors),
+      status: typeof p.status === "number" ? p.status : void 0
+    });
+    return { ok: true, challenge };
+  } catch {
+    return { ok: false };
+  }
+}
+async function detectChallenge(session) {
+  const probe = await probeChallenge(session);
+  return probe.ok ? probe.challenge : null;
+}
+var CHALLENGE_SELECTORS, LITTLE_TEXT, PHRASE_TEXT_MAX, BLOCKED_STATUS, norm, urlHas, frameHas, scriptHas, selHas, datadome, CF_ORCHESTRATE, cloudflare, perimeterx, akamai, imperva, arkose, hcaptcha, recaptcha, VENDORS2, GENERIC_PHRASES, PROBE_TIMEOUT_MS3, PROBE, strings;
+var init_challenge = __esm({
+  "src/browser/challenge.ts"() {
+    "use strict";
+    CHALLENGE_SELECTORS = [
+      "#challenge-form",
+      ".cf-turnstile",
+      ".g-recaptcha",
+      ".h-captcha",
+      "#px-captcha",
+      'iframe[src*="datadome"]',
+      "#sec-if-cpt-container"
+    ];
+    LITTLE_TEXT = 200;
+    PHRASE_TEXT_MAX = 1500;
+    BLOCKED_STATUS = /* @__PURE__ */ new Set([403, 429, 503]);
+    norm = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").replace(/[‘’]/g, "'").toLowerCase();
+    urlHas = (h, needle) => h.urls.find((u) => u.includes(needle));
+    frameHas = (h, needle) => h.frames.find((u) => u.includes(needle));
+    scriptHas = (h, needle) => h.scripts.find((u) => u.includes(needle));
+    selHas = (h, needle) => h.selectors.some((s) => s.includes(needle));
+    datadome = (h) => {
+      const out = [];
+      const frame = frameHas(h, "captcha-delivery.com");
+      add(out, frame, { signal: "captcha-delivery.com", interstitial: true });
+      add(out, scriptHas(h, "captcha-delivery.com"), { signal: "captcha-delivery.com script", weak: true });
+      add(out, selHas(h, "datadome"), { signal: "datadome frame" });
+      add(out, h.cookies.includes("datadome"), { signal: "datadome cookie", weak: true });
+      add(out, urlHas(h, "datadome.co"), { signal: "datadome.co script", weak: true });
+      return out;
+    };
+    CF_ORCHESTRATE = /\/cdn-cgi\/challenge-platform\/(?:h\/[a-z]\/)?orchestrate\//;
+    cloudflare = (h) => {
+      const out = [];
+      const t = h.title.trim();
+      add(out, t.includes("just a moment") || t.startsWith("un instant") || t.includes("attention required! | cloudflare"), {
+        signal: `title "${h.title.trim()}"`,
+        interstitial: true
+      });
+      add(out, selHas(h, "#challenge-form"), { signal: "#challenge-form", interstitial: true });
+      add(out, urlHas(h, "cf-chl") || urlHas(h, "__cf_chl"), { signal: "cf-chl", interstitial: true });
+      const platform = h.urls.filter((u) => u.includes("/cdn-cgi/challenge-platform/") && !u.includes("turnstile"));
+      add(
+        out,
+        platform.some((u) => CF_ORCHESTRATE.test(u)),
+        { signal: "/cdn-cgi/challenge-platform/ orchestrate", interstitial: true }
+      );
+      add(
+        out,
+        platform.some((u) => !CF_ORCHESTRATE.test(u)),
+        { signal: "/cdn-cgi/challenge-platform/", weak: true }
+      );
+      add(
+        out,
+        h.cookies.some((c) => c.startsWith("cf-chl") || c.startsWith("__cf_chl")),
+        { signal: "cf-chl cookie", weak: true }
+      );
+      add(out, selHas(h, ".cf-turnstile"), { signal: ".cf-turnstile", widget: true });
+      add(out, frameHas(h, "challenges.cloudflare.com"), { signal: "challenges.cloudflare.com frame", widget: true });
+      add(out, scriptHas(h, "challenges.cloudflare.com"), { signal: "challenges.cloudflare.com script", weak: true });
+      return out;
+    };
+    perimeterx = (h) => {
+      const out = [];
+      add(out, selHas(h, "px-captcha"), { signal: "#px-captcha", interstitial: true });
+      add(out, h.text.includes("press & hold") || h.text.includes("appuyez et maintenez"), { signal: "Press & Hold", interstitial: true });
+      add(out, urlHas(h, "captcha.px-cdn.net"), { signal: "captcha.px-cdn.net", widget: true });
+      const tag = urlHas(h, "px-cdn.net") ?? urlHas(h, "px-cloud.net");
+      add(out, tag, { signal: "px script", weak: true });
+      add(
+        out,
+        h.cookies.some((c) => c === "_px3" || c === "_pxvid" || c === "_pxhd"),
+        { signal: "_px cookie", weak: true }
+      );
+      return out;
+    };
+    akamai = (h) => {
+      const out = [];
+      add(out, h.title.includes("access denied") && h.text.includes("reference #"), { signal: "Access Denied + Reference #", interstitial: true });
+      add(out, urlHas(h, "sec-if-cpt") || selHas(h, "sec-if-cpt") || selHas(h, "sec-cpt"), { signal: "sec-if-cpt", interstitial: true });
+      add(out, urlHas(h, "edgesuite.net") || h.text.includes("edgesuite.net"), { signal: "edgesuite.net" });
+      add(out, h.cookies.includes("sec_cpt"), { signal: "sec_cpt cookie", weak: true });
+      return out;
+    };
+    imperva = (h) => {
+      const out = [];
+      add(out, h.text.includes("incapsula incident id"), { signal: "Incapsula incident ID", interstitial: true });
+      add(out, urlHas(h, "_incapsula_resource") || h.text.includes("_incapsula_resource"), { signal: "_Incapsula_Resource", weak: true });
+      add(
+        out,
+        h.cookies.some((c) => c.startsWith("incap_ses")),
+        { signal: "incap_ses cookie", weak: true }
+      );
+      return out;
+    };
+    arkose = (h) => {
+      const out = [];
+      const f = frameHas(h, "arkoselabs.com") ?? frameHas(h, "funcaptcha");
+      add(out, f, { signal: f?.includes("funcaptcha") ? "funcaptcha" : "arkoselabs.com", widget: true });
+      add(out, scriptHas(h, "arkoselabs.com") ?? scriptHas(h, "funcaptcha"), { signal: "arkose script", weak: true });
+      return out;
+    };
+    hcaptcha = (h) => {
+      const out = [];
+      add(out, frameHas(h, "hcaptcha.com"), { signal: "hcaptcha.com frame", widget: true });
+      add(out, scriptHas(h, "hcaptcha.com"), { signal: "hcaptcha.com script", weak: true });
+      add(out, selHas(h, ".h-captcha"), { signal: ".h-captcha", widget: true });
+      return out;
+    };
+    recaptcha = (h) => {
+      const out = [];
+      add(out, frameHas(h, "google.com/recaptcha") || frameHas(h, "recaptcha.net"), { signal: "recaptcha frame", widget: true });
+      add(out, scriptHas(h, "google.com/recaptcha") || scriptHas(h, "recaptcha.net"), { signal: "recaptcha script", weak: true });
+      add(out, selHas(h, ".g-recaptcha"), { signal: ".g-recaptcha", widget: true });
+      return out;
+    };
+    VENDORS2 = [
+      ["datadome", datadome],
+      ["cloudflare", cloudflare],
+      ["perimeterx", perimeterx],
+      ["akamai", akamai],
+      ["imperva", imperva],
+      ["arkose", arkose],
+      ["hcaptcha", hcaptcha],
+      ["recaptcha", recaptcha]
+    ];
+    GENERIC_PHRASES = [
+      "captcha",
+      "are you a robot",
+      "are you human",
+      "verify you are human",
+      "verify you're human",
+      "unusual traffic",
+      "checking your browser",
+      "verifiez que vous etes humain",
+      "je ne suis pas un robot"
+    ];
+    PROBE_TIMEOUT_MS3 = 3e3;
+    PROBE = `(() => {
+  const sel = ${JSON.stringify(CHALLENGE_SELECTORS)}.filter((s) => { try { return !!document.querySelector(s); } catch { return false; } });
+  const nav = performance.getEntriesByType("navigation")[0];
+  return {
+    url: location.href,
+    title: document.title || "",
+    text: (document.body ? document.body.innerText : "").slice(0, 4096),
+    scriptUrls: Array.from(document.scripts, (s) => s.src).filter(Boolean),
+    iframeSrcs: Array.from(document.querySelectorAll("iframe"), (f) => f.src).filter(Boolean),
+    cookieNames: (() => { try { return document.cookie.split(";").map((c) => c.split("=")[0].trim()).filter(Boolean); } catch (e) { return []; } })(),
+    selectors: sel,
+    status: nav && nav.responseStatus > 0 ? nav.responseStatus : undefined,
+  };
+})()`;
+    strings = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
   }
 });
 
@@ -11752,7 +11827,6 @@ async function render(url, opts, deps, timeoutMs, run) {
       finalUrl: first.finalUrl,
       status: code >= 400 ? code : 403,
       extractor: "browser",
-      ...asksForAHuman(c) ? { humanCheck: { by: c.kind, finalUrl: first.finalUrl, status: code >= 400 ? code : 403, signals: c.signals } } : {},
       note: `${c.kind} challenge \u2014 open it with \`${brand().cli} browser open ${url}\` and let the human solve it`
     });
     const asIs = challenge?.blocking ? blocked(challenge) : first;
@@ -11891,7 +11965,6 @@ var init_read = __esm({
     init_brand();
     init_fetch();
     init_challenge();
-    init_human_check();
     init_deps();
     init_launch();
     init_discovery();
@@ -12097,15 +12170,13 @@ async function httpGet(url, opts = {}) {
       }) : carriesCredential(headers) ? await authorizedGet(url, init, anyUrl) : { response: await fetch(url, init) };
       if ("failure" in requested) return requested.failure;
       const res = requested.response;
-      const challengedBy = challengeHeader(res.headers);
       const meta = {
         contentType: res.headers.get("content-type") ?? "",
         url: res.url || url,
         etag: res.headers.get("etag") ?? void 0,
         lastModified: res.headers.get("last-modified") ?? void 0,
         rateLimited: detectRateLimited(res.status, res.headers),
-        retryAfterMs: parseRetryAfter(res.headers, Number.POSITIVE_INFINITY),
-        ...challengedBy ? { challengedBy } : {}
+        retryAfterMs: parseRetryAfter(res.headers, Number.POSITIVE_INFINITY)
       };
       const mime = mimeOf(meta.contentType);
       const filename = dispositionFilename(res.headers.get("content-disposition"));
@@ -12120,7 +12191,7 @@ async function httpGet(url, opts = {}) {
         ctrl.abort();
         return { ok: false, status: res.status, body: "", bytesRead: 0, truncated: true, ...meta, error: `response too large: ${declared} bytes > ${max} cap` };
       }
-      const wait = RETRY_STATUS.has(res.status) && attempt < attempts - 1 && !challengedBy ? retryDelayMs(meta.retryAfterMs) : void 0;
+      const wait = RETRY_STATUS.has(res.status) && attempt < attempts - 1 ? retryDelayMs(meta.retryAfterMs) : void 0;
       if (wait !== void 0) {
         await res.body?.cancel();
         last = { ok: false, status: res.status, body: "", bytesRead: 0, truncated: false, ...meta };
@@ -12577,7 +12648,6 @@ function firecrawlPage(url, data, format) {
   if ((data.statusCode ?? 200) >= 400) return void 0;
   const text = firecrawlText(data.markdown, format);
   if (!text.trim()) return void 0;
-  if (detectHumanCheck({ url: data.finalUrl || url, status: 200, body: text, contentType: "text/markdown" })) return void 0;
   return { text, title: data.title, finalUrl: data.finalUrl || url, status: data.statusCode ?? 200, extractor: "firecrawl" };
 }
 async function readWithoutBrowser(url, opts, wantsPdf, wantsDoc, seen) {
@@ -12631,7 +12701,7 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
   if (opts.signal?.aborted) return cancelled();
   const toldToWait = (res.retryAfterMs ?? 0) > RETRY_AFTER_CAP_MS;
   let asBrowser = brand().defaultUa !== "contact";
-  if (!res.ok && !toldToWait && !asBrowser && (res.status === 403 || res.status === 429) && !detectHumanCheck(res)) {
+  if (!res.ok && !toldToWait && !asBrowser && (res.status === 403 || res.status === 429)) {
     res = await httpGet(url, { ...fetchOpts, userAgent: browserUa(), acceptLanguage: opts.acceptLanguage ?? "en-US,en;q=0.9" });
     asBrowser = true;
   }
@@ -12643,19 +12713,9 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
     if (opts.signal?.aborted) return cancelled();
     if (again.status !== 0 && !challengeUrl(again.url)) res = again;
   }
-  const check = detectHumanCheck(res);
-  if (check) {
+  if (challengeUrl(res.url)) {
     seen.page = true;
-    const lead = challengeUrl(res.url) ? `Could not read ${url}: it was redirected to an anti-bot challenge (${res.url})` : res.ok ? `Could not read ${url} (status ${res.status})` : `Could not fetch ${url} (status ${res.status})`;
-    return {
-      text: "",
-      finalUrl: res.url,
-      status: res.status,
-      note: humanCheckNote(lead, check),
-      humanCheck: check,
-      ...res.rateLimited ? { rateLimited: true } : {},
-      ...res.retryAfterMs !== void 0 ? { retryAfterMs: res.retryAfterMs } : {}
-    };
+    return { text: "", finalUrl: res.url, status: res.status, note: `Could not read ${url}: it was redirected to an anti-bot challenge (${res.url}).` };
   }
   if (res.status === 304) {
     return { text: "", finalUrl: res.url, status: 304, etag: res.etag ?? opts.headers?.["if-none-match"], lastModified: res.lastModified };
@@ -12743,14 +12803,18 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
   const body = !res.body && res.bytes ? decodeBody(res.bytes, res.contentType) : res.body;
   const isHtml = HTML_TYPE_RE.test(mime) || ambiguousType && /^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|article\b|main\b|p\b|h[1-6]\b)/i.test(body);
   seen.page = isHtml;
-  const extracted = isHtml ? extractFromHtml(body, res.url, opts) : { text: trimBlankLines(body), consentDropped: 0, title: void 0, canonical: void 0, metaDescription: void 0 };
+  const extracted = isHtml ? extractFromHtml(body, res.url, opts) : { text: trimBlankLines(body), consentDropped: 0, title: void 0, canonical: void 0, metaDescription: void 0, paywalled: void 0 };
   const notDocument = answeredHtml ? `${url} looked like ${claimsPdf ? "a PDF" : "an office document"} but the server returned HTML (a login wall or landing page?), so it was read as a web page.` : void 0;
   const cut = res.truncated ? `Read only the first ${res.bytesRead} bytes of ${url} (the response size cap), so this text is a prefix.` : void 0;
+  const blank = isHtml && !extracted.text.trim() ? `Read ${url} but its HTML holds no text${/<script[\s>]/i.test(body) ? ": its scripts draw the page, and only a browser runs them" : ""}.` : void 0;
+  const paid = extracted.paywalled && extracted.text ? `${url} declares itself paid content, so this text may be only the part shown before its paywall.` : void 0;
+  const { paywalled, ...read3 } = extracted;
   return {
-    ...extracted,
+    ...read3,
+    ...paywalled ? { paywalled } : {},
     finalUrl: res.url,
     status: res.status,
-    note: [firecrawlNote, notDocument, cut].filter(Boolean).join(" ") || void 0,
+    note: [firecrawlNote, notDocument, cut, blank, paid].filter(Boolean).join(" ") || void 0,
     ...res.truncated ? { truncated: true } : {},
     ...validators
   };
@@ -12767,8 +12831,24 @@ function extractFromHtml(html, finalUrl, opts = {}) {
     title: pageTitleIn(clean3),
     canonical: absoluteCanonical(canonicalHref(clean3), finalUrl),
     metaDescription: metaDescriptionOf(clean3),
+    ...declaresPaidContent(html) ? { paywalled: true } : {},
     ...opts.keepHtml ? { html } : {}
   };
+}
+function trimBlankLines(s) {
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 10) start = i + 1;
+    else if (c !== 32 && c !== 9 && c !== 13) break;
+  }
+  let end = s.length;
+  for (let i = s.length - 1; i >= start; i--) {
+    const c = s.charCodeAt(i);
+    if (c === 10) end = i + 1;
+    else if (c !== 32 && c !== 9 && c !== 13) break;
+  }
+  return start === 0 && end === s.length ? s : s.slice(start, end);
 }
 function stripConsentBoilerplate(text, opts = {}) {
   if (opts.markdown) return stripConsentMarkdown(text);
@@ -12822,7 +12902,7 @@ function metaDescriptionOf(html) {
   }
   return og;
 }
-var DEFAULT_BROWSER_UA, RETRY_STATUS, defaultTimeoutMs2, mimeOf, namesDocument, CREDENTIAL_HEADERS, carriesCredential, anyUrl, INLINE_FORMAT, INLINE_FORMAT_TAG, NUL2, PRE_SLOT, PRE_SLOT_INLINE, HEADING_OPEN, HEADING_BOUNDARY, PERMALINK, visibleLength, ROLE_MAIN, ROLE_MAIN_TAG, CONTENT_WORDS, CHROME_WORDS, CLOSES_P, isLinkList, MIN_PROSE, PDF_URL_RE, PDF_ROUTE_RE, NON_PDF_TAIL_RE, PDF_FETCH_OPTS, DOC_FETCH_OPTS, PURE_VIDEO_HOSTS, HTML_TYPE_RE, NON_TEXT_TYPE_RE, CONSENT_PATTERNS, CONSENT_ACTIONS, BANNER_VOICE, BUTTON_LABEL, BUTTON_LENGTH, NOTICE_LENGTH, MD_FENCE, MD_LINE_START, MD_DESTINATION, MD_MARKUP;
+var DEFAULT_BROWSER_UA, RETRY_STATUS, defaultTimeoutMs2, DEFAULT_MAX_RESPONSE_BYTES, mimeOf, namesDocument, CREDENTIAL_HEADERS, carriesCredential, anyUrl, INLINE_FORMAT, INLINE_FORMAT_TAG, NUL2, PRE_SLOT, PRE_SLOT_INLINE, HEADING_OPEN, HEADING_BOUNDARY, PERMALINK, visibleLength, ROLE_MAIN, ROLE_MAIN_TAG, CONTENT_WORDS, CHROME_WORDS, CLOSES_P, isLinkList, MIN_PROSE, PDF_URL_RE, PDF_ROUTE_RE, NON_PDF_TAIL_RE, PDF_FETCH_OPTS, DOC_FETCH_OPTS, PURE_VIDEO_HOSTS, HTML_TYPE_RE, NON_TEXT_TYPE_RE, CONSENT_PATTERNS, CONSENT_ACTIONS, BANNER_VOICE, BUTTON_LABEL, BUTTON_LENGTH, NOTICE_LENGTH, MD_FENCE, MD_LINE_START, MD_DESTINATION, MD_MARKUP;
 var init_fetch = __esm({
   "src/fetch.ts"() {
     "use strict";
@@ -12839,16 +12919,16 @@ var init_fetch = __esm({
     init_firecrawl();
     init_markdown_text();
     init_forge_host();
-    init_human_check();
     init_video();
     init_mode();
     init_junk();
     init_walls();
     init_shared();
-    init_trim();
+    init_structured();
     DEFAULT_BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     RETRY_STATUS = /* @__PURE__ */ new Set([429, 503, 502, 504]);
     defaultTimeoutMs2 = () => envInt("TIMEOUT_MS", 2e4, 1e3, 3e5);
+    DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     mimeOf = (contentType) => contentType.split(";")[0].trim().toLowerCase();
     namesDocument = (filename) => filename !== void 0 && (PDF_URL_RE.test(filename) || docFormatForUrl(filename) !== void 0);
     CREDENTIAL_HEADERS = ["authorization", "cookie", "proxy-authorization", "x-api-key", "api-key", "private-token", "x-auth-token"];
@@ -16001,14 +16081,14 @@ function markupOnly(xml) {
   return out + xml.slice(pos);
 }
 function elements(xml, name2, limit = Number.POSITIVE_INFINITY) {
-  const scan2 = markupOnly(xml);
+  const scan = markupOnly(xml);
   const open2 = openerRe(name2);
   const close = closeTagRe(name2);
   const out = [];
   open2.lastIndex = 0;
   let m;
-  while (out.length < limit && (m = open2.exec(scan2))) {
-    const tagEnd = scan2.indexOf(">", open2.lastIndex);
+  while (out.length < limit && (m = open2.exec(scan))) {
+    const tagEnd = scan.indexOf(">", open2.lastIndex);
     if (tagEnd < 0) break;
     const attrs = xml.slice(open2.lastIndex, tagEnd);
     if (attrs.endsWith("/")) {
@@ -16017,7 +16097,7 @@ function elements(xml, name2, limit = Number.POSITIVE_INFINITY) {
       continue;
     }
     close.lastIndex = tagEnd + 1;
-    const c = close.exec(scan2);
+    const c = close.exec(scan);
     if (!c) break;
     out.push({ attrs, inner: xml.slice(tagEnd + 1, c.index), from: m.index, to: c.index + c[0].length });
     open2.lastIndex = c.index + c[0].length;
@@ -16079,7 +16159,7 @@ var SUMMARY_MAX = 500;
 function clip2(s) {
   return s && s.length > SUMMARY_MAX ? `${s.slice(0, SUMMARY_MAX).trimEnd()}\u2026` : s;
 }
-function resolveUrl(href, base2) {
+function resolveUrl2(href, base2) {
   if (!base2) return href;
   try {
     return new URL(href, base2).href;
@@ -16124,9 +16204,9 @@ function itemUrl(block, base2, link = "link") {
   const rels = (attrs) => attrs.get("rel")?.toLowerCase().split(/\s+/) ?? [];
   const pick2 = links.find((a) => hrefOf(a) && (rels(a).length === 0 || rels(a).includes("alternate"))) ?? links.find((a) => hrefOf(a) && !rels(a).some((r) => NOT_THE_PAGE.has(r))) ?? links.find((a) => hrefOf(a));
   const href = pick2 && hrefOf(pick2);
-  if (href) return resolveUrl(href, base2);
+  if (href) return resolveUrl2(href, base2);
   const text = tagText(block, link);
-  if (text) return resolveUrl(text, base2);
+  if (text) return resolveUrl2(text, base2);
   const guid = elements(block, "guid", 1)[0];
   if (!guid || htmlAttributes(guid.attrs).get("ispermalink")?.toLowerCase() === "false") return void 0;
   const value = collapse2(xmlText(guid.inner));
@@ -16134,7 +16214,7 @@ function itemUrl(block, base2, link = "link") {
 }
 function xmlBase(attrs, above) {
   const declared = htmlAttributes(attrs).get("xml:base");
-  return declared ? resolveUrl(decodeEntities(declared).trim(), above) : above;
+  return declared ? resolveUrl2(decodeEntities(declared).trim(), above) : above;
 }
 function parseFeed(xml, baseUrl) {
   if (withoutBom(xml).trimStart().startsWith("{")) return parseJsonFeed(xml, baseUrl);
@@ -16192,7 +16272,7 @@ function parseJsonFeed(text, baseUrl) {
     const id = typeof entry.id === "number" ? String(entry.id) : str6(entry.id);
     if (id) it.id = id;
     const url = str6(entry.url) ?? str6(entry.external_url);
-    if (url) it.url = resolveUrl(url, baseUrl);
+    if (url) it.url = resolveUrl2(url, baseUrl);
     const title2 = str6(entry.title);
     if (title2) it.title = title2;
     const published = str6(entry.date_published) ?? str6(entry.date_modified);
@@ -17987,251 +18067,7 @@ function closingNote(rungs, cancelled) {
 
 // src/cli.ts
 init_cache();
-
-// src/structured.ts
-init_entities();
-init_html();
-var openTag = (name2) => new RegExp(`<${name2}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>`, "gi");
-function parseJsonLd(raw) {
-  try {
-    return JSON.parse(raw);
-  } catch {
-  }
-  const lenient = raw.replace(/^\s*(?:\/\*\s*<!\[CDATA\[\s*\*\/|\/\/\s*<!\[CDATA\[|<!\[CDATA\[)/, "").replace(/(?:\/\*\s*\]\]>\s*\*\/|\/\/\s*\]\]>|\]\]>)\s*$/, "").replace(/\s+/g, " ").replace(/,(\s*[}\]])/g, "$1");
-  try {
-    return JSON.parse(lenient);
-  } catch {
-    return void 0;
-  }
-}
-var MAX_JSONLD_DEPTH = 32;
-function nestsDeeper(v, max) {
-  const stack = [[v, 0]];
-  while (stack.length) {
-    const [x, depth] = stack.pop();
-    if (!x || typeof x !== "object") continue;
-    if (depth >= max) return true;
-    for (const y of Array.isArray(x) ? x : Object.values(x)) if (y && typeof y === "object") stack.push([y, depth + 1]);
-  }
-  return false;
-}
-function flattenJsonLd(v, out) {
-  if (Array.isArray(v)) for (const x of v) flattenJsonLd(x, out);
-  else if (v && typeof v === "object" && Array.isArray(v["@graph"])) {
-    for (const x of v["@graph"]) out.push(x);
-  } else out.push(v);
-}
-function extractJsonLd(html) {
-  const out = [];
-  const open2 = new RegExp(`<!--|${openTag("script").source}`, "gi");
-  const close = closeTagRe("script");
-  let commentsClose = true;
-  let m;
-  while (m = open2.exec(html)) {
-    if (m[0] === "<!--") {
-      const end = commentsClose ? html.indexOf("-->", m.index + 2) : -1;
-      if (end < 0) commentsClose = false;
-      else open2.lastIndex = end + 3;
-      continue;
-    }
-    close.lastIndex = open2.lastIndex;
-    const c = close.exec(html);
-    if (!c) break;
-    const type = (htmlAttributes(m[0]).get("type") ?? "").split(";")[0].trim().toLowerCase();
-    if (type === "application/ld+json") {
-      const raw = html.slice(open2.lastIndex, c.index).replace(/^\s*<!--/, "").replace(/-->\s*$/, "").trim();
-      const parsed = raw ? parseJsonLd(raw) : void 0;
-      if (parsed !== void 0 && !nestsDeeper(parsed, MAX_JSONLD_DEPTH)) flattenJsonLd(parsed, out);
-    }
-    open2.lastIndex = c.index + c[0].length;
-  }
-  return out;
-}
-function metaEntriesIn(clean3) {
-  const out = [];
-  for (const m of clean3.matchAll(openTag("meta"))) {
-    const attrs = htmlAttributes(m[0]);
-    const key = (attrs.get("property") ?? attrs.get("name") ?? attrs.get("itemprop"))?.trim().toLowerCase();
-    const content = attrs.has("content") ? decodeEntities(attrs.get("content")).trim() : "";
-    if (key && content) out.push([key, content]);
-  }
-  return out;
-}
-var isNode = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-var CHROME_TYPES = /* @__PURE__ */ new Set([
-  "Organization",
-  "Corporation",
-  "NewsMediaOrganization",
-  "WebSite",
-  "BreadcrumbList",
-  "ListItem",
-  "SiteNavigationElement",
-  "WPHeader",
-  "WPFooter",
-  "WPSideBar",
-  "WPAdBlock",
-  "Person",
-  "ImageObject",
-  "SearchAction",
-  "ContactPoint",
-  "PostalAddress"
-]);
-var PAGE_TYPES = /* @__PURE__ */ new Set([
-  "WebPage",
-  "ItemPage",
-  "AboutPage",
-  "CollectionPage",
-  "ContactPage",
-  "ProfilePage",
-  "SearchResultsPage",
-  "CheckoutPage",
-  "QAPage",
-  "FAQPage",
-  "MedicalWebPage"
-]);
-var WORK_TYPES = /* @__PURE__ */ new Set([
-  "CreativeWork",
-  "Blog",
-  "Book",
-  "Chapter",
-  "Course",
-  "Dataset",
-  "Game",
-  "Guide",
-  "HowTo",
-  "Legislation",
-  "Movie",
-  "MusicAlbum",
-  "Question",
-  "Recipe",
-  "Report",
-  "SoftwareSourceCode",
-  "Thesis",
-  "VideoGame",
-  "VideoObject",
-  "AudioObject"
-]);
-var WORK_SUFFIX = /(?:Article|Posting|Event|Review|Product|Application|Episode|Series|Recording)$/;
-var isWork = (t) => WORK_TYPES.has(t) || WORK_SUFFIX.test(t);
-var typesOf = (n) => allStrings(n["@type"]).map((t) => t.slice(Math.max(t.lastIndexOf("/"), t.lastIndexOf(":")) + 1));
-function rank(n) {
-  const types = typesOf(n);
-  if (!types.length) return 1;
-  if (types.some(isWork)) return 4;
-  if (types.some((t) => !CHROME_TYPES.has(t) && !PAGE_TYPES.has(t))) return 3;
-  return types.some((t) => PAGE_TYPES.has(t)) ? 2 : 0;
-}
-function indexById(nodes) {
-  const byId = /* @__PURE__ */ new Map();
-  const visit = (v, depth) => {
-    if (depth > 6) return;
-    if (Array.isArray(v)) {
-      for (const x of v) visit(x, depth + 1);
-      return;
-    }
-    if (!isNode(v)) return;
-    const id = v["@id"];
-    if (typeof id === "string" && Object.keys(v).length > 1 && !byId.has(id)) byId.set(id, v);
-    for (const x of Object.values(v)) if (typeof x === "object") visit(x, depth + 1);
-  };
-  visit(nodes, 0);
-  return byId;
-}
-function allStrings(v) {
-  if (typeof v === "string") return v.trim() ? [v.trim()] : [];
-  if (Array.isArray(v)) return v.flatMap(allStrings);
-  return [];
-}
-function firstString(v) {
-  return allStrings(v)[0];
-}
-function pageMetadata(html, opts = {}) {
-  const clean3 = dropElements(html, METADATA_HIDDEN);
-  const entries = metaEntriesIn(clean3);
-  const meta = /* @__PURE__ */ new Map();
-  for (const [key, content] of entries) if (!meta.has(key)) meta.set(key, content);
-  const jsonLd = extractJsonLd(html);
-  const out = { authors: [], jsonLd };
-  const set = (k, v) => {
-    if (v !== void 0 && out[k] === void 0) out[k] = v;
-  };
-  const authorSeen = /* @__PURE__ */ new Set();
-  const addAuthor = (a) => {
-    if (out.authors.length >= MAX_AUTHORS || authorSeen.has(a)) return;
-    authorSeen.add(a);
-    out.authors.push(a);
-  };
-  const nodes = jsonLd.filter(isNode);
-  const byId = indexById(jsonLd);
-  const deref = (v) => {
-    if (!isNode(v) || typeof v["@id"] !== "string" || "name" in v || "url" in v) return v;
-    return byId.get(v["@id"]) ?? v;
-  };
-  const names = (v) => {
-    if (Array.isArray(v)) return v.flatMap(names);
-    const d = deref(v);
-    return isNode(d) ? allStrings(d.name) : allStrings(d);
-  };
-  const image = (v) => {
-    if (Array.isArray(v)) return v.map(image).find(Boolean);
-    const d = deref(v);
-    return isNode(d) ? firstString(d.url) ?? firstString(d.contentUrl) : firstString(d);
-  };
-  let primary;
-  for (const n of nodes) if (rank(n) > (primary ? rank(primary) : 0)) primary = n;
-  const sources = primary ? [primary, ...nodes.filter((n) => n !== primary && rank(n) === 2)] : [];
-  for (const n of sources) {
-    set("type", firstString(n["@type"]));
-    set("title", firstString(n.headline) ?? names(n.name)[0]);
-    set("description", firstString(n.description));
-    set("publishedAt", firstString(n.datePublished));
-    set("modifiedAt", firstString(n.dateModified));
-    set("imageUrl", image(n.image));
-    set("siteName", names(n.publisher)[0]);
-    if (!out.authors.length) for (const a of names(n.author)) addAuthor(a);
-  }
-  const nameOfA = (...types) => nodes.filter((n) => typesOf(n).some((t) => types.includes(t))).flatMap((n) => names(n.name))[0];
-  set("siteName", nameOfA("WebSite"));
-  set("title", meta.get("og:title") ?? meta.get("twitter:title"));
-  set("description", meta.get("og:description") ?? meta.get("description") ?? meta.get("twitter:description"));
-  set("type", meta.get("og:type"));
-  set("siteName", meta.get("og:site_name"));
-  set("siteName", nameOfA("Organization", "NewsMediaOrganization", "Corporation"));
-  set("publishedAt", meta.get("article:published_time") ?? meta.get("datepublished") ?? meta.get("citation_publication_date"));
-  set("modifiedAt", meta.get("article:modified_time") ?? meta.get("datemodified"));
-  set("imageUrl", meta.get("og:image") ?? meta.get("twitter:image"));
-  set("canonicalUrl", canonicalHref(clean3) ?? sources.map((n) => firstString(n.url)).find(Boolean));
-  const authorKeys = /* @__PURE__ */ new Set(["article:author", "author", "citation_author", "dc.creator"]);
-  for (const [key, v] of entries) if (authorKeys.has(key)) addAuthor(v);
-  if (!primary || rank(primary) < 4) {
-    const read3 = new Set(sources);
-    const rest = nodes.filter((n) => !read3.has(n) && rank(n) > 0);
-    for (const n of rest) {
-      if (out.authors.length) break;
-      for (const a of names(n.author)) addAuthor(a);
-    }
-    set("publishedAt", rest.map((n) => firstString(n.datePublished)).find(Boolean));
-  }
-  set("title", firstElementText(clean3, "title"));
-  if (opts.baseUrl) {
-    for (const k of ["canonicalUrl", "imageUrl"]) {
-      if (out[k] === void 0) continue;
-      const abs = resolveUrl2(out[k], opts.baseUrl);
-      if (abs) out[k] = abs;
-      else delete out[k];
-    }
-  }
-  return out;
-}
-var MAX_AUTHORS = 1e4;
-function resolveUrl2(url, base2) {
-  try {
-    const abs = new URL(url, base2);
-    return abs.protocol === "http:" || abs.protocol === "https:" ? abs.href : void 0;
-  } catch {
-    return void 0;
-  }
-}
+init_structured();
 
 // src/repo.ts
 init_brand();
@@ -22746,8 +22582,7 @@ async function dispatch(argv) {
       cached: r2.cached === true,
       chars: r2.text.length,
       note: r2.note,
-      ...r2.humanCheck ? { humanCheck: r2.humanCheck } : {},
-      ...r2.provided ? { provided: r2.provided } : {},
+      ...r2.paywalled ? { paywalled: true } : {},
       text: r2.text,
       fullPage,
       consentDropped: r2.consentDropped ?? 0,

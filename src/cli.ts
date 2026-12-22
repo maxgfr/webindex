@@ -2386,6 +2386,7 @@ async function dispatch(argv: string[]): Promise<void> {
       note: r.note,
       ...(r.humanCheck ? { humanCheck: r.humanCheck } : {}),
       ...(r.provided ? { provided: r.provided } : {}),
+      ...(r.paywalled ? { paywalled: true } : {}),
       text: r.text,
       fullPage,
       consentDropped: r.consentDropped ?? 0,
