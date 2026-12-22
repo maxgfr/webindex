@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -800,6 +802,40 @@ describe("cloning, against a real local repository", () => {
   it("reports both attempts when a clone cannot succeed", async () => {
     const missing = resolveRepo(`file://${join(origin, "nope")}`);
     await expect(ensureClone(missing)).rejects.toThrow(/git clone failed[\s\S]*attempt 1[\s\S]*attempt 2/);
+  });
+
+  it.each([
+    [401, /repository not found, or private and git has no credentials for it/],
+    [404, /repository 'http:\/\/127\.0\.0\.1:\d+\/acme\/typo\.git\/' not found/],
+  ])("says a repository is missing when the forge answers %i, and asks once", async (status, said) => {
+    // A forge does not say whether a repository is missing or private: it asks
+    // for a sign-in, and git then reported the prompt it could not show
+    // ("could not read Username for 'https://github.com'"), twice.
+    const asked: string[] = [];
+    const forge = createServer((req, res) => {
+      asked.push(req.url ?? "");
+      res.writeHead(status, status === 401 ? { "WWW-Authenticate": 'Basic realm="forge"' } : {}).end();
+    });
+    await new Promise<void>((done) => forge.listen(0, "127.0.0.1", done));
+    // This machine's own helpers and language stay out of it.
+    vi.stubEnv("GIT_CONFIG_GLOBAL", process.platform === "win32" ? "NUL" : "/dev/null");
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_ASKPASS", "");
+    vi.stubEnv("SSH_ASKPASS", "");
+    vi.stubEnv("LC_ALL", "fr_FR.UTF-8");
+    try {
+      const err = await ensureClone(resolveRepo(`http://127.0.0.1:${(forge.address() as AddressInfo).port}/acme/typo`)).then(
+        () => undefined,
+        (e: Error) => e,
+      );
+      expect(err?.message).toMatch(/^git clone failed for http/);
+      expect(err?.message).toMatch(said);
+      expect(err?.message).not.toContain("attempt 2");
+      expect(asked).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+      await new Promise((done) => forge.close(done));
+    }
   });
 
   it("refuses a ref whose slug names a path, before anything is cloned or removed", async () => {
