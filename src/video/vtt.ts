@@ -68,17 +68,16 @@ export function parseVtt(src: string, opts: { rolling?: boolean } = {}): VideoSe
   const out: VideoSegment[] = [];
   // The lines the previous cue put on screen.
   let shown: string[] = [];
-  for (const block of text.split(/\n{2,}/)) {
-    const raw = block.split("\n");
-    const at = raw.findIndex((l) => TIMING.test(l));
-    if (at < 0) continue; // the header, NOTE, STYLE and REGION blocks
-    const m = TIMING.exec(raw[at]!)!;
+  // A track served in pieces (HLS) repeats a cue at every joint.
+  let last = "";
+  for (const raw of cueBlocks(text)) {
+    const m = TIMING.exec(raw[0]!)!;
     const start = seconds(m[1]!);
     const end = seconds(m[2]!);
-    const lines = raw
-      .slice(at + 1)
-      .map(clean)
-      .filter(Boolean);
+    const lines = raw.slice(1).map(clean).filter(Boolean);
+    const cue = `${start} ${end}\n${lines.join("\n")}`;
+    if (cue === last) continue;
+    last = cue;
     const previous = shown;
     shown = lines;
     // The 10 ms bridge cues of a rolling track only hold the last line up.
@@ -86,12 +85,40 @@ export function parseVtt(src: string, opts: { rolling?: boolean } = {}): VideoSe
     let fresh = lines;
     if (rolling) {
       fresh = lines.slice(repeatedLead(lines, previous));
-      const last = previous[previous.length - 1];
-      if (last && fresh[0]?.startsWith(`${last} `)) fresh = [fresh[0].slice(last.length + 1), ...fresh.slice(1)];
+      const held = previous[previous.length - 1];
+      if (held && fresh[0]?.startsWith(`${held} `)) fresh = [fresh[0].slice(held.length + 1), ...fresh.slice(1)];
     }
     if (fresh.length) out.push({ start, end, text: fresh.join(" ") });
   }
   return out;
+}
+
+/**
+ * Each cue as its timing line and what follows it. A blank line ends a cue, and
+ * so does the next timing line, as WebVTT has it: tracks joined from pieces
+ * lose the blank one, and the timing was read as something said. The header,
+ * NOTE, STYLE and REGION blocks hold no timing and give nothing.
+ */
+function cueBlocks(text: string): string[][] {
+  const cues: string[][] = [];
+  // Whether the file numbers its cues, on the line above the timing (SRT does):
+  // told from its first cue, since a lone number can also be what is said.
+  let numbered: boolean | undefined;
+  for (const block of text.split(/\n{2,}/)) {
+    let cue: string[] | undefined;
+    let above = "";
+    for (const line of block.split("\n")) {
+      if (TIMING.test(line)) {
+        const index = /^\d+[ \t]*$/.test(above);
+        numbered ??= index;
+        if (cue && numbered && index) cue.pop();
+        cue = [line];
+        cues.push(cue);
+      } else cue?.push(line);
+      above = line;
+    }
+  }
+  return cues;
 }
 
 /** How many of a cue's first lines repeat, in order, the end of what was already on screen. */

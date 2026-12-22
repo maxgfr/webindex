@@ -453,7 +453,7 @@ interface VideoMeta {
     chapters: VideoChapter[];
     /** Languages with manual subtitles. */
     subtitles: string[];
-    /** Languages with auto-captions — the original (`<lang>-orig`) and YouTube's machine translations. */
+    /** Languages with auto-captions — the original (`<lang>-orig`), YouTube's machine translations, Dailymotion's `<lang>-auto`. */
     autoCaptions: string[];
     webpageUrl: string;
     /** A stream that is on air now, or scheduled: there is nothing whole to transcribe yet. */

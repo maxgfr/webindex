@@ -1271,7 +1271,7 @@ function wordText(xml, budget, styles) {
   const blocks = [];
   const paragraphs = [];
   const tables = [];
-  let inText2 = 0;
+  let inText = 0;
   let fallback = 0;
   let tabStops = 0;
   let moved = 0;
@@ -1293,7 +1293,7 @@ function wordText(xml, budget, styles) {
       const table = tables[tables.length - 1];
       if (n === "moveFrom") moved++;
       else if (n === "p") paragraphs.push({ text: "", prefix: "" });
-      else if (n === "t") inText2++;
+      else if (n === "t") inText++;
       else if (n === "tab" && !tabStops) add2(p, "	");
       else if (n === "br" || n === "cr") add2(p, "\n");
       else if (n === "noBreakHyphen") add2(p, "-");
@@ -1316,7 +1316,7 @@ function wordText(xml, budget, styles) {
       if (fallback) return;
       const table = tables[tables.length - 1];
       if (n === "moveFrom") moved = Math.max(0, moved - 1);
-      else if (n === "t") inText2 = Math.max(0, inText2 - 1);
+      else if (n === "t") inText = Math.max(0, inText - 1);
       else if (n === "p") {
         const p = paragraphs.pop();
         if (p?.text.trim()) emit(table?.cell ? p.text.trim() : p.prefix ? p.prefix + p.text.trim() : p.text.trimEnd());
@@ -1332,7 +1332,7 @@ function wordText(xml, budget, styles) {
       }
     },
     text(s) {
-      if (!fallback && inText2) add2(paragraphs[paragraphs.length - 1], s);
+      if (!fallback && inText) add2(paragraphs[paragraphs.length - 1], s);
     }
   });
   return joinBlocks(blocks);
@@ -1341,13 +1341,13 @@ function sharedStrings(xml) {
   const strings2 = [];
   if (!xml) return strings2;
   let current2;
-  let inText2 = 0;
+  let inText = 0;
   let phonetic = 0;
   walkXml(xml, {
     open(name) {
       const n = local(name);
       if (n === "si") current2 = "";
-      else if (n === "t") inText2++;
+      else if (n === "t") inText++;
       else if (n === "rPh") phonetic++;
     },
     close(name) {
@@ -1355,11 +1355,11 @@ function sharedStrings(xml) {
       if (n === "si" && current2 !== void 0) {
         strings2.push(current2);
         current2 = void 0;
-      } else if (n === "t") inText2 = Math.max(0, inText2 - 1);
+      } else if (n === "t") inText = Math.max(0, inText - 1);
       else if (n === "rPh") phonetic = Math.max(0, phonetic - 1);
     },
     text(s) {
-      if (current2 !== void 0 && inText2 && !phonetic) current2 += s;
+      if (current2 !== void 0 && inText && !phonetic) current2 += s;
     }
   });
   return strings2;
@@ -1487,7 +1487,7 @@ function drawingText(xml, budget, onlyBody = false) {
   const shapes = [];
   const tables = [];
   let para;
-  let inText2 = 0;
+  let inText = 0;
   let fallback = 0;
   const add2 = (s) => {
     if (para !== void 0 && budget.take(s.length)) para += s;
@@ -1509,7 +1509,7 @@ function drawingText(xml, budget, onlyBody = false) {
         const type = attr(attrs, "type");
         shapes[shapes.length - 1].kind = type === "title" || type === "ctrTitle" ? "title" : type === "body" ? "body" : "other";
       } else if (n === "p" && name.startsWith("a:")) para = "";
-      else if (n === "t") inText2++;
+      else if (n === "t") inText++;
       else if (n === "br") add2("\n");
       else if (name === "a:tbl") tables.push({ rows: [] });
       else if (name === "a:tr" && table) table.row = [];
@@ -1523,7 +1523,7 @@ function drawingText(xml, budget, onlyBody = false) {
       }
       if (fallback) return;
       const table = tables[tables.length - 1];
-      if (n === "t") inText2 = Math.max(0, inText2 - 1);
+      if (n === "t") inText = Math.max(0, inText - 1);
       else if (n === "p" && name.startsWith("a:") && para !== void 0) {
         const line = para.trim();
         para = void 0;
@@ -1547,7 +1547,7 @@ ${markdownTable(done.rows, budget)}
       }
     },
     text(s) {
-      if (!fallback && inText2) add2(s);
+      if (!fallback && inText) add2(s);
     }
   });
   return { title: titles.join(" ").trim(), text: lines.join("\n").trim() };
@@ -1919,21 +1919,6 @@ function trimTrailing(s, ch) {
   while (end > 0 && s[end - 1] === ch) end--;
   return s.slice(0, end);
 }
-function trimBlankLines(s) {
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 10) start = i + 1;
-    else if (c !== 32 && c !== 9 && c !== 13) break;
-  }
-  let end = s.length;
-  for (let i = s.length - 1; i >= start; i--) {
-    const c = s.charCodeAt(i);
-    if (c === 10) end = i + 1;
-    else if (c !== 32 && c !== 9 && c !== 13) break;
-  }
-  return start === 0 && end === s.length ? s : s.slice(start, end);
-}
 var init_trim = __esm({
   "src/trim.ts"() {
     "use strict";
@@ -2298,6 +2283,12 @@ function siteOf(extractor) {
   if (!e || e === "generic") return "web";
   return known.find(([prefix]) => e.startsWith(prefix))?.[1] ?? e;
 }
+function splitMachineTracks(site, tracks) {
+  if (site !== "dailymotion") return { typed: tracks, machine: [] };
+  const named = tracks.filter((t) => !SITE_MACHINE_TRACK.test(t));
+  if (named.length) return { typed: tracks.filter((t) => !t.endsWith("-auto")), machine: tracks.filter((t) => t.endsWith("-auto")) };
+  return { typed: [], machine: tracks };
+}
 function videoMetaFromInfo(info, sourceUrl) {
   const id = str(info.id);
   if (!id) return void 0;
@@ -2305,6 +2296,7 @@ function videoMetaFromInfo(info, sourceUrl) {
   const webpageUrl = httpUrl(str(info.webpage_url)) ?? httpUrl(str(info.original_url)) ?? httpUrl(sourceUrl) ?? `https://www.youtube.com/watch?v=${id}`;
   const date = str(info.upload_date);
   const tracks = (v) => v && typeof v === "object" ? Object.keys(v).filter((k) => k !== "live_chat") : [];
+  const { typed, machine } = splitMachineTracks(site, tracks(info.subtitles));
   const duration = num(info.duration);
   const chapters = Array.isArray(info.chapters) ? info.chapters.map((c) => ({
     start: num(c.start_time) ?? 0,
@@ -2321,37 +2313,28 @@ function videoMetaFromInfo(info, sourceUrl) {
     duration,
     language: str(info.language),
     chapters,
-    subtitles: tracks(info.subtitles),
-    autoCaptions: tracks(info.automatic_captions),
+    subtitles: typed,
+    autoCaptions: [...tracks(info.automatic_captions), ...machine],
     webpageUrl,
     ...info.live_status === "is_live" || info.is_live === true ? { live: "live" } : {},
     ...info.live_status === "is_upcoming" ? { live: "upcoming" } : {}
   };
 }
 async function probeVideo(url, run = defaultVideoRunner, signal, knownOnly = false) {
-  const r = await runYtdlp(["-J", "--skip-download", "--no-playlist", "--no-warnings"], { run, url, signal, knownOnly });
+  const r = await runYtdlp(["-J", "--skip-download", "--write-subs", "--no-playlist", "--no-warnings"], { run, url, signal, knownOnly });
   if (signal?.aborted) return { error: "cancelled" };
   if (r.missing) return { error: "install yt-dlp (https://github.com/yt-dlp/yt-dlp) to read videos", missing: true };
-  if (!r.ok) return { error: classifyYtdlpError(r.stderr, siteOfUrl(url)) };
+  if (!r.ok) return { error: classifyYtdlpError(r.stderr) };
   try {
     const parsed = JSON.parse(r.stdout);
-    if (parsed?._type === "playlist") return { error: "a list of videos, not one \u2014 name one of them, or read it as a playlist" };
+    if (parsed?._type === "playlist") return { error: "a list of videos, not one \u2014 read it with `video list`" };
     const meta = parsed ? videoMetaFromInfo(parsed, url) : void 0;
     return meta ? { meta, info: r.stdout } : { error: "no video at this URL (yt-dlp found none)" };
   } catch {
     return { error: "yt-dlp returned unreadable metadata" };
   }
 }
-function siteOfInfo(info) {
-  try {
-    const { extractor_key, extractor } = JSON.parse(info);
-    const name = str(extractor_key) ?? str(extractor);
-    return name && siteOf(name);
-  } catch {
-    return void 0;
-  }
-}
-function classifyYtdlpError(stderr, site) {
+function classifyYtdlpError(stderr) {
   const s = stderr || "";
   const unblock = `update yt-dlp (\`${brand().cli} doctor\` shows how old it is) or set ${envName("YTDLP_ARGS")}="--cookies-from-browser firefox"`;
   if (/private video/i.test(s)) return "private video";
@@ -2362,11 +2345,7 @@ function classifyYtdlpError(stderr, site) {
   if (/confirm your age|age[- ]restricted|inappropriate for some users/i.test(s)) {
     return `age-restricted video \u2014 it needs a signed-in session: ${envName("YTDLP_ARGS")}="--cookies-from-browser firefox"`;
   }
-  if (/not a bot|sign in to confirm|po[ _-]?token|HTTP Error 403/i.test(s)) {
-    const said = /(?:ERROR|WARNING): \[([\w:+-]+)\]/.exec(s)?.[1];
-    const who = said ? siteOf(said) : site ?? "youtube";
-    return `${SITE_NAMES[who] ?? "the site"} refused yt-dlp \u2014 ${unblock}`;
-  }
+  if (/not a bot|sign in to confirm|po[ _-]?token|HTTP Error 403/i.test(s)) return `YouTube refused yt-dlp \u2014 ${unblock}`;
   if (/has been removed|account .*terminated|no longer available|copyright claim/i.test(s)) return "video removed";
   if (/unavailable|not available/i.test(s)) return "video unavailable";
   if (/timed out after/i.test(s)) return "yt-dlp timed out";
@@ -2393,7 +2372,8 @@ async function downloadSubtitle(info, lang, auto, run = defaultVideoRunner, sign
         infoPath,
         "--skip-download",
         "--no-warnings",
-        auto ? "--write-auto-subs" : "--write-subs",
+        // A machine track the site lists among its subtitles is downloaded as one.
+        auto && !SITE_MACHINE_TRACK.test(lang) ? "--write-auto-subs" : "--write-subs",
         "--sub-langs",
         lang,
         "--sub-format",
@@ -2406,7 +2386,7 @@ async function downloadSubtitle(info, lang, auto, run = defaultVideoRunner, sign
     const file = readdirSync2(dir).find((f) => f.endsWith(".vtt")) ?? readdirSync2(dir).find((f) => f.endsWith(".srt"));
     if (file) return { vtt: readFileSync3(join3(dir, file), "utf8") };
     if (signal?.aborted) return { error: "cancelled" };
-    return { error: r.ok ? `yt-dlp wrote no ${lang} track` : classifyYtdlpError(r.stderr, siteOfInfo(info)) };
+    return { error: r.ok ? `yt-dlp wrote no ${lang} track` : classifyYtdlpError(r.stderr) };
   });
 }
 async function ytdlpVersionAge(run = defaultVideoRunner, now = Date.now()) {
@@ -2435,9 +2415,9 @@ async function downloadMedia(args, dir, stem, opts) {
     if (file) return { file };
     stderr = r.ok ? "yt-dlp wrote no file" : r.stderr;
   }
-  return { error: classifyYtdlpError(stderr, opts.url ? siteOfUrl(opts.url) : opts.info && siteOfInfo(opts.info)) };
+  return { error: classifyYtdlpError(stderr) };
 }
-var defaultVideoRunner, PROBE_TIMEOUT_MS, SUBTITLE_TIMEOUT_MS, str, httpUrl, num, SITE_NAMES, siteOfUrl;
+var defaultVideoRunner, PROBE_TIMEOUT_MS, SUBTITLE_TIMEOUT_MS, str, httpUrl, num, SITE_MACHINE_TRACK;
 var init_ytdlp = __esm({
   "src/video/ytdlp.ts"() {
     "use strict";
@@ -2447,24 +2427,10 @@ var init_ytdlp = __esm({
     defaultVideoRunner = (cmd, args, opts) => shAsync(cmd, args, opts);
     PROBE_TIMEOUT_MS = 12e4;
     SUBTITLE_TIMEOUT_MS = 12e4;
-    str = (v) => typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : void 0;
-    httpUrl = (v) => v && /^https?:\/\/\S+$/i.test(v) ? v : void 0;
+    str = (v) => typeof v === "string" && v.trim() ? v.trim() : void 0;
+    httpUrl = (v) => v && /^https?:\/\//i.test(v) ? v : void 0;
     num = (v) => typeof v === "number" && Number.isFinite(v) ? v : void 0;
-    SITE_NAMES = {
-      youtube: "YouTube",
-      vimeo: "Vimeo",
-      dailymotion: "Dailymotion",
-      twitch: "Twitch",
-      x: "X",
-      ted: "TED",
-      loom: "Loom",
-      tiktok: "TikTok",
-      instagram: "Instagram",
-      facebook: "Facebook",
-      bilibili: "Bilibili",
-      rumble: "Rumble"
-    };
-    siteOfUrl = (url) => knownVideo(url)?.site ?? (youtubeListKind(url) ? "youtube" : "web");
+    SITE_MACHINE_TRACK = /-auto$|^und$/;
   }
 });
 
@@ -2489,26 +2455,47 @@ function parseVtt(src, opts = {}) {
   const rolling = opts.rolling ?? (/<\d{2}:\d{2}[:.]\d/.test(text) || /<c>/.test(text));
   const out = [];
   let shown = [];
-  for (const block of text.split(/\n{2,}/)) {
-    const raw = block.split("\n");
-    const at = raw.findIndex((l) => TIMING.test(l));
-    if (at < 0) continue;
-    const m = TIMING.exec(raw[at]);
+  let last = "";
+  for (const raw of cueBlocks(text)) {
+    const m = TIMING.exec(raw[0]);
     const start = seconds(m[1]);
     const end = seconds(m[2]);
-    const lines = raw.slice(at + 1).map(clean).filter(Boolean);
+    const lines = raw.slice(1).map(clean).filter(Boolean);
+    const cue = `${start} ${end}
+${lines.join("\n")}`;
+    if (cue === last) continue;
+    last = cue;
     const previous = shown;
     shown = lines;
     if (end - start < MIN_CUE_S) continue;
     let fresh = lines;
     if (rolling) {
       fresh = lines.slice(repeatedLead(lines, previous));
-      const last = previous[previous.length - 1];
-      if (last && fresh[0]?.startsWith(`${last} `)) fresh = [fresh[0].slice(last.length + 1), ...fresh.slice(1)];
+      const held = previous[previous.length - 1];
+      if (held && fresh[0]?.startsWith(`${held} `)) fresh = [fresh[0].slice(held.length + 1), ...fresh.slice(1)];
     }
     if (fresh.length) out.push({ start, end, text: fresh.join(" ") });
   }
   return out;
+}
+function cueBlocks(text) {
+  const cues = [];
+  let numbered;
+  for (const block of text.split(/\n{2,}/)) {
+    let cue;
+    let above = "";
+    for (const line of block.split("\n")) {
+      if (TIMING.test(line)) {
+        const index = /^\d+[ \t]*$/.test(above);
+        numbered ??= index;
+        if (cue && numbered && index) cue.pop();
+        cue = [line];
+        cues.push(cue);
+      } else cue?.push(line);
+      above = line;
+    }
+  }
+  return cues;
 }
 function repeatedLead(lines, previous) {
   for (let n = Math.min(lines.length, previous.length); n > 0; n--) {
@@ -2608,7 +2595,7 @@ async function whisperTranscribe(info, language, run, signal, knownOnly = false)
   return withTempDir("whisper", async (dir) => {
     const infoPath = join4(dir, "info.json");
     writeFileSync3(infoPath, info);
-    const dl = await downloadMedia(["--load-info-json", infoPath, "-f", AUDIO_FORMAT], dir, "audio", { run, timeoutMs: left, signal, knownOnly, info });
+    const dl = await downloadMedia(["--load-info-json", infoPath, "-f", AUDIO_FORMAT], dir, "audio", { run, timeoutMs: left, signal, knownOnly });
     if (signal?.aborted) return refund({ failed: "whisper: cancelled" });
     if ("timedOut" in dl) return refund(timedOut);
     if ("error" in dl) return refund({ failed: `whisper: the audio download failed (${dl.error})` });
@@ -2625,7 +2612,7 @@ async function whisperTranscribe(info, language, run, signal, knownOnly = false)
     const args = ["--with", PYAV_PIN, "whisper-ctranslate2", wav, "--model", whisperModel(), "--output_format", "json", "--output_dir", dir];
     const lang = whisperLanguage(language);
     if (lang) args.push("--language", lang);
-    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal, env: whisperEnv() });
+    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal });
     if (w.missing) return refund({ failed: "whisper needs uvx", unavailable: true });
     if (signal?.aborted) return { failed: "whisper: cancelled" };
     if (w.status === 124) return timedOut;
@@ -2634,7 +2621,7 @@ async function whisperTranscribe(info, language, run, signal, knownOnly = false)
     return { segments: whisperSegments(readFileSync4(out, "utf8")) };
   });
 }
-var DEFAULT_MAX, DEFAULT_TIMEOUT_MS2, DEFAULT_MODEL, PYAV_PIN, AUDIO_FORMAT, spent2, WHISPER_PYTHON, whisperEnv;
+var DEFAULT_MAX, DEFAULT_TIMEOUT_MS2, DEFAULT_MODEL, PYAV_PIN, AUDIO_FORMAT, spent2;
 var init_whisper = __esm({
   "src/video/whisper.ts"() {
     "use strict";
@@ -2646,8 +2633,6 @@ var init_whisper = __esm({
     PYAV_PIN = "av<18";
     AUDIO_FORMAT = "bestaudio/best";
     spent2 = 0;
-    WHISPER_PYTHON = ">=3.10,<3.15";
-    whisperEnv = () => ({ UV_PYTHON: WHISPER_PYTHON, ...process.env });
   }
 });
 
@@ -2692,23 +2677,27 @@ function pickAutoTrack(meta) {
   const tracks = meta.autoCaptions;
   const lang = meta.language;
   if (lang) {
-    for (const want of [`${lang}-orig`, lang]) {
+    for (const want of [`${lang}-orig`, `${lang}-auto`, lang]) {
       const hit = tracks.find((t) => t.toLowerCase() === want.toLowerCase());
       if (hit) return hit;
     }
     const orig = tracks.find((t) => t.endsWith("-orig") && base(t) === base(lang));
     if (orig) return orig;
-    return void 0;
+  } else {
+    const origs = tracks.filter((t) => t.endsWith("-orig"));
+    if (origs.length === 1) return origs[0];
   }
-  const origs = tracks.filter((t) => t.endsWith("-orig"));
-  return origs.length === 1 ? origs[0] : void 0;
+  const heard = tracks.filter((t) => t.endsWith("-auto"));
+  if (heard.length === 1) return heard[0];
+  return heard.length ? void 0 : tracks.find((t) => t === "und");
 }
 async function subtitleRung(auto, meta, info, opts, deps) {
   const track2 = auto ? pickAutoTrack(meta) : pickManualTrack(meta, opts.lang);
   if (!track2) return { failure: auto ? "no auto-captions in the video's language" : "no manual subtitles", noTrack: true };
   const got = await downloadSubtitle(info, track2, auto, deps.run, opts.signal, opts.knownHostsOnly);
   if ("error" in got) return { failure: `${auto ? "auto-captions" : "subtitles"} (${track2}): ${got.error}` };
-  return { segments: mergeSegments(parseVtt(got.vtt, { rolling: auto }), chapterStarts(meta)), track: track2 };
+  const rolling = auto && !/-auto$|^und$/.test(track2);
+  return { segments: mergeSegments(parseVtt(got.vtt, { rolling }), chapterStarts(meta)), track: track2 };
 }
 async function whisperRung(meta, info, opts, deps) {
   const missing = ["uvx", "ffmpeg"].filter((c) => !deps.have(c));
@@ -2965,14 +2954,13 @@ var init_private_dir = __esm({
 function spentSlackMs(budgetMs) {
   return budgetMs === void 0 ? 0 : Math.min(25, budgetMs / 4);
 }
-var REDIRECT_STATUS, DOT_SEGMENT, MAX_IDENT, DEFAULT_MAX_RESPONSE_BYTES;
+var REDIRECT_STATUS, DOT_SEGMENT, MAX_IDENT;
 var init_shared = __esm({
   "src/shared.ts"() {
     "use strict";
     REDIRECT_STATUS = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
     DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i;
     MAX_IDENT = 64;
-    DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
   }
 });
 
@@ -4517,7 +4505,7 @@ async function whisperFile(path, duration, lang, run, signal) {
     ];
     const language = whisperLanguage(lang);
     if (language) args.push("--language", language);
-    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal, env: whisperEnv() });
+    const w = await run("uvx", args, { timeoutMs: left(), cwd: dir, signal });
     if (w.missing) return { failed: "whisper needs uvx (https://docs.astral.sh/uv/)" };
     if (signal?.aborted) return { failed: "whisper: cancelled" };
     if (w.status === 124) return timedOut;
@@ -4671,14 +4659,14 @@ async function listVideos(url, opts = {}) {
     knownOnly: opts.knownHostsOnly
   });
   if (r.missing) return { error: "install yt-dlp (https://github.com/yt-dlp/yt-dlp) to read videos" };
-  if (!r.ok) return { error: classifyYtdlpError(r.stderr, siteOfUrl(url)) };
+  if (!r.ok) return { error: classifyYtdlpError(r.stderr) };
   try {
     const info = JSON.parse(r.stdout);
     const videos = (info.entries ?? []).flatMap((e) => {
       const id = typeof e.id === "string" ? e.id : "";
       const ie = typeof e.ie_key === "string" ? e.ie_key : "";
       if (!id || e._type === "playlist" || /tab|playlist|channel|user|album|showcase/i.test(ie)) return [];
-      const title = str(e.title) ?? id;
+      const title = typeof e.title === "string" ? e.title : id;
       const duration = typeof e.duration === "number" ? { duration: e.duration } : {};
       if (youtubeListKind(url)) {
         const watch = `https://www.youtube.com/watch?v=${id}`;
@@ -4690,8 +4678,7 @@ async function listVideos(url, opts = {}) {
       return [{ id, ...known?.key ? { key: known.key } : {}, title, ...duration, url: known?.url ?? entryUrl }];
     });
     const unique = videos.filter((v, i) => videos.findIndex((w) => w.url === v.url) === i);
-    const listTitle = str(info.title);
-    return { ...listTitle ? { title: listTitle } : {}, videos: unique.slice(0, limit) };
+    return { ...info.title ? { title: info.title } : {}, videos: unique.slice(0, limit) };
   } catch {
     return { error: "yt-dlp returned an unreadable listing" };
   }
@@ -7399,82 +7386,6 @@ function dropLandmarks(html, roles) {
   }
   return last === 0 ? html : out + html.slice(last);
 }
-function displaysNone(style) {
-  let value = "";
-  let important = false;
-  for (const m of style.matchAll(DISPLAY)) {
-    if (important && !m[2]) continue;
-    value = m[1];
-    important = m[2] !== void 0;
-  }
-  return value.trim().toLowerCase() === "none";
-}
-function saysHidden(tag) {
-  const style = STYLE_ATTR.exec(tag);
-  if (style && displaysNone(style[1] ?? style[2] ?? style[3] ?? "")) return true;
-  return HIDDEN_ATTR.test(tag.replace(/"[^"]*"|'[^']*'/g, '""')) && !/\shidden\s*=\s*["']?until-found/i.test(tag);
-}
-function dropHidden(html) {
-  if (!/\shidden(?=[\s/>=])|display\s*:\s*none/i.test(html)) return html;
-  const stack = [];
-  const open2 = /* @__PURE__ */ new Map();
-  const hiding = [];
-  const opened = /* @__PURE__ */ new Set();
-  const ids = [];
-  const hidden = [];
-  let text = 0;
-  let last = 0;
-  for (const m of html.matchAll(TAG_RE)) {
-    text += countVisible(html, last, m.index);
-    const tag = m[0];
-    last = m.index + tag.length;
-    const name = tagName(tag);
-    if (!name) continue;
-    if (tag[1] !== "/") {
-      const attrs = tag.includes("=") ? htmlAttributes(tag) : void 0;
-      for (const a of attrs ? OPENER_ATTRS : []) {
-        const v = attrs.get(a);
-        if (v && (a !== "href" || v[0] === "#")) for (const ref of v.split(/\s+/)) opened.add(ref.replace(/^#/, ""));
-      }
-      const hides = saysHidden(tag);
-      const id = attrs?.get("id");
-      if (id && (hides || hiding.length)) ids.push({ at: m.index, id });
-      if (hiding.length && (name === "math" || PAGE_ELEMENTS.has(name))) hiding.at(-1).keep = true;
-      if (VOID_ELEMENTS.has(name) || tag.endsWith("/>")) continue;
-      const el2 = { name, from: m.index, text, hides, keep: PAGE_ELEMENTS.has(name) || attrs?.get("role")?.toLowerCase() === "tabpanel" };
-      stack.push(el2);
-      if (hides) hiding.push(el2);
-      open2.set(name, (open2.get(name) ?? 0) + 1);
-      continue;
-    }
-    if (!open2.get(name)) continue;
-    let el;
-    do {
-      el = stack.pop();
-      open2.set(el.name, open2.get(el.name) - 1);
-      if (!el.hides) continue;
-      hiding.pop();
-      if (el.keep && hiding.length) hiding.at(-1).keep = true;
-    } while (el.name !== name);
-    if (el.hides && !el.keep) hidden.push({ from: el.from, to: last, text: text - el.text });
-  }
-  text += countVisible(html, last, html.length);
-  const reached = ids.filter((i) => opened.has(i.id));
-  let out = "";
-  let at = 0;
-  let next = 0;
-  for (const r of hidden.sort((a, b) => a.from - b.from)) {
-    while (next < reached.length && reached[next].at < r.from) next++;
-    if (r.from < at || reached[next] && reached[next].at < r.to || r.text * 2 > text) continue;
-    out += `${html.slice(at, r.from)} `;
-    at = r.to;
-  }
-  return at === 0 ? html : out + html.slice(at);
-}
-function dropTagCharacters(text) {
-  if (!text.includes("\uDB40")) return text;
-  return text.replace(/(\u{1f3f4}?)([\u{e0000}-\u{e007f}]+)/gu, (all, flag, tags) => flag && [...tags].length <= MAX_FLAG_TAGS ? all : flag);
-}
 function dropLanguageSelectors(html) {
   let seen = 0;
   for (let i = html.indexOf("hreflang"); i >= 0 && seen < MIN_LANGUAGE_LINKS; i = html.indexOf("hreflang", i + 8)) seen++;
@@ -7588,7 +7499,7 @@ function canonicalHref(clean3) {
   }
   return og && decodeEntities(og);
 }
-var BLOCK_TAGS, INLINE_TAGS, TAG_RE, LOOSE_TAG_RE, tagName, CLOSE_TAG_RE, RCDATA_ELEMENTS, SELF_CLOSING_FOREIGN, HEAD_CONTENT, HEAD_RAW, VOID_ELEMENTS, STYLE_ATTR, DISPLAY, HIDDEN_ATTR, OPENER_ATTRS, PAGE_ELEMENTS, MAX_FLAG_TAGS, SELECTOR_CONTAINERS, SELECTOR_BLOCKERS, HREFLANG_ATTR, MIN_LANGUAGE_LINKS, MAX_SELECTOR_TEXT, CHROME_ROLES, HIDDEN_ELEMENTS, CHROME_ELEMENTS, RAW_TEXT_ELEMENTS, METADATA_HIDDEN;
+var BLOCK_TAGS, INLINE_TAGS, TAG_RE, LOOSE_TAG_RE, tagName, CLOSE_TAG_RE, RCDATA_ELEMENTS, SELF_CLOSING_FOREIGN, HEAD_CONTENT, HEAD_RAW, SELECTOR_CONTAINERS, SELECTOR_BLOCKERS, HREFLANG_ATTR, MIN_LANGUAGE_LINKS, MAX_SELECTOR_TEXT, CHROME_ROLES, HIDDEN_ELEMENTS, CHROME_ELEMENTS, RAW_TEXT_ELEMENTS, METADATA_HIDDEN;
 var init_html = __esm({
   "src/html.ts"() {
     "use strict";
@@ -7674,28 +7585,6 @@ var init_html = __esm({
     SELF_CLOSING_FOREIGN = /* @__PURE__ */ new Set(["svg", "math"]);
     HEAD_CONTENT = /* @__PURE__ */ new Set(["title", "meta", "link", "base", "style", "script", "noscript", "template"]);
     HEAD_RAW = /* @__PURE__ */ new Set(["title", "style", "script", "noscript", "template"]);
-    VOID_ELEMENTS = /* @__PURE__ */ new Set([
-      "area",
-      "base",
-      "br",
-      "col",
-      "embed",
-      "hr",
-      "img",
-      "input",
-      "link",
-      "meta",
-      "param",
-      "source",
-      "track",
-      "wbr"
-    ]);
-    STYLE_ATTR = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/i;
-    DISPLAY = /(?:^|;)\s*display\s*:\s*([^;!]*)(!\s*important)?/gi;
-    HIDDEN_ATTR = /\shidden(?=[\s/>=])/i;
-    OPENER_ATTRS = ["aria-controls", "aria-owns", "data-target", "data-bs-target", "popovertarget", "commandfor", "href"];
-    PAGE_ELEMENTS = /* @__PURE__ */ new Set(["html", "body", "main", "article", "h1"]);
-    MAX_FLAG_TAGS = 7;
     SELECTOR_CONTAINERS = /* @__PURE__ */ new Set(["div", "ul", "ol", "menu", "nav", "section", "aside", "details"]);
     SELECTOR_BLOCKERS = /* @__PURE__ */ new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "table", "article", "main", "pre", "blockquote"]);
     HREFLANG_ATTR = /\shreflang\s*=/i;
@@ -8585,483 +8474,6 @@ var init_locale = __esm({
   }
 });
 
-// src/browser/challenge.ts
-function add(out, cond, e) {
-  if (cond) out.push(e);
-}
-function genericEvidence(h, sig) {
-  const out = [];
-  const inTitle = GENERIC_PHRASES.find((p) => h.title.includes(p));
-  add(out, inTitle, { signal: `title mentions "${inTitle}"` });
-  if (h.text.length < PHRASE_TEXT_MAX) {
-    const inText2 = GENERIC_PHRASES.find((p) => h.text.includes(p));
-    add(out, inText2, { signal: `text mentions "${inText2}"` });
-  }
-  add(out, frameHas(h, "captcha"), { signal: "captcha frame", widget: true });
-  add(out, sig.status !== void 0 && BLOCKED_STATUS.has(sig.status) && sig.status !== 503 && h.text.trim().length < LITTLE_TEXT, {
-    signal: `status ${sig.status} with almost no text`,
-    interstitial: true
-  });
-  return out;
-}
-function classifyChallenge(sig) {
-  const text = norm((sig.text ?? "").slice(0, 4096));
-  const h = {
-    title: norm(sig.title),
-    text,
-    urls: [...sig.frameUrls ?? [], ...sig.scriptUrls ?? []].map(norm),
-    frames: (sig.frameUrls ?? []).map(norm),
-    scripts: (sig.scriptUrls ?? []).map(norm),
-    cookies: (sig.cookieNames ?? []).map(norm),
-    selectors: (sig.selectors ?? []).map(norm)
-  };
-  const statusBlocked = sig.status !== void 0 && BLOCKED_STATUS.has(sig.status);
-  const littleText = sig.text !== void 0 && sig.text.trim().length < LITTLE_TEXT;
-  const finish = (kind, ev2) => ({
-    kind,
-    // An empty page makes a block of what is not a widget or a tag; a widget or a tag needs a blocked status.
-    blocking: statusBlocked || ev2.some((e) => e.interstitial || littleText && !e.weak && !e.widget),
-    signals: ev2.map((e) => e.signal)
-  });
-  for (const [kind, rule] of VENDORS2) {
-    const ev2 = rule(h);
-    if (ev2.some((e) => !e.weak) || ev2.length > 0 && statusBlocked) return finish(kind, ev2);
-  }
-  const ev = genericEvidence(h, sig);
-  return ev.length > 0 ? finish("generic", ev) : null;
-}
-function frameUrls(node, out = []) {
-  if (!node) return out;
-  if (node.frame?.url) out.push(node.frame.url);
-  for (const c of node.childFrames ?? []) frameUrls(c, out);
-  return out;
-}
-async function probeChallenge(session) {
-  try {
-    const r = await session.page.send(
-      "Runtime.evaluate",
-      { expression: PROBE, returnByValue: true },
-      { timeoutMs: PROBE_TIMEOUT_MS2 }
-    );
-    const v = r.result?.value;
-    if (typeof v !== "object" || v === null) return { ok: false };
-    const p = v;
-    let tree = [];
-    try {
-      tree = frameUrls((await session.page.send("Page.getFrameTree")).frameTree);
-    } catch {
-    }
-    const challenge = classifyChallenge({
-      url: typeof p.url === "string" ? p.url : "",
-      title: typeof p.title === "string" ? p.title : "",
-      text: typeof p.text === "string" ? p.text : void 0,
-      frameUrls: [...strings(p.iframeSrcs), ...tree],
-      scriptUrls: strings(p.scriptUrls),
-      cookieNames: strings(p.cookieNames),
-      selectors: strings(p.selectors),
-      status: typeof p.status === "number" ? p.status : void 0
-    });
-    return { ok: true, challenge };
-  } catch {
-    return { ok: false };
-  }
-}
-async function detectChallenge(session) {
-  const probe = await probeChallenge(session);
-  return probe.ok ? probe.challenge : null;
-}
-var CHALLENGE_SELECTORS, LITTLE_TEXT, PHRASE_TEXT_MAX, BLOCKED_STATUS, norm, urlHas, frameHas, scriptHas, selHas, datadome, CF_TITLES, isCfTitle, CF_ORCHESTRATE, cloudflare, perimeterx, akamai, imperva, arkose, hcaptcha, recaptcha, VENDORS2, GENERIC_PHRASES, PROBE_TIMEOUT_MS2, PROBE, strings;
-var init_challenge = __esm({
-  "src/browser/challenge.ts"() {
-    "use strict";
-    CHALLENGE_SELECTORS = [
-      "#challenge-form",
-      ".cf-turnstile",
-      ".g-recaptcha",
-      ".h-captcha",
-      "#px-captcha",
-      'iframe[src*="datadome"]',
-      "#sec-if-cpt-container"
-    ];
-    LITTLE_TEXT = 200;
-    PHRASE_TEXT_MAX = 1500;
-    BLOCKED_STATUS = /* @__PURE__ */ new Set([403, 429, 503]);
-    norm = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").replace(/[‘’]/g, "'").toLowerCase();
-    urlHas = (h, needle) => h.urls.find((u) => u.includes(needle));
-    frameHas = (h, needle) => h.frames.find((u) => u.includes(needle));
-    scriptHas = (h, needle) => h.scripts.find((u) => u.includes(needle));
-    selHas = (h, needle) => h.selectors.some((s) => s.includes(needle));
-    datadome = (h) => {
-      const out = [];
-      const frame = frameHas(h, "captcha-delivery.com");
-      add(out, frame, { signal: "captcha-delivery.com", interstitial: true });
-      add(out, scriptHas(h, "captcha-delivery.com"), { signal: "captcha-delivery.com script", weak: true });
-      add(out, selHas(h, "datadome"), { signal: "datadome frame" });
-      add(out, h.cookies.includes("datadome"), { signal: "datadome cookie", weak: true });
-      add(out, urlHas(h, "datadome.co"), { signal: "datadome.co script", weak: true });
-      return out;
-    };
-    CF_TITLES = new Set(
-      [
-        "just a moment",
-        "un instant",
-        "nur einen moment",
-        "einen moment",
-        "un momento",
-        "um momento",
-        "een moment geduld",
-        "ett ogonblick",
-        "\u043E\u0434\u0438\u043D \u043C\u043E\u043C\u0435\u043D\u0442",
-        "bir dakika lutfen",
-        "\u3057\u3070\u3089\u304F\u304A\u5F85\u3061\u304F\u3060\u3055\u3044",
-        "\u8BF7\u7A0D\u5019",
-        "\u8ACB\u7A0D\u5019",
-        "\uC7A0\uC2DC\uB9CC \uAE30\uB2E4\uB9AC\uC2ED\uC2DC\uC624",
-        "tunggu sebentar"
-      ].map(norm)
-    );
-    isCfTitle = (title, text) => {
-      const bare2 = title.replace(/\s*(?:\.{3}|…)$/, "");
-      return CF_TITLES.has(bare2) && (bare2 !== title || text.length < PHRASE_TEXT_MAX);
-    };
-    CF_ORCHESTRATE = /\/cdn-cgi\/challenge-platform\/(?:h\/[a-z]\/)?orchestrate\//;
-    cloudflare = (h) => {
-      const out = [];
-      const t = h.title.trim();
-      add(out, isCfTitle(t, h.text) || t.includes("attention required! | cloudflare"), {
-        signal: `title "${h.title.trim()}"`,
-        interstitial: true
-      });
-      add(out, selHas(h, "#challenge-form"), { signal: "#challenge-form", interstitial: true });
-      add(out, urlHas(h, "cf-chl") || urlHas(h, "__cf_chl"), { signal: "cf-chl", interstitial: true });
-      const platform = h.urls.filter((u) => u.includes("/cdn-cgi/challenge-platform/") && !u.includes("turnstile"));
-      add(
-        out,
-        platform.some((u) => CF_ORCHESTRATE.test(u)),
-        { signal: "/cdn-cgi/challenge-platform/ orchestrate", interstitial: true }
-      );
-      add(
-        out,
-        platform.some((u) => !CF_ORCHESTRATE.test(u)),
-        { signal: "/cdn-cgi/challenge-platform/", weak: true }
-      );
-      add(
-        out,
-        h.cookies.some((c) => c.startsWith("cf-chl") || c.startsWith("__cf_chl")),
-        { signal: "cf-chl cookie", weak: true }
-      );
-      add(out, selHas(h, ".cf-turnstile"), { signal: ".cf-turnstile", widget: true });
-      add(out, frameHas(h, "challenges.cloudflare.com"), { signal: "challenges.cloudflare.com frame", widget: true });
-      add(out, scriptHas(h, "challenges.cloudflare.com"), { signal: "challenges.cloudflare.com script", weak: true });
-      return out;
-    };
-    perimeterx = (h) => {
-      const out = [];
-      add(out, selHas(h, "px-captcha"), { signal: "#px-captcha", interstitial: true });
-      add(out, h.text.includes("press & hold") || h.text.includes("appuyez et maintenez"), { signal: "Press & Hold", interstitial: true });
-      add(out, urlHas(h, "captcha.px-cdn.net"), { signal: "captcha.px-cdn.net", widget: true });
-      const tag = urlHas(h, "px-cdn.net") ?? urlHas(h, "px-cloud.net");
-      add(out, tag, { signal: "px script", weak: true });
-      add(
-        out,
-        h.cookies.some((c) => c === "_px3" || c === "_pxvid" || c === "_pxhd"),
-        { signal: "_px cookie", weak: true }
-      );
-      return out;
-    };
-    akamai = (h) => {
-      const out = [];
-      add(out, h.title.includes("access denied") && h.text.includes("reference #"), { signal: "Access Denied + Reference #", interstitial: true });
-      add(out, urlHas(h, "sec-if-cpt") || selHas(h, "sec-if-cpt") || selHas(h, "sec-cpt"), { signal: "sec-if-cpt", interstitial: true });
-      add(out, urlHas(h, "edgesuite.net") || h.text.includes("edgesuite.net"), { signal: "edgesuite.net" });
-      add(out, h.cookies.includes("sec_cpt"), { signal: "sec_cpt cookie", weak: true });
-      return out;
-    };
-    imperva = (h) => {
-      const out = [];
-      add(out, h.text.includes("incapsula incident id"), { signal: "Incapsula incident ID", interstitial: true });
-      add(out, urlHas(h, "_incapsula_resource") || h.text.includes("_incapsula_resource"), { signal: "_Incapsula_Resource", weak: true });
-      add(
-        out,
-        h.cookies.some((c) => c.startsWith("incap_ses")),
-        { signal: "incap_ses cookie", weak: true }
-      );
-      return out;
-    };
-    arkose = (h) => {
-      const out = [];
-      const f = frameHas(h, "arkoselabs.com") ?? frameHas(h, "funcaptcha");
-      add(out, f, { signal: f?.includes("funcaptcha") ? "funcaptcha" : "arkoselabs.com", widget: true });
-      add(out, scriptHas(h, "arkoselabs.com") ?? scriptHas(h, "funcaptcha"), { signal: "arkose script", weak: true });
-      return out;
-    };
-    hcaptcha = (h) => {
-      const out = [];
-      add(out, frameHas(h, "hcaptcha.com"), { signal: "hcaptcha.com frame", widget: true });
-      add(out, scriptHas(h, "hcaptcha.com"), { signal: "hcaptcha.com script", weak: true });
-      add(out, selHas(h, ".h-captcha"), { signal: ".h-captcha", widget: true });
-      return out;
-    };
-    recaptcha = (h) => {
-      const out = [];
-      add(out, frameHas(h, "google.com/recaptcha") || frameHas(h, "recaptcha.net"), { signal: "recaptcha frame", widget: true });
-      add(out, scriptHas(h, "google.com/recaptcha") || scriptHas(h, "recaptcha.net"), { signal: "recaptcha script", weak: true });
-      add(out, selHas(h, ".g-recaptcha"), { signal: ".g-recaptcha", widget: true });
-      return out;
-    };
-    VENDORS2 = [
-      ["datadome", datadome],
-      ["cloudflare", cloudflare],
-      ["perimeterx", perimeterx],
-      ["akamai", akamai],
-      ["imperva", imperva],
-      ["arkose", arkose],
-      ["hcaptcha", hcaptcha],
-      ["recaptcha", recaptcha]
-    ];
-    GENERIC_PHRASES = [
-      "captcha",
-      "are you a robot",
-      "are you human",
-      "verify you are human",
-      "verify you're human",
-      "unusual traffic",
-      "checking your browser",
-      "verifiez que vous etes humain",
-      "je ne suis pas un robot"
-    ];
-    PROBE_TIMEOUT_MS2 = 3e3;
-    PROBE = `(() => {
-  const sel = ${JSON.stringify(CHALLENGE_SELECTORS)}.filter((s) => { try { return !!document.querySelector(s); } catch { return false; } });
-  const nav = performance.getEntriesByType("navigation")[0];
-  return {
-    url: location.href,
-    title: document.title || "",
-    text: (document.body ? document.body.innerText : "").slice(0, 4096),
-    scriptUrls: Array.from(document.scripts, (s) => s.src).filter(Boolean),
-    iframeSrcs: Array.from(document.querySelectorAll("iframe"), (f) => f.src).filter(Boolean),
-    cookieNames: (() => { try { return document.cookie.split(";").map((c) => c.split("=")[0].trim()).filter(Boolean); } catch (e) { return []; } })(),
-    selectors: sel,
-    status: nav && nav.responseStatus > 0 ? nav.responseStatus : undefined,
-  };
-})()`;
-    strings = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-  }
-});
-
-// src/challenge-url.ts
-function challengeUrl(url) {
-  return challengeUrlVendor(url) ? "anti-bot challenge page" : void 0;
-}
-function challengeUrlVendor(url) {
-  let u;
-  try {
-    u = new URL(url);
-  } catch {
-    return void 0;
-  }
-  const target = `${u.pathname}${u.search}`;
-  if (GOOGLE_GATE.test(target) && GOOGLE_HOST.test(u.hostname)) return "google";
-  return CHALLENGE_URLS.find(([re]) => re.test(target))?.[1];
-}
-var CHALLENGE_URLS, GOOGLE_HOST, GOOGLE_GATE;
-var init_challenge_url = __esm({
-  "src/challenge-url.ts"() {
-    "use strict";
-    CHALLENGE_URLS = [
-      [/\/apology_objects?\//i, "akamai"],
-      // fda.gov and other Akamai-fronted sites: abuse-detection-apology.html
-      [/\/abuse[-_]detection\b/i, "generic"],
-      [/\/verify[-_]human\//i, "generic"],
-      // developer.apple.com/forums/verify-human/verify.html
-      [/\/cdn-cgi\/challenge-platform\//i, "cloudflare"],
-      [/[?&]__cf_chl_\w*=/i, "cloudflare"],
-      [/\/\.within\.website\/x\/cmd\/anubis\//i, "anubis"],
-      [/\/\.well-known\/sgcaptcha\b/i, "generic"],
-      // SiteGround
-      [/\/_incapsula_resource\b/i, "imperva"],
-      [/\/distil_r_(?:captcha|blocked)\b/i, "generic"],
-      // Distil
-      [/\/px\/captcha(?:-v\d+)?\//i, "perimeterx"],
-      // skyscanner.fr/sttc/px/captcha-v2/index.html
-      // A gate at the site's root; anywhere deeper (/wiki/CAPTCHA) it is a topic.
-      [/^\/(?:captcha|bot[-_]?check|are[-_]you[-_](?:a[-_])?(?:human|robot))(?:\/|\.html?\b|$|\?)/i, "generic"]
-    ];
-    GOOGLE_HOST = /(?:^|\.)google\.[a-z]{2,3}(?:\.[a-z]{2})?$/i;
-    GOOGLE_GATE = /^\/(?:sorry|sgsync)(?:\/|\?|$)/i;
-  }
-});
-
-// src/human-check.ts
-function challengeHeader(headers) {
-  for (const [name, value, by] of CHALLENGE_HEADERS) {
-    const got = headers.get(name)?.trim();
-    if (got && value.test(got)) return { by, signal: `${name}: ${got}` };
-  }
-  return void 0;
-}
-function scan(res) {
-  const html = (res.body ?? "").slice(0, SCAN_CHARS);
-  const scriptUrls = [];
-  const frameUrls2 = [];
-  const selectors = /* @__PURE__ */ new Set();
-  const inline = [];
-  let form = false;
-  for (const m of html.matchAll(TAG_RE)) {
-    const tag = m[0];
-    if (tag[1] === "/" || tag[1] === "!" || tag[1] === "?") continue;
-    const name = tagName(tag);
-    const attrs = htmlAttributes(tag);
-    if (name === "script") {
-      const src = attrs.get("src");
-      if (src) scriptUrls.push(src);
-      else if (!/json/i.test(attrs.get("type") ?? "")) {
-        const from = m.index + tag.length;
-        const end = html.indexOf("</script", from);
-        const code = html.slice(from, end < 0 ? html.length : end);
-        for (const [re, by, signal] of INLINE) if (re.test(code)) inline.push({ by, signal });
-      }
-    } else if (name === "iframe") frameUrls2.push(attrs.get("src") ?? "");
-    else if (name === "textarea" || name === "input" && TYPED_INPUT.has((attrs.get("type") ?? "").toLowerCase())) form = true;
-    const id = attrs.get("id");
-    const classes = attrs.get("class");
-    if (!id && !classes) continue;
-    for (const s of CHALLENGE_SELECTORS) {
-      if (s[0] === "#" ? id === s.slice(1) : s[0] === "." && classes?.split(/\s+/).includes(s.slice(1))) selectors.add(s);
-    }
-  }
-  const title = decodeEntities(/<title[^<>]*>([^<]*)/i.exec(html)?.[1] ?? "").trim();
-  const text = decodeEntities(dropElements(html, HIDDEN_ELEMENTS).replace(TAG_RE, " ")).replace(/\s+/g, " ").trim();
-  return {
-    sig: { url: res.url, title, text, frameUrls: frameUrls2.filter(Boolean), scriptUrls, selectors: [...selectors], status: res.status },
-    text,
-    inline,
-    form
-  };
-}
-function asksForAHuman(c) {
-  return c.blocking && !c.signals.every((s) => /^status \d+ with almost no text$|^Access Denied \+ Reference #$|^edgesuite\.net$/.test(s));
-}
-function detectHumanCheck(res) {
-  const found = (by, ...signals) => ({ by, finalUrl: res.url, status: res.status, signals });
-  if (res.challengedBy) return found(res.challengedBy.by, res.challengedBy.signal);
-  const parked = challengeUrlVendor(res.url);
-  if (parked) return found(parked, "challenge address");
-  const body = res.body ?? "";
-  if (!body.trim()) return void 0;
-  if (!/\bhtml\b/i.test(res.contentType ?? "") && !/^\s*<(?:!doctype|html|head|body|title|script)\b/i.test(body)) {
-    return res.contentType && !/^text\//i.test(res.contentType) ? void 0 : inText(body, found);
-  }
-  const page = scan(res);
-  const small = page.text.length < PAGE_TEXT;
-  if (small && page.inline.length) return found(page.inline[0].by, ...page.inline.map((x) => x.signal));
-  if (DENIED.test(page.text)) return void 0;
-  const c = classifyChallenge(page.sig);
-  if (c && small && !page.form && asksForAHuman(c)) {
-    const loose = c.signals.every((s) => s === "/cdn-cgi/challenge-platform/" || / mentions "captcha"$/.test(s));
-    if (!loose) return found(c.kind, ...c.signals);
-  }
-  if (c && small && !page.form && asksTheVisitor(`${page.sig.title}
-${page.text}`)) return found(c.kind, ...c.signals);
-  return inText(page.text, found, page.sig.title, page.form);
-}
-function inText(text, found, title = "", form = false) {
-  const template = challengePage(text) ?? challengePage(title);
-  if (template) return found(/proof-of-work/.test(template) ? "anubis" : "generic", template);
-  if (form) return void 0;
-  const junk = looksLikeJunkExtraction(text);
-  if (junk !== "anti-bot interstitial" || DENIED.test(text) || /\baccess denied\b/i.test(text)) return void 0;
-  return found("generic", junk);
-}
-function humanCheckNote(lead, check) {
-  const who = check.by === "generic" ? "an anti-bot challenge" : `${/^[aeiou]/.test(check.by) ? "an" : "a"} ${check.by} challenge`;
-  return `${lead}: ${who} stands in front of the page. This is not the page's text, and asking again will not change it \u2014 read the page with your own web tools, or let a person open it.`;
-}
-var CHALLENGE_HEADERS, SCAN_CHARS, PAGE_TEXT, INLINE, GATE_PHRASE, asksTheVisitor, TYPED_INPUT, DENIED;
-var init_human_check = __esm({
-  "src/human-check.ts"() {
-    "use strict";
-    init_challenge();
-    init_html();
-    init_entities();
-    init_junk();
-    init_challenge_url();
-    CHALLENGE_HEADERS = [
-      ["cf-mitigated", /^challenge$/i, "cloudflare"],
-      ["x-vercel-mitigated", /^challenge$/i, "vercel"],
-      ["x-amzn-waf-action", /^(?:challenge|captcha)$/i, "aws-waf"]
-    ];
-    SCAN_CHARS = 262144;
-    PAGE_TEXT = 1500;
-    INLINE = [
-      [/\b_cf_chl_opt\s*=/, "cloudflare", "_cf_chl_opt"],
-      [/\/cdn-cgi\/challenge-platform\/(?:h\/[a-z]\/)?orchestrate\//, "cloudflare", "challenge-platform orchestrate"],
-      [/\bcaptcha-delivery\.com\b/, "datadome", "captcha-delivery.com"],
-      [/\bgokuProps\s*=/, "aws-waf", "gokuProps"],
-      [/\/\.well-known\/vercel\/security\//, "vercel", "vercel security checkpoint"]
-    ];
-    GATE_PHRASE = /\b(?:verify(?:ing)?|confirm|prove) (?:that )?(?:you are|you're) (?:a )?human\b|\bverifying you are human\b|\bare you (?:a )?(?:human|robot)\b|\bchecking your browser\b|\bverif(?:iez|ier|ication) que vous etes (?:un )?humain\b|\bbestatigen sie, dass sie ein mensch sind\b|\bverifi(?:que|car|ca) que (?:usted )?(?:es|eres) (?:un )?humano\b|人間であることを(?:確認|検証)|请(?:验证|确认)您是真人|請(?:驗證|確認)您是(?:人類|真人)/i;
-    asksTheVisitor = (text) => GATE_PHRASE.test(text) || GATE_PHRASE.test(text.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), ""));
-    TYPED_INPUT = /* @__PURE__ */ new Set(["", "text", "email", "password", "search", "tel", "url", "number"]);
-    DENIED = /\bsorry, you have been blocked\b|\byou are unable to access\b/i;
-  }
-});
-
-// src/host-page.ts
-function capBytes(text, max) {
-  if (text.length * 3 <= max || Buffer.byteLength(text) <= max) return { text, cut: false };
-  const bytes = Buffer.from(text).subarray(0, max);
-  return { text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: true }), cut: true };
-}
-function providedNote(url, p) {
-  return `The text of ${url} was supplied by ${p.by}, not fetched by this engine${p.relayed ? "; a model relayed it, so confirm what you cite" : ""}.`;
-}
-function readHostPage(page, opts = {}) {
-  const refuse = (note) => ({ text: "", finalUrl: page.url, status: 0, note });
-  const http2 = (u) => {
-    try {
-      return !!u && /^https?:$/.test(new URL(u).protocol);
-    } catch {
-      return false;
-    }
-  };
-  if (!http2(page.url)) return refuse(`Not an http(s) URL: ${page.url}.`);
-  const finalUrl = http2(page.finalUrl) ? page.finalUrl : page.url;
-  const by = page.by.replace(/\s+/g, " ").trim().slice(0, 80) || "the host";
-  const provided = { by, ...page.relayed ? { relayed: true } : {} };
-  const max = opts.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
-  const { text: raw, cut } = capBytes(page.text, max);
-  if (!raw.trim()) return refuse(`${by} supplied no text for ${page.url}.`);
-  const type = page.contentType ?? (HTML_START.test(raw) ? "text/html" : "text/plain");
-  const check = detectHumanCheck({ url: finalUrl, status: 200, body: raw, contentType: type });
-  if (check) {
-    return { text: "", finalUrl, status: 200, humanCheck: check, note: humanCheckNote(`${by} was stopped too at ${finalUrl}`, check) };
-  }
-  const clean3 = raw.split("\0").join("");
-  const read3 = type === "text/html" ? extractFromHtml(clean3, finalUrl, opts) : { text: type === "text/markdown" ? firecrawlText(clean3, opts.format) : trimBlankLines(clean3), consentDropped: 0 };
-  const title = page.title?.replace(/\s+/g, " ").trim() || ("title" in read3 ? read3.title : void 0);
-  return {
-    ...read3,
-    ...title ? { title } : {},
-    finalUrl,
-    status: 200,
-    provided,
-    note: [providedNote(page.url, provided), cut ? `Only its first ${max} bytes were kept.` : ""].filter(Boolean).join(" "),
-    ...cut ? { truncated: true } : {}
-  };
-}
-var HTML_START;
-var init_host_page = __esm({
-  "src/host-page.ts"() {
-    "use strict";
-    init_fetch();
-    init_human_check();
-    init_shared();
-    init_trim();
-    HTML_START = /^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|article\b|main\b)/i;
-  }
-});
-
 // src/cache.ts
 import { existsSync as existsSync9, mkdirSync as mkdirSync5, readFileSync as readFileSync10, readdirSync as readdirSync7, rmSync as rmSync6, statSync as statSync7 } from "fs";
 import { createHash as createHash3 } from "crypto";
@@ -9092,7 +8504,7 @@ async function currentExtractor(opts, url) {
 }
 function variantKey(ns, variant) {
   if (ns === "native" || ns === "browser") return variant;
-  if (ns === "firecrawl" || ns === HOST_CACHE_NS) return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
+  if (ns === "firecrawl") return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
   return "";
 }
 function namespaceFor(result, predicted) {
@@ -9242,7 +8654,7 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   const served = (entry, note) => {
     countFetch(Buffer.byteLength(entry.text), true);
     const { note: _stored, browserTried: _tried, firecrawlTried: _rescued, ...rest } = entry;
-    const about = note ?? (entry.provided ? providedNote(url, entry.provided) : entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : void 0);
+    const about = note ?? (entry.truncated ? `The cached text of ${url} is a prefix: the page overran the response size cap.` : void 0);
     return { ...rest, cached: true, ...about ? { note: about } : {} };
   };
   if (offline) {
@@ -9263,8 +8675,6 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   };
   const hit = refresh ? void 0 : lookup(url, lang, ns, variant, fallback, rescue);
   if (hit && isCacheFresh(hit, now)) return served(hit);
-  const given = refresh ? void 0 : cacheReader(url, lang).entry(HOST_CACHE_NS, variant);
-  if (given && isCacheFresh(given, now) && given.cachedAt > (hit?.cachedAt ?? 0)) return served(given);
   let res;
   const revalidate = hit ? revalidationHeaders(hit) : {};
   if (hit && Object.keys(revalidate).length) {
@@ -9278,7 +8688,7 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
       store(probe);
       return probe;
     }
-    if (probe.humanCheck || probe.status !== 412 && !(probe.status >= 200 && probe.status < 300)) res = probe;
+    if (probe.status !== 412 && !(probe.status >= 200 && probe.status < 300)) res = probe;
   }
   const unconditional = res === void 0;
   res ??= await fetchAndExtract(url, opts);
@@ -9289,13 +8699,6 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   const stale = hit ?? readAnyCopy(url, lang, variant);
   if (stale) return served(stale, `${url} returned ${res.status || "no response"}; served the cached copy from ${new Date(stale.cachedAt).toISOString()}.`);
   return res;
-}
-function storeHostPage(url, read3, opts = {}) {
-  if (!read3.text.trim() || !read3.provided || isNoWrite()) return false;
-  const lang = opts.acceptLanguage ?? "";
-  const variant = opts.format === "markdown" ? "md" : "";
-  writeCache(url, read3, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);
-  return cacheReader(url, lang).entry(HOST_CACHE_NS, variant)?.provided !== void 0;
 }
 function lookup(url, acceptLanguage, ns, variant, browserFallback = false, rescue = false) {
   const read3 = cacheReader(url, acceptLanguage);
@@ -9407,7 +8810,7 @@ function cacheClean(all = false, now = Date.now()) {
   }
   return removed;
 }
-var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, HOST_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, mode, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
+var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, mode, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
 var init_cache = __esm({
   "src/cache.ts"() {
     "use strict";
@@ -9415,7 +8818,6 @@ var init_cache = __esm({
     init_doc();
     init_video();
     init_firecrawl();
-    init_host_page();
     init_url();
     init_no_write();
     init_private_dir();
@@ -9431,9 +8833,8 @@ var init_cache = __esm({
     PDF_CACHE_NS = "pdf";
     DOC_CACHE_NS = "doc";
     VIDEO_CACHE_NS = "video";
-    HOST_CACHE_NS = "host";
     DOCUMENT_NAMESPACES = [PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, "pdf-inspector", "pdftotext", "anydoc", "ocr"];
-    WRITTEN_NAMESPACES = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES, HOST_CACHE_NS];
+    WRITTEN_NAMESPACES = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES];
     mode = { refresh: false, offline: false };
     hashBody = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 16);
     ensured = /* @__PURE__ */ new Set();
@@ -10636,7 +10037,7 @@ function firecrawlEngine(base3) {
   engineCache.set(base3, entry);
   entry.verdict = (async () => {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS3);
+    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS2);
     try {
       const res = await fetch(`${base3}/health`, { signal: ctrl.signal, headers: authHeaders() });
       const body = await readCappedBytes(res, PROBE_BODY_BYTES).then(
@@ -10735,7 +10136,7 @@ function looksLikeFirecrawl(contentType, body) {
 function probeFirecrawl(base3, explicit = false) {
   return probeCache.get(`${base3}|${explicit}`, async () => {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS3);
+    const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS2);
     try {
       const res = await fetch(`${base3}/`, { signal: ctrl.signal });
       const body = await readCappedBytes(res, PROBE_BODY_BYTES).then(
@@ -10951,7 +10352,7 @@ async function searchViaFirecrawl(query, limit, opts = {}) {
   }
   return { hits: mapSearchResponse(r.data) };
 }
-var FIRECRAWL_DEFAULT_BASE, PROBE_TIMEOUT_MS3, PROBE_BODY_BYTES, SCRAPE_TIMEOUT_MS, SEARCH_TIMEOUT_MS, SERVER_MARGIN_MS, SCRAPE_MAX_AGE_MS, PROBE_DOWN_TTL_MS, ProbeMemo, probeCache, engineCache, CRAWL_POLL_MS, CRAWL_STATUS_MAX_BYTES, CRAWL_START_TIMEOUT_MS, CRAWL_CANCEL_TIMEOUT_MS, prefixCache, OPTIONAL_SCRAPE_KEYS, refusedScrapeKeys;
+var FIRECRAWL_DEFAULT_BASE, PROBE_TIMEOUT_MS2, PROBE_BODY_BYTES, SCRAPE_TIMEOUT_MS, SEARCH_TIMEOUT_MS, SERVER_MARGIN_MS, SCRAPE_MAX_AGE_MS, PROBE_DOWN_TTL_MS, ProbeMemo, probeCache, engineCache, CRAWL_POLL_MS, CRAWL_STATUS_MAX_BYTES, CRAWL_START_TIMEOUT_MS, CRAWL_CANCEL_TIMEOUT_MS, prefixCache, OPTIONAL_SCRAPE_KEYS, refusedScrapeKeys;
 var init_firecrawl = __esm({
   "src/firecrawl.ts"() {
     "use strict";
@@ -10961,7 +10362,7 @@ var init_firecrawl = __esm({
     init_stack();
     init_trim();
     FIRECRAWL_DEFAULT_BASE = "http://localhost:3002";
-    PROBE_TIMEOUT_MS3 = 2e3;
+    PROBE_TIMEOUT_MS2 = 2e3;
     PROBE_BODY_BYTES = 4096;
     SCRAPE_TIMEOUT_MS = 45e3;
     SEARCH_TIMEOUT_MS = 3e4;
@@ -11443,12 +10844,21 @@ function looksLikeWall(text) {
 function isWordedWall(reason) {
   return !!reason && !reason.startsWith("near-empty page");
 }
-var MIN_USEFUL_CHARS, LOCAL_WALLS, WALL_MAX_CHARS, ADDRESSES_READER, ADDRESSES_READER_DE, IMPERATIVE;
+function challengeUrl(url) {
+  let target;
+  try {
+    const u = new URL(url);
+    target = `${u.pathname}${u.search}`;
+  } catch {
+    return void 0;
+  }
+  return CHALLENGE_URLS.some((re) => re.test(target)) ? "anti-bot challenge page" : void 0;
+}
+var MIN_USEFUL_CHARS, LOCAL_WALLS, WALL_MAX_CHARS, ADDRESSES_READER, ADDRESSES_READER_DE, IMPERATIVE, CHALLENGE_URLS;
 var init_walls = __esm({
   "src/walls.ts"() {
     "use strict";
     init_junk();
-    init_challenge_url();
     MIN_USEFUL_CHARS = 300;
     LOCAL_WALLS = [
       [/\bcookies? (must|need to|have to|should) be (enabled|turned on|allowed)\b/i, "cookie wall"],
@@ -11464,6 +10874,26 @@ var init_walls = __esm({
     ADDRESSES_READER = /\b(you|your|yours|vous|votre|vos)\b/i;
     ADDRESSES_READER_DE = /\b(Sie|Ihr|Ihre|Ihnen)\b/;
     IMPERATIVE = /^\W*(please\s+)?(accept|allow|agree|enable|turn on|reload|refresh|click|tap|continue|manage|reject|decline|sign in|log in|subscribe|veuillez|acceptez|activez|cliquez|continuer)\b/i;
+    CHALLENGE_URLS = [
+      /\/apology_objects?\//i,
+      // fda.gov and other Akamai-fronted sites: abuse-detection-apology.html
+      /\/abuse[-_]detection\b/i,
+      /\/verify[-_]human\//i,
+      // developer.apple.com/forums/verify-human/verify.html
+      /\/cdn-cgi\/challenge-platform\//i,
+      // Cloudflare
+      /[?&]__cf_chl_\w*=/i,
+      /\/\.within\.website\/x\/cmd\/anubis\//i,
+      // Anubis
+      /\/\.well-known\/sgcaptcha\b/i,
+      // SiteGround
+      /\/_incapsula_resource\b/i,
+      // Imperva
+      /\/distil_r_(?:captcha|blocked)\b/i,
+      // Distil
+      // A gate at the site's root; anywhere deeper (/wiki/CAPTCHA) it is a topic.
+      /^\/(?:captcha|bot[-_]?check|are[-_]you[-_](?:a[-_])?(?:human|robot))(?:\/|\.html?\b|$|\?)/i
+    ];
   }
 });
 
@@ -11654,15 +11084,13 @@ async function httpGet(url, opts = {}) {
       }) : carriesCredential(headers) ? await authorizedGet(url, init, anyUrl) : { response: await fetch(url, init) };
       if ("failure" in requested) return requested.failure;
       const res = requested.response;
-      const challengedBy = challengeHeader(res.headers);
       const meta = {
         contentType: res.headers.get("content-type") ?? "",
         url: res.url || url,
         etag: res.headers.get("etag") ?? void 0,
         lastModified: res.headers.get("last-modified") ?? void 0,
         rateLimited: detectRateLimited(res.status, res.headers),
-        retryAfterMs: parseRetryAfter(res.headers, Number.POSITIVE_INFINITY),
-        ...challengedBy ? { challengedBy } : {}
+        retryAfterMs: parseRetryAfter(res.headers, Number.POSITIVE_INFINITY)
       };
       const mime = mimeOf(meta.contentType);
       const filename = dispositionFilename(res.headers.get("content-disposition"));
@@ -11677,7 +11105,7 @@ async function httpGet(url, opts = {}) {
         ctrl.abort();
         return { ok: false, status: res.status, body: "", bytesRead: 0, truncated: true, ...meta, error: `response too large: ${declared} bytes > ${max} cap` };
       }
-      const wait = RETRY_STATUS.has(res.status) && attempt < attempts - 1 && !challengedBy ? retryDelayMs(meta.retryAfterMs) : void 0;
+      const wait = RETRY_STATUS.has(res.status) && attempt < attempts - 1 ? retryDelayMs(meta.retryAfterMs) : void 0;
       if (wait !== void 0) {
         await res.body?.cancel();
         last = { ok: false, status: res.status, body: "", bytesRead: 0, truncated: false, ...meta };
@@ -12014,9 +11442,7 @@ function headlineProse(clean3, stats, lists, minProse) {
   return out + clean3.slice(last, region.end);
 }
 function extractMainHtml(html) {
-  const rendered = dropElements(html, ["script", "style", "template", "svg"]);
-  const clean3 = dropHidden(rendered);
-  const whole2 = clean3 === rendered ? html : clean3;
+  const clean3 = dropElements(html, ["script", "style", "template", "svg"]);
   const roleMainTags = /* @__PURE__ */ new Set(["main"]);
   for (const m of clean3.matchAll(ROLE_MAIN_TAG)) roleMainTags.add(m[1].toLowerCase());
   const stats = textProfile(clean3);
@@ -12047,11 +11473,11 @@ function extractMainHtml(html) {
       if (prose !== void 0) return prose;
     }
     const keptLen = kept.reduce((n, r) => n + r.len, 0);
-    if (keptLen < 500 && keptLen < visibleLength(clean3) * 0.3) return whole2;
+    if (keptLen < 500 && keptLen < visibleLength(clean3) * 0.3) return html;
     if (kept.length === 1) return clean3.slice(best.start, best.end);
     return kept.map((r) => `<div>${clean3.slice(r.start, r.end)}</div>`).join("\n");
   }
-  return whole2;
+  return html;
 }
 function looksLikePdfUrl(url) {
   if (PDF_URL_RE.test(url)) return true;
@@ -12142,7 +11568,6 @@ function firecrawlPage(url, data, format) {
   if ((data.statusCode ?? 200) >= 400) return void 0;
   const text = firecrawlText(data.markdown, format);
   if (!text.trim()) return void 0;
-  if (detectHumanCheck({ url: data.finalUrl || url, status: 200, body: text, contentType: "text/markdown" })) return void 0;
   return { text, title: data.title, finalUrl: data.finalUrl || url, status: data.statusCode ?? 200, extractor: "firecrawl" };
 }
 async function readWithoutBrowser(url, opts, wantsPdf, wantsDoc, seen) {
@@ -12196,7 +11621,7 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
   if (opts.signal?.aborted) return cancelled();
   const toldToWait = (res.retryAfterMs ?? 0) > RETRY_AFTER_CAP_MS;
   let asBrowser = brand().defaultUa !== "contact";
-  if (!res.ok && !toldToWait && !asBrowser && (res.status === 403 || res.status === 429) && !detectHumanCheck(res)) {
+  if (!res.ok && !toldToWait && !asBrowser && (res.status === 403 || res.status === 429)) {
     res = await httpGet(url, { ...fetchOpts, userAgent: browserUa(), acceptLanguage: opts.acceptLanguage ?? "en-US,en;q=0.9" });
     asBrowser = true;
   }
@@ -12208,19 +11633,9 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
     if (opts.signal?.aborted) return cancelled();
     if (again.status !== 0 && !challengeUrl(again.url)) res = again;
   }
-  const check = detectHumanCheck(res);
-  if (check) {
+  if (challengeUrl(res.url)) {
     seen.page = true;
-    const lead = challengeUrl(res.url) ? `Could not read ${url}: it was redirected to an anti-bot challenge (${res.url})` : res.ok ? `Could not read ${url} (status ${res.status})` : `Could not fetch ${url} (status ${res.status})`;
-    return {
-      text: "",
-      finalUrl: res.url,
-      status: res.status,
-      note: humanCheckNote(lead, check),
-      humanCheck: check,
-      ...res.rateLimited ? { rateLimited: true } : {},
-      ...res.retryAfterMs !== void 0 ? { retryAfterMs: res.retryAfterMs } : {}
-    };
+    return { text: "", finalUrl: res.url, status: res.status, note: `Could not read ${url}: it was redirected to an anti-bot challenge (${res.url}).` };
   }
   if (res.status === 304) {
     return { text: "", finalUrl: res.url, status: 304, etag: res.etag ?? opts.headers?.["if-none-match"], lastModified: res.lastModified };
@@ -12308,7 +11723,7 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
   const body = !res.body && res.bytes ? decodeBody(res.bytes, res.contentType) : res.body;
   const isHtml = HTML_TYPE_RE.test(mime) || ambiguousType && /^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|article\b|main\b|p\b|h[1-6]\b)/i.test(body);
   seen.page = isHtml;
-  const extracted = isHtml ? extractFromHtml(body, res.url, opts) : { text: dropTagCharacters(trimBlankLines(body)), consentDropped: 0, title: void 0, canonical: void 0, metaDescription: void 0 };
+  const extracted = isHtml ? extractFromHtml(body, res.url, opts) : { text: trimBlankLines(body), consentDropped: 0, title: void 0, canonical: void 0, metaDescription: void 0 };
   const notDocument = answeredHtml ? `${url} looked like ${claimsPdf ? "a PDF" : "an office document"} but the server returned HTML (a login wall or landing page?), so it was read as a web page.` : void 0;
   const cut = res.truncated ? `Read only the first ${res.bytesRead} bytes of ${url} (the response size cap), so this text is a prefix.` : void 0;
   return {
@@ -12326,16 +11741,29 @@ function extractFromHtml(html, finalUrl, opts = {}) {
   const stripped = markdown ? markdownAgainst(main, documentBaseUrl(html, finalUrl), opts.fullPage) : htmlToText(main, opts);
   const consent = opts.stripConsent && !opts.fullPage ? stripConsentBoilerplate(stripped, { markdown }) : { text: stripped, dropped: 0 };
   const clean3 = dropElements(html, METADATA_HIDDEN);
-  const title = pageTitleIn(clean3);
-  const description = metaDescriptionOf(clean3);
   return {
-    text: dropTagCharacters(consent.text),
+    text: consent.text,
     consentDropped: consent.dropped,
-    title: title && dropTagCharacters(title),
+    title: pageTitleIn(clean3),
     canonical: absoluteCanonical(canonicalHref(clean3), finalUrl),
-    metaDescription: description && dropTagCharacters(description),
+    metaDescription: metaDescriptionOf(clean3),
     ...opts.keepHtml ? { html } : {}
   };
+}
+function trimBlankLines(s) {
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 10) start = i + 1;
+    else if (c !== 32 && c !== 9 && c !== 13) break;
+  }
+  let end = s.length;
+  for (let i = s.length - 1; i >= start; i--) {
+    const c = s.charCodeAt(i);
+    if (c === 10) end = i + 1;
+    else if (c !== 32 && c !== 9 && c !== 13) break;
+  }
+  return start === 0 && end === s.length ? s : s.slice(start, end);
 }
 async function rescueViaWayback(url, opts = {}) {
   if (opts.authorizeUrl || envFlag("NO_WAYBACK")) return void 0;
@@ -12463,7 +11891,7 @@ function capExtract(text, depth) {
   const lastNl = slice.lastIndexOf("\n");
   return (lastNl > cap * 0.6 ? slice.slice(0, lastNl) : slice) + "\n\n\u2026 [truncated]";
 }
-var DEFAULT_BROWSER_UA, RETRY_STATUS, defaultTimeoutMs2, mimeOf, namesDocument, CREDENTIAL_HEADERS, carriesCredential, anyUrl, INLINE_FORMAT, INLINE_FORMAT_TAG, NUL2, PRE_SLOT, PRE_SLOT_INLINE, HEADING_OPEN, HEADING_BOUNDARY, PERMALINK, visibleLength, ROLE_MAIN, ROLE_MAIN_TAG, CONTENT_WORDS, CHROME_WORDS, CLOSES_P, isLinkList, MIN_PROSE, PDF_URL_RE, PDF_ROUTE_RE, NON_PDF_TAIL_RE, PDF_FETCH_OPTS, DOC_FETCH_OPTS, PURE_VIDEO_HOSTS, HTML_TYPE_RE, NON_TEXT_TYPE_RE, DEAD_LINK_STATUS, CONSENT_PATTERNS, CONSENT_ACTIONS, BANNER_VOICE, BUTTON_LABEL, BUTTON_LENGTH, NOTICE_LENGTH, MD_FENCE, MD_LINE_START, MD_DESTINATION, MD_MARKUP, PROSE_END;
+var DEFAULT_BROWSER_UA, RETRY_STATUS, defaultTimeoutMs2, DEFAULT_MAX_RESPONSE_BYTES, mimeOf, namesDocument, CREDENTIAL_HEADERS, carriesCredential, anyUrl, INLINE_FORMAT, INLINE_FORMAT_TAG, NUL2, PRE_SLOT, PRE_SLOT_INLINE, HEADING_OPEN, HEADING_BOUNDARY, PERMALINK, visibleLength, ROLE_MAIN, ROLE_MAIN_TAG, CONTENT_WORDS, CHROME_WORDS, CLOSES_P, isLinkList, MIN_PROSE, PDF_URL_RE, PDF_ROUTE_RE, NON_PDF_TAIL_RE, PDF_FETCH_OPTS, DOC_FETCH_OPTS, PURE_VIDEO_HOSTS, HTML_TYPE_RE, NON_TEXT_TYPE_RE, DEAD_LINK_STATUS, CONSENT_PATTERNS, CONSENT_ACTIONS, BANNER_VOICE, BUTTON_LABEL, BUTTON_LENGTH, NOTICE_LENGTH, MD_FENCE, MD_LINE_START, MD_DESTINATION, MD_MARKUP, PROSE_END;
 var init_fetch = __esm({
   "src/fetch.ts"() {
     "use strict";
@@ -12480,16 +11908,15 @@ var init_fetch = __esm({
     init_firecrawl();
     init_markdown_text();
     init_forge_host();
-    init_human_check();
     init_video();
     init_mode();
     init_junk();
     init_walls();
     init_shared();
-    init_trim();
     DEFAULT_BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     RETRY_STATUS = /* @__PURE__ */ new Set([429, 503, 502, 504]);
     defaultTimeoutMs2 = () => envInt("TIMEOUT_MS", 2e4, 1e3, 3e5);
+    DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     mimeOf = (contentType) => contentType.split(";")[0].trim().toLowerCase();
     namesDocument = (filename) => filename !== void 0 && (PDF_URL_RE.test(filename) || docFormatForUrl(filename) !== void 0);
     CREDENTIAL_HEADERS = ["authorization", "cookie", "proxy-authorization", "x-api-key", "api-key", "private-token", "x-auth-token"];
@@ -12605,6 +12032,247 @@ ${NUL2}${i}${NUL2}
     MD_DESTINATION = /\]\((?:[^()\s\\]|\\.|\([^()\s]*\))*\)/g;
     MD_MARKUP = /\\(?=[!-/:-@[-`{-~])|!?\[|\]|\*+|`+/g;
     PROSE_END = /[.!?…:;]["'”’»)\]]*(?:\[[^\]\s]{1,12}\])*$/;
+  }
+});
+
+// src/browser/challenge.ts
+function add(out, cond, e) {
+  if (cond) out.push(e);
+}
+function genericEvidence(h, sig) {
+  const out = [];
+  const inTitle = GENERIC_PHRASES.find((p) => h.title.includes(p));
+  add(out, inTitle, { signal: `title mentions "${inTitle}"` });
+  if (h.text.length < PHRASE_TEXT_MAX) {
+    const inText = GENERIC_PHRASES.find((p) => h.text.includes(p));
+    add(out, inText, { signal: `text mentions "${inText}"` });
+  }
+  add(out, frameHas(h, "captcha"), { signal: "captcha frame", widget: true });
+  add(out, sig.status !== void 0 && BLOCKED_STATUS.has(sig.status) && sig.status !== 503 && h.text.trim().length < LITTLE_TEXT, {
+    signal: `status ${sig.status} with almost no text`,
+    interstitial: true
+  });
+  return out;
+}
+function classifyChallenge(sig) {
+  const text = norm((sig.text ?? "").slice(0, 4096));
+  const h = {
+    title: norm(sig.title),
+    text,
+    urls: [...sig.frameUrls ?? [], ...sig.scriptUrls ?? []].map(norm),
+    frames: (sig.frameUrls ?? []).map(norm),
+    scripts: (sig.scriptUrls ?? []).map(norm),
+    cookies: (sig.cookieNames ?? []).map(norm),
+    selectors: (sig.selectors ?? []).map(norm)
+  };
+  const statusBlocked = sig.status !== void 0 && BLOCKED_STATUS.has(sig.status);
+  const littleText = sig.text !== void 0 && sig.text.trim().length < LITTLE_TEXT;
+  const finish = (kind, ev2) => ({
+    kind,
+    // An empty page makes a block of what is not a widget or a tag; a widget or a tag needs a blocked status.
+    blocking: statusBlocked || ev2.some((e) => e.interstitial || littleText && !e.weak && !e.widget),
+    signals: ev2.map((e) => e.signal)
+  });
+  for (const [kind, rule] of VENDORS2) {
+    const ev2 = rule(h);
+    if (ev2.some((e) => !e.weak) || ev2.length > 0 && statusBlocked) return finish(kind, ev2);
+  }
+  const ev = genericEvidence(h, sig);
+  return ev.length > 0 ? finish("generic", ev) : null;
+}
+function frameUrls(node, out = []) {
+  if (!node) return out;
+  if (node.frame?.url) out.push(node.frame.url);
+  for (const c of node.childFrames ?? []) frameUrls(c, out);
+  return out;
+}
+async function probeChallenge(session) {
+  try {
+    const r = await session.page.send(
+      "Runtime.evaluate",
+      { expression: PROBE, returnByValue: true },
+      { timeoutMs: PROBE_TIMEOUT_MS3 }
+    );
+    const v = r.result?.value;
+    if (typeof v !== "object" || v === null) return { ok: false };
+    const p = v;
+    let tree = [];
+    try {
+      tree = frameUrls((await session.page.send("Page.getFrameTree")).frameTree);
+    } catch {
+    }
+    const challenge = classifyChallenge({
+      url: typeof p.url === "string" ? p.url : "",
+      title: typeof p.title === "string" ? p.title : "",
+      text: typeof p.text === "string" ? p.text : void 0,
+      frameUrls: [...strings(p.iframeSrcs), ...tree],
+      scriptUrls: strings(p.scriptUrls),
+      cookieNames: strings(p.cookieNames),
+      selectors: strings(p.selectors),
+      status: typeof p.status === "number" ? p.status : void 0
+    });
+    return { ok: true, challenge };
+  } catch {
+    return { ok: false };
+  }
+}
+async function detectChallenge(session) {
+  const probe = await probeChallenge(session);
+  return probe.ok ? probe.challenge : null;
+}
+var CHALLENGE_SELECTORS, LITTLE_TEXT, PHRASE_TEXT_MAX, BLOCKED_STATUS, norm, urlHas, frameHas, scriptHas, selHas, datadome, CF_ORCHESTRATE, cloudflare, perimeterx, akamai, imperva, arkose, hcaptcha, recaptcha, VENDORS2, GENERIC_PHRASES, PROBE_TIMEOUT_MS3, PROBE, strings;
+var init_challenge = __esm({
+  "src/browser/challenge.ts"() {
+    "use strict";
+    CHALLENGE_SELECTORS = [
+      "#challenge-form",
+      ".cf-turnstile",
+      ".g-recaptcha",
+      ".h-captcha",
+      "#px-captcha",
+      'iframe[src*="datadome"]',
+      "#sec-if-cpt-container"
+    ];
+    LITTLE_TEXT = 200;
+    PHRASE_TEXT_MAX = 1500;
+    BLOCKED_STATUS = /* @__PURE__ */ new Set([403, 429, 503]);
+    norm = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").replace(/[‘’]/g, "'").toLowerCase();
+    urlHas = (h, needle) => h.urls.find((u) => u.includes(needle));
+    frameHas = (h, needle) => h.frames.find((u) => u.includes(needle));
+    scriptHas = (h, needle) => h.scripts.find((u) => u.includes(needle));
+    selHas = (h, needle) => h.selectors.some((s) => s.includes(needle));
+    datadome = (h) => {
+      const out = [];
+      const frame = frameHas(h, "captcha-delivery.com");
+      add(out, frame, { signal: "captcha-delivery.com", interstitial: true });
+      add(out, scriptHas(h, "captcha-delivery.com"), { signal: "captcha-delivery.com script", weak: true });
+      add(out, selHas(h, "datadome"), { signal: "datadome frame" });
+      add(out, h.cookies.includes("datadome"), { signal: "datadome cookie", weak: true });
+      add(out, urlHas(h, "datadome.co"), { signal: "datadome.co script", weak: true });
+      return out;
+    };
+    CF_ORCHESTRATE = /\/cdn-cgi\/challenge-platform\/(?:h\/[a-z]\/)?orchestrate\//;
+    cloudflare = (h) => {
+      const out = [];
+      const t = h.title.trim();
+      add(out, t.includes("just a moment") || t.startsWith("un instant") || t.includes("attention required! | cloudflare"), {
+        signal: `title "${h.title.trim()}"`,
+        interstitial: true
+      });
+      add(out, selHas(h, "#challenge-form"), { signal: "#challenge-form", interstitial: true });
+      add(out, urlHas(h, "cf-chl") || urlHas(h, "__cf_chl"), { signal: "cf-chl", interstitial: true });
+      const platform = h.urls.filter((u) => u.includes("/cdn-cgi/challenge-platform/") && !u.includes("turnstile"));
+      add(
+        out,
+        platform.some((u) => CF_ORCHESTRATE.test(u)),
+        { signal: "/cdn-cgi/challenge-platform/ orchestrate", interstitial: true }
+      );
+      add(
+        out,
+        platform.some((u) => !CF_ORCHESTRATE.test(u)),
+        { signal: "/cdn-cgi/challenge-platform/", weak: true }
+      );
+      add(
+        out,
+        h.cookies.some((c) => c.startsWith("cf-chl") || c.startsWith("__cf_chl")),
+        { signal: "cf-chl cookie", weak: true }
+      );
+      add(out, selHas(h, ".cf-turnstile"), { signal: ".cf-turnstile", widget: true });
+      add(out, frameHas(h, "challenges.cloudflare.com"), { signal: "challenges.cloudflare.com frame", widget: true });
+      add(out, scriptHas(h, "challenges.cloudflare.com"), { signal: "challenges.cloudflare.com script", weak: true });
+      return out;
+    };
+    perimeterx = (h) => {
+      const out = [];
+      add(out, selHas(h, "px-captcha"), { signal: "#px-captcha", interstitial: true });
+      add(out, h.text.includes("press & hold") || h.text.includes("appuyez et maintenez"), { signal: "Press & Hold", interstitial: true });
+      add(out, urlHas(h, "captcha.px-cdn.net"), { signal: "captcha.px-cdn.net", widget: true });
+      const tag = urlHas(h, "px-cdn.net") ?? urlHas(h, "px-cloud.net");
+      add(out, tag, { signal: "px script", weak: true });
+      add(
+        out,
+        h.cookies.some((c) => c === "_px3" || c === "_pxvid" || c === "_pxhd"),
+        { signal: "_px cookie", weak: true }
+      );
+      return out;
+    };
+    akamai = (h) => {
+      const out = [];
+      add(out, h.title.includes("access denied") && h.text.includes("reference #"), { signal: "Access Denied + Reference #", interstitial: true });
+      add(out, urlHas(h, "sec-if-cpt") || selHas(h, "sec-if-cpt") || selHas(h, "sec-cpt"), { signal: "sec-if-cpt", interstitial: true });
+      add(out, urlHas(h, "edgesuite.net") || h.text.includes("edgesuite.net"), { signal: "edgesuite.net" });
+      add(out, h.cookies.includes("sec_cpt"), { signal: "sec_cpt cookie", weak: true });
+      return out;
+    };
+    imperva = (h) => {
+      const out = [];
+      add(out, h.text.includes("incapsula incident id"), { signal: "Incapsula incident ID", interstitial: true });
+      add(out, urlHas(h, "_incapsula_resource") || h.text.includes("_incapsula_resource"), { signal: "_Incapsula_Resource", weak: true });
+      add(
+        out,
+        h.cookies.some((c) => c.startsWith("incap_ses")),
+        { signal: "incap_ses cookie", weak: true }
+      );
+      return out;
+    };
+    arkose = (h) => {
+      const out = [];
+      const f = frameHas(h, "arkoselabs.com") ?? frameHas(h, "funcaptcha");
+      add(out, f, { signal: f?.includes("funcaptcha") ? "funcaptcha" : "arkoselabs.com", widget: true });
+      add(out, scriptHas(h, "arkoselabs.com") ?? scriptHas(h, "funcaptcha"), { signal: "arkose script", weak: true });
+      return out;
+    };
+    hcaptcha = (h) => {
+      const out = [];
+      add(out, frameHas(h, "hcaptcha.com"), { signal: "hcaptcha.com frame", widget: true });
+      add(out, scriptHas(h, "hcaptcha.com"), { signal: "hcaptcha.com script", weak: true });
+      add(out, selHas(h, ".h-captcha"), { signal: ".h-captcha", widget: true });
+      return out;
+    };
+    recaptcha = (h) => {
+      const out = [];
+      add(out, frameHas(h, "google.com/recaptcha") || frameHas(h, "recaptcha.net"), { signal: "recaptcha frame", widget: true });
+      add(out, scriptHas(h, "google.com/recaptcha") || scriptHas(h, "recaptcha.net"), { signal: "recaptcha script", weak: true });
+      add(out, selHas(h, ".g-recaptcha"), { signal: ".g-recaptcha", widget: true });
+      return out;
+    };
+    VENDORS2 = [
+      ["datadome", datadome],
+      ["cloudflare", cloudflare],
+      ["perimeterx", perimeterx],
+      ["akamai", akamai],
+      ["imperva", imperva],
+      ["arkose", arkose],
+      ["hcaptcha", hcaptcha],
+      ["recaptcha", recaptcha]
+    ];
+    GENERIC_PHRASES = [
+      "captcha",
+      "are you a robot",
+      "are you human",
+      "verify you are human",
+      "verify you're human",
+      "unusual traffic",
+      "checking your browser",
+      "verifiez que vous etes humain",
+      "je ne suis pas un robot"
+    ];
+    PROBE_TIMEOUT_MS3 = 3e3;
+    PROBE = `(() => {
+  const sel = ${JSON.stringify(CHALLENGE_SELECTORS)}.filter((s) => { try { return !!document.querySelector(s); } catch { return false; } });
+  const nav = performance.getEntriesByType("navigation")[0];
+  return {
+    url: location.href,
+    title: document.title || "",
+    text: (document.body ? document.body.innerText : "").slice(0, 4096),
+    scriptUrls: Array.from(document.scripts, (s) => s.src).filter(Boolean),
+    iframeSrcs: Array.from(document.querySelectorAll("iframe"), (f) => f.src).filter(Boolean),
+    cookieNames: (() => { try { return document.cookie.split(";").map((c) => c.split("=")[0].trim()).filter(Boolean); } catch (e) { return []; } })(),
+    selectors: sel,
+    status: nav && nav.responseStatus > 0 ? nav.responseStatus : undefined,
+  };
+})()`;
+    strings = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
   }
 });
 
@@ -13187,7 +12855,6 @@ async function render(url, opts, deps, timeoutMs, run) {
       finalUrl: first.finalUrl,
       status: code >= 400 ? code : 403,
       extractor: "browser",
-      ...asksForAHuman(c) ? { humanCheck: { by: c.kind, finalUrl: first.finalUrl, status: code >= 400 ? code : 403, signals: c.signals } } : {},
       note: `${c.kind} challenge \u2014 open it with \`${brand().cli} browser open ${url}\` and let the human solve it`
     });
     const asIs = challenge?.blocking ? blocked(challenge) : first;
@@ -13326,7 +12993,6 @@ var init_read = __esm({
     init_brand();
     init_fetch();
     init_challenge();
-    init_human_check();
     init_deps();
     init_launch();
     init_discovery();
@@ -13968,8 +13634,6 @@ init_text();
 init_url();
 init_rank();
 init_walls();
-init_human_check();
-init_host_page();
 
 // src/citable.ts
 var API_HOSTS = /* @__PURE__ */ new Set([
@@ -14370,16 +14034,11 @@ async function computeHistoryDepth(dir, opts) {
   const shallow = probe.stdout.trim() === "true";
   const partial = filter.ok && filter.stdout.trim() !== "";
   if (!shallow && !partial) return { ok: true };
-  const unfiltered = partial ? ["-c", "remote.origin.partialclonefilter="] : [];
-  const full = await shAsync(
-    "git",
-    ["-C", dir, ...unfiltered, "fetch", "--quiet", ...partial ? ["--refetch"] : [], ...shallow ? ["--unshallow"] : [], "origin"],
-    { timeoutMs: historyTimeoutMs() }
-  );
-  if (full.ok) {
-    if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 1e4 });
-    return { ok: true };
-  }
+  if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 1e4 });
+  const full = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...partial ? ["--refetch"] : [], ...shallow ? ["--unshallow"] : [], "origin"], {
+    timeoutMs: historyTimeoutMs()
+  });
+  if (full.ok) return { ok: true };
   if (shallow && !partial) {
     const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], { timeoutMs: fetchTimeoutMs() });
     return deepen.ok ? { ok: true, note: `History deepened to ~${opts.deepen ?? 500} commits (full unshallow failed); older changes may be missing.` } : { ok: false, note: "Shallow clone could not be deepened (offline?); history is limited to the latest commit." };
@@ -15580,14 +15239,14 @@ function markupOnly(xml) {
   return out + xml.slice(pos);
 }
 function elements(xml, name, limit = Number.POSITIVE_INFINITY) {
-  const scan2 = markupOnly(xml);
+  const scan = markupOnly(xml);
   const open2 = openerRe(name);
   const close = closeTagRe(name);
   const out = [];
   open2.lastIndex = 0;
   let m;
-  while (out.length < limit && (m = open2.exec(scan2))) {
-    const tagEnd = scan2.indexOf(">", open2.lastIndex);
+  while (out.length < limit && (m = open2.exec(scan))) {
+    const tagEnd = scan.indexOf(">", open2.lastIndex);
     if (tagEnd < 0) break;
     const attrs = xml.slice(open2.lastIndex, tagEnd);
     if (attrs.endsWith("/")) {
@@ -15596,7 +15255,7 @@ function elements(xml, name, limit = Number.POSITIVE_INFINITY) {
       continue;
     }
     close.lastIndex = tagEnd + 1;
-    const c = close.exec(scan2);
+    const c = close.exec(scan);
     if (!c) break;
     out.push({ attrs, inner: xml.slice(tagEnd + 1, c.index), from: m.index, to: c.index + c[0].length });
     open2.lastIndex = c.index + c[0].length;
@@ -17819,16 +17478,15 @@ function listPhases(runDir, engineAbs, defs) {
     const parsed = readJsonSafe(worklist);
     const ids = def.ids(parsed, run, engineAbs);
     const ready = ids !== void 0;
-    const info = {
+    return {
       name: def.name,
       ready,
       worklist,
       items: ids?.length ?? 0,
       ids: ids ?? [],
-      prerequisite: def.prerequisite(run, engineAbs, parsed)
+      prerequisite: def.prerequisite(run, engineAbs, parsed),
+      ...ready ? { parsed } : {}
     };
-    if (ready) Object.defineProperty(info, "parsed", { value: parsed, enumerable: false, writable: true, configurable: true });
-    return info;
   });
 }
 function orchestrateRun(runDir, engineAbs, defs, contracts, opts = {}) {
@@ -18808,7 +18466,6 @@ export {
   deriveCitableUrl,
   detectBrowserBinary,
   detectHarness,
-  detectHumanCheck,
   detectRateLimited,
   discoverFeeds,
   diversify,
@@ -19000,7 +18657,6 @@ export {
   readCapped,
   readCappedBytes,
   readFellShort,
-  readHostPage,
   readJsonSafe,
   readManifest,
   readOpencodeEvents,
@@ -19079,7 +18735,6 @@ export {
   stackControl,
   stampSeconds,
   startHttpServer,
-  storeHostPage,
   stripConsentBoilerplate,
   stripHtmlComments,
   stripInlineCode,
