@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brand, env, envName } from "../brand.js";
 import { shAsync, type ShResult } from "../exec.js";
-import { videoRunKey } from "./url.js";
+import { knownVideo, videoRunKey, youtubeListKind } from "./url.js";
 
 // Everything that talks to yt-dlp.
 //
@@ -78,10 +78,13 @@ export interface VideoMeta {
 /** The metadata, and the raw `-J` JSON later calls are fed with `--load-info-json`. */
 export type VideoProbe = { meta: VideoMeta; info: string } | { error: string; missing?: boolean };
 
-const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+// On one line: a title, a channel or a chapter is written by whoever uploaded
+// the video, and becomes a heading or a list item of the transcript — where a
+// line break of its own would start whatever heading or citation it liked.
+export const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : undefined);
 // Only an http(s) URL is ever handed back to yt-dlp (frames, whisper): a site's
 // own metadata must not be able to smuggle in anything else.
-const httpUrl = (v: string | undefined) => (v && /^https?:\/\//i.test(v) ? v : undefined);
+const httpUrl = (v: string | undefined) => (v && /^https?:\/\/\S+$/i.test(v) ? v : undefined);
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 /**
@@ -157,11 +160,11 @@ export async function probeVideo(url: string, run: VideoRunner = defaultVideoRun
   const r = await runYtdlp(["-J", "--skip-download", "--no-playlist", "--no-warnings"], { run, url, signal, knownOnly });
   if (signal?.aborted) return { error: "cancelled" };
   if (r.missing) return { error: "install yt-dlp (https://github.com/yt-dlp/yt-dlp) to read videos", missing: true };
-  if (!r.ok) return { error: classifyYtdlpError(r.stderr) };
+  if (!r.ok) return { error: classifyYtdlpError(r.stderr, siteOfUrl(url)) };
   try {
     const parsed = JSON.parse(r.stdout) as Record<string, unknown> | null;
     // A page holding several videos (a playlist, an archive item) is a list, not a video.
-    if (parsed?._type === "playlist") return { error: "a list of videos, not one — read it with `video list`" };
+    if (parsed?._type === "playlist") return { error: "a list of videos, not one — name one of them, or read it as a playlist" };
     const meta = parsed ? videoMetaFromInfo(parsed, url) : undefined;
     return meta ? { meta, info: r.stdout } : { error: "no video at this URL (yt-dlp found none)" };
   } catch {
@@ -169,12 +172,43 @@ export async function probeVideo(url: string, run: VideoRunner = defaultVideoRun
   }
 }
 
+// The sites whose name a reader knows; any other is "the site".
+const SITE_NAMES: Record<string, string> = {
+  youtube: "YouTube",
+  vimeo: "Vimeo",
+  dailymotion: "Dailymotion",
+  twitch: "Twitch",
+  x: "X",
+  ted: "TED",
+  loom: "Loom",
+  tiktok: "TikTok",
+  instagram: "Instagram",
+  facebook: "Facebook",
+  bilibili: "Bilibili",
+  rumble: "Rumble",
+};
+
+/** The site a URL is on, as siteOf names it: `web` for one that is not a known video host. */
+export const siteOfUrl = (url: string): string => knownVideo(url)?.site ?? (youtubeListKind(url) ? "youtube" : "web");
+
+/** The site a probe's `-J` JSON came from. */
+function siteOfInfo(info: string): string | undefined {
+  try {
+    const { extractor_key, extractor } = JSON.parse(info) as Record<string, unknown>;
+    const name = str(extractor_key) ?? str(extractor);
+    return name && siteOf(name);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * yt-dlp's failure, said the way a reader can act on it. The order matters:
  * YouTube's own wording names the most specific cause, and a 403 is the least
- * specific of them.
+ * specific of them. `site` (as siteOf spells it) names who refused when the
+ * message does not; without either it is YouTube.
  */
-export function classifyYtdlpError(stderr: string): string {
+export function classifyYtdlpError(stderr: string, site?: string): string {
   const s = stderr || "";
   const unblock = `update yt-dlp (\`${brand().cli} doctor\` shows how old it is) or set ${envName("YTDLP_ARGS")}="--cookies-from-browser firefox"`;
   if (/private video/i.test(s)) return "private video";
@@ -185,7 +219,12 @@ export function classifyYtdlpError(stderr: string): string {
   if (/confirm your age|age[- ]restricted|inappropriate for some users/i.test(s)) {
     return `age-restricted video — it needs a signed-in session: ${envName("YTDLP_ARGS")}="--cookies-from-browser firefox"`;
   }
-  if (/not a bot|sign in to confirm|po[ _-]?token|HTTP Error 403/i.test(s)) return `YouTube refused yt-dlp — ${unblock}`;
+  if (/not a bot|sign in to confirm|po[ _-]?token|HTTP Error 403/i.test(s)) {
+    // "ERROR: [vimeo] 76979871: … HTTP Error 403": yt-dlp names who refused.
+    const said = /(?:ERROR|WARNING): \[([\w:+-]+)\]/.exec(s)?.[1];
+    const who = said ? siteOf(said) : (site ?? "youtube");
+    return `${SITE_NAMES[who] ?? "the site"} refused yt-dlp — ${unblock}`;
+  }
   if (/has been removed|account .*terminated|no longer available|copyright claim/i.test(s)) return "video removed";
   if (/unavailable|not available/i.test(s)) return "video unavailable";
   if (/timed out after/i.test(s)) return "yt-dlp timed out";
@@ -243,7 +282,7 @@ export async function downloadSubtitle(
     const file = readdirSync(dir).find((f) => f.endsWith(".vtt")) ?? readdirSync(dir).find((f) => f.endsWith(".srt"));
     if (file) return { vtt: readFileSync(join(dir, file), "utf8") };
     if (signal?.aborted) return { error: "cancelled" };
-    return { error: r.ok ? `yt-dlp wrote no ${lang} track` : classifyYtdlpError(r.stderr) };
+    return { error: r.ok ? `yt-dlp wrote no ${lang} track` : classifyYtdlpError(r.stderr, siteOfInfo(info)) };
   });
 }
 
@@ -262,13 +301,14 @@ export async function ytdlpVersionAge(run: VideoRunner = defaultVideoRunner, now
  * Download one media file with yt-dlp into `dir` as `<stem>.<ext>`: the file's
  * name, or why there is none. Tried twice — YouTube answers a media request
  * with a stray 403 often enough that one retry turns most failures into a
- * download — but never after a timeout or a cancellation.
+ * download — but never after a timeout or a cancellation. `info` is the probe
+ * the download is fed with, for the site's name when it refuses.
  */
 export async function downloadMedia(
   args: string[],
   dir: string,
   stem: string,
-  opts: { run?: VideoRunner; url?: string; timeoutMs: number | (() => number); signal?: AbortSignal; knownOnly?: boolean },
+  opts: { run?: VideoRunner; url?: string; timeoutMs: number | (() => number); signal?: AbortSignal; knownOnly?: boolean; info?: string },
 ): Promise<{ file: string } | { error: string; timedOut?: boolean }> {
   let stderr = "";
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -289,5 +329,5 @@ export async function downloadMedia(
     if (file) return { file };
     stderr = r.ok ? "yt-dlp wrote no file" : r.stderr;
   }
-  return { error: classifyYtdlpError(stderr) };
+  return { error: classifyYtdlpError(stderr, opts.url ? siteOfUrl(opts.url) : opts.info && siteOfInfo(opts.info)) };
 }

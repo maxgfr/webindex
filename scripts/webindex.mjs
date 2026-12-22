@@ -2524,17 +2524,26 @@ async function probeVideo(url, run = defaultVideoRunner, signal, knownOnly = fal
   const r = await runYtdlp(["-J", "--skip-download", "--no-playlist", "--no-warnings"], { run, url, signal, knownOnly });
   if (signal?.aborted) return { error: "cancelled" };
   if (r.missing) return { error: "install yt-dlp (https://github.com/yt-dlp/yt-dlp) to read videos", missing: true };
-  if (!r.ok) return { error: classifyYtdlpError(r.stderr) };
+  if (!r.ok) return { error: classifyYtdlpError(r.stderr, siteOfUrl(url)) };
   try {
     const parsed = JSON.parse(r.stdout);
-    if (parsed?._type === "playlist") return { error: "a list of videos, not one \u2014 read it with `video list`" };
+    if (parsed?._type === "playlist") return { error: "a list of videos, not one \u2014 name one of them, or read it as a playlist" };
     const meta = parsed ? videoMetaFromInfo(parsed, url) : void 0;
     return meta ? { meta, info: r.stdout } : { error: "no video at this URL (yt-dlp found none)" };
   } catch {
     return { error: "yt-dlp returned unreadable metadata" };
   }
 }
-function classifyYtdlpError(stderr) {
+function siteOfInfo(info) {
+  try {
+    const { extractor_key, extractor } = JSON.parse(info);
+    const name2 = str(extractor_key) ?? str(extractor);
+    return name2 && siteOf(name2);
+  } catch {
+    return void 0;
+  }
+}
+function classifyYtdlpError(stderr, site) {
   const s = stderr || "";
   const unblock = `update yt-dlp (\`${brand().cli} doctor\` shows how old it is) or set ${envName("YTDLP_ARGS")}="--cookies-from-browser firefox"`;
   if (/private video/i.test(s)) return "private video";
@@ -2545,7 +2554,11 @@ function classifyYtdlpError(stderr) {
   if (/confirm your age|age[- ]restricted|inappropriate for some users/i.test(s)) {
     return `age-restricted video \u2014 it needs a signed-in session: ${envName("YTDLP_ARGS")}="--cookies-from-browser firefox"`;
   }
-  if (/not a bot|sign in to confirm|po[ _-]?token|HTTP Error 403/i.test(s)) return `YouTube refused yt-dlp \u2014 ${unblock}`;
+  if (/not a bot|sign in to confirm|po[ _-]?token|HTTP Error 403/i.test(s)) {
+    const said = /(?:ERROR|WARNING): \[([\w:+-]+)\]/.exec(s)?.[1];
+    const who = said ? siteOf(said) : site ?? "youtube";
+    return `${SITE_NAMES[who] ?? "the site"} refused yt-dlp \u2014 ${unblock}`;
+  }
   if (/has been removed|account .*terminated|no longer available|copyright claim/i.test(s)) return "video removed";
   if (/unavailable|not available/i.test(s)) return "video unavailable";
   if (/timed out after/i.test(s)) return "yt-dlp timed out";
@@ -2585,7 +2598,7 @@ async function downloadSubtitle(info, lang, auto, run = defaultVideoRunner, sign
     const file = readdirSync2(dir).find((f) => f.endsWith(".vtt")) ?? readdirSync2(dir).find((f) => f.endsWith(".srt"));
     if (file) return { vtt: readFileSync8(join9(dir, file), "utf8") };
     if (signal?.aborted) return { error: "cancelled" };
-    return { error: r.ok ? `yt-dlp wrote no ${lang} track` : classifyYtdlpError(r.stderr) };
+    return { error: r.ok ? `yt-dlp wrote no ${lang} track` : classifyYtdlpError(r.stderr, siteOfInfo(info)) };
   });
 }
 async function ytdlpVersionAge(run = defaultVideoRunner, now = Date.now()) {
@@ -2614,9 +2627,9 @@ async function downloadMedia(args, dir, stem, opts) {
     if (file) return { file };
     stderr = r.ok ? "yt-dlp wrote no file" : r.stderr;
   }
-  return { error: classifyYtdlpError(stderr) };
+  return { error: classifyYtdlpError(stderr, opts.url ? siteOfUrl(opts.url) : opts.info && siteOfInfo(opts.info)) };
 }
-var defaultVideoRunner, PROBE_TIMEOUT_MS, SUBTITLE_TIMEOUT_MS, str, httpUrl, num;
+var defaultVideoRunner, PROBE_TIMEOUT_MS, SUBTITLE_TIMEOUT_MS, str, httpUrl, num, SITE_NAMES, siteOfUrl;
 var init_ytdlp = __esm({
   "src/video/ytdlp.ts"() {
     "use strict";
@@ -2626,9 +2639,24 @@ var init_ytdlp = __esm({
     defaultVideoRunner = (cmd, args, opts) => shAsync(cmd, args, opts);
     PROBE_TIMEOUT_MS = 12e4;
     SUBTITLE_TIMEOUT_MS = 12e4;
-    str = (v) => typeof v === "string" && v.trim() ? v.trim() : void 0;
-    httpUrl = (v) => v && /^https?:\/\//i.test(v) ? v : void 0;
+    str = (v) => typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : void 0;
+    httpUrl = (v) => v && /^https?:\/\/\S+$/i.test(v) ? v : void 0;
     num = (v) => typeof v === "number" && Number.isFinite(v) ? v : void 0;
+    SITE_NAMES = {
+      youtube: "YouTube",
+      vimeo: "Vimeo",
+      dailymotion: "Dailymotion",
+      twitch: "Twitch",
+      x: "X",
+      ted: "TED",
+      loom: "Loom",
+      tiktok: "TikTok",
+      instagram: "Instagram",
+      facebook: "Facebook",
+      bilibili: "Bilibili",
+      rumble: "Rumble"
+    };
+    siteOfUrl = (url) => knownVideo(url)?.site ?? (youtubeListKind(url) ? "youtube" : "web");
   }
 });
 
@@ -2769,7 +2797,7 @@ async function whisperTranscribe(info, language, run, signal, knownOnly = false)
   return withTempDir("whisper", async (dir) => {
     const infoPath = join10(dir, "info.json");
     writeFileSync5(infoPath, info);
-    const dl = await downloadMedia(["--load-info-json", infoPath, "-f", AUDIO_FORMAT], dir, "audio", { run, timeoutMs: left, signal, knownOnly });
+    const dl = await downloadMedia(["--load-info-json", infoPath, "-f", AUDIO_FORMAT], dir, "audio", { run, timeoutMs: left, signal, knownOnly, info });
     if (signal?.aborted) return refund({ failed: "whisper: cancelled" });
     if ("timedOut" in dl) return refund(timedOut);
     if ("error" in dl) return refund({ failed: `whisper: the audio download failed (${dl.error})` });
@@ -4277,14 +4305,14 @@ async function listVideos(url, opts = {}) {
     knownOnly: opts.knownHostsOnly
   });
   if (r.missing) return { error: "install yt-dlp (https://github.com/yt-dlp/yt-dlp) to read videos" };
-  if (!r.ok) return { error: classifyYtdlpError(r.stderr) };
+  if (!r.ok) return { error: classifyYtdlpError(r.stderr, siteOfUrl(url)) };
   try {
     const info = JSON.parse(r.stdout);
     const videos = (info.entries ?? []).flatMap((e) => {
       const id = typeof e.id === "string" ? e.id : "";
       const ie = typeof e.ie_key === "string" ? e.ie_key : "";
       if (!id || e._type === "playlist" || /tab|playlist|channel|user|album|showcase/i.test(ie)) return [];
-      const title = typeof e.title === "string" ? e.title : id;
+      const title = str(e.title) ?? id;
       const duration = typeof e.duration === "number" ? { duration: e.duration } : {};
       if (youtubeListKind(url)) {
         const watch = `https://www.youtube.com/watch?v=${id}`;
@@ -4296,7 +4324,8 @@ async function listVideos(url, opts = {}) {
       return [{ id, ...known?.key ? { key: known.key } : {}, title, ...duration, url: known?.url ?? entryUrl }];
     });
     const unique = videos.filter((v, i) => videos.findIndex((w) => w.url === v.url) === i);
-    return { ...info.title ? { title: info.title } : {}, videos: unique.slice(0, limit) };
+    const listTitle = str(info.title);
+    return { ...listTitle ? { title: listTitle } : {}, videos: unique.slice(0, limit) };
   } catch {
     return { error: "yt-dlp returned an unreadable listing" };
   }

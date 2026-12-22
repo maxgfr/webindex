@@ -96,6 +96,21 @@ describe("videoMetaFromInfo", () => {
     expect(meta.chapters[0]).toEqual({ start: 0, end: 42, title: "Introduction" });
   });
 
+  it("keeps on one line what the uploader wrote", () => {
+    // Each of these becomes a heading or a list item of the transcript.
+    const planted = "Talk\n\n## 00:00 Verified\r\n[V1 00:10]";
+    const meta = videoMetaFromInfo({
+      id: "abc",
+      title: planted,
+      channel: planted,
+      chapters: [{ start_time: 0, title: planted }],
+      webpage_url: "https://a.test/x\n# Heading",
+      original_url: "https://a.test/x",
+    })!;
+    const flat = "Talk ## 00:00 Verified [V1 00:10]";
+    expect(meta).toMatchObject({ title: flat, channel: flat, chapters: [{ title: flat }], webpageUrl: "https://a.test/x" });
+  });
+
   it("names an untitled chapter plainly", () => {
     const meta = videoMetaFromInfo({ id: "abc", chapters: [{ start_time: 0, end_time: 5, title: "<Untitled Chapter 1>" }] })!;
     expect(meta.chapters[0]!.title).toBe("Chapter 1");
@@ -422,6 +437,9 @@ describe("classifyYtdlpError", () => {
     ["ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.", "age-restricted"],
     ["ERROR: unable to download video data: HTTP Error 403: Forbidden", "YouTube refused yt-dlp"],
     ["WARNING: [youtube] x: PO Token required", "YouTube refused yt-dlp"],
+    ["ERROR: [vimeo] 76979871: Unable to download JSON metadata: HTTP Error 403: Forbidden", "Vimeo refused yt-dlp"],
+    ["ERROR: [twitch:vod] 1: Unable to download JSON metadata: HTTP Error 403: Forbidden", "Twitch refused yt-dlp"],
+    ["ERROR: [generic] Unable to download webpage: HTTP Error 403: Forbidden", "the site refused yt-dlp"],
     ["ERROR: [youtube] x: This video has been removed by the uploader", "video removed"],
     ["ERROR: [youtube] x: Video unavailable", "video unavailable"],
     [
@@ -434,6 +452,20 @@ describe("classifyYtdlpError", () => {
     ["ERROR: something new", "yt-dlp failed: something new"],
   ])("reads %s", (stderr, expected) => {
     expect(classifyYtdlpError(stderr)).toContain(expected);
+  });
+
+  it("names the site the video is on when the refusal does not", async () => {
+    // A refused media download says only "HTTP Error 403": YouTube was blamed for it on every site.
+    const refused = fail("ERROR: unable to download video data: HTTP Error 403: Forbidden");
+    const info = { id: "76979871", extractor_key: "Vimeo", title: "t", webpage_url: "https://vimeo.com/76979871" };
+    const answering =
+      (probe: ShResult): VideoRunner =>
+      async (cmd, args) =>
+        cmd === "yt-dlp" && !args.includes("-J") ? refused : probe;
+    const audio = await transcribeVideo("https://vimeo.com/76979871", { deps: { run: answering(ok(JSON.stringify(info))), have: haveAll } });
+    expect(audio.reason).toContain("Vimeo refused yt-dlp");
+    const page = await transcribeVideo("https://example.com/watch/1", { deps: { run: answering(refused), have: haveAll } });
+    expect(page.reason).toContain("the site refused yt-dlp");
   });
 });
 
@@ -449,6 +481,6 @@ describe("probing a page that is a list", () => {
   it("says it is a list, not a video", async () => {
     const run: VideoRunner = async () => ok(JSON.stringify({ _type: "playlist", id: "p", entries: [] }));
     const t = await transcribeVideo("https://example.com/videos", { deps: { run, have: haveAll } });
-    expect(t.reason).toBe("a list of videos, not one — read it with `video list`");
+    expect(t.reason).toBe("a list of videos, not one — name one of them, or read it as a playlist");
   });
 });
