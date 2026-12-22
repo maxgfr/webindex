@@ -378,8 +378,28 @@ function shownUrl(cloneUrl: string | undefined): string {
 /** What git said about a failed command, with the clone URL's credential taken out of it too. */
 function gitSaid(ref: RepoRef, r: { stderr: string; status: number | null }): string {
   const said = r.stderr.trim() || `exit ${r.status}`;
-  return ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said;
+  const shown = ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said;
+  return askedToSignIn(r) ? `repository not found, or private and git has no credentials for it (git said: ${shown})` : shown;
 }
+
+/**
+ * A forge answers a repository that does not exist exactly as it answers a
+ * private one: sign in. git then asks for a username, which nobody can type
+ * here, and reports the failed prompt ("could not read Username…") — true, and
+ * no help to a reader whose repository name has a typo.
+ */
+function askedToSignIn(r: { stderr: string }): boolean {
+  return /could not read (?:Username|Password) for|terminal prompts disabled|Authentication failed for/i.test(r.stderr);
+}
+
+/**
+ * git's environment for a command that reaches a remote. It never opens a
+ * prompt: git asks on the terminal itself rather than on stdin, so a typo in a
+ * repository's name held the whole clone timeout wherever there was one.
+ * `GIT_TERMINAL_PROMPT=1` in the environment brings the prompt back. The
+ * messages are asked for in English: they are read here, and shown in English.
+ */
+const remoteEnv = (): NodeJS.ProcessEnv => ({ GIT_TERMINAL_PROMPT: "0", ...process.env, LC_ALL: "C" });
 
 async function refreshClone(ref: RepoRef, dir: string, branch: string | undefined): Promise<string> {
   // Whatever it was deepened to, the history verdict is about to be stale.
@@ -393,6 +413,7 @@ async function refreshClone(ref: RepoRef, dir: string, branch: string | undefine
   // is unambiguously the one this directory holds: its branch, or the remote's HEAD.
   const fetched = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...(shallow ? ["--depth", "1"] : []), "origin", branch ?? "HEAD"], {
     timeoutMs: fetchTimeoutMs(),
+    env: remoteEnv(),
   });
   if (!fetched.ok) {
     // `cachedTree` is for a caller that joined this refresh without asking for one.
@@ -440,15 +461,18 @@ async function freshClone(ref: RepoRef, dir: string, branch: string | undefined)
   const attempt = async (filter: boolean) => {
     const tmp = join(staging, `${basename(dir)}-${process.pid}-${randomBytes(4).toString("hex")}`);
     const args = ["clone", "--depth", "1", ...(filter ? ["--filter=blob:none"] : []), ...(branch ? ["--branch", branch] : []), "--", ref.cloneUrl!, tmp];
-    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs() });
+    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs(), env: remoteEnv() });
     if (!r.ok) discard(tmp);
     return { r, tmp };
   };
 
   let done = await attempt(true);
   if (!done.r.ok) {
-    // Some servers reject partial-clone filters outright. Retry without.
     const first = done.r;
+    // Asking again without the filter gets the same answer.
+    if (askedToSignIn(first) || /^fatal: repository '.*' not found$/m.test(first.stderr))
+      throw new Error(`git clone failed for ${shownUrl(ref.cloneUrl)}: ${gitSaid(ref, first)}`);
+    // Some servers reject partial-clone filters outright. Retry without.
     done = await attempt(false);
     if (!done.r.ok) {
       // Both attempts can fail differently. Report each, labelled, instead of
@@ -534,13 +558,17 @@ async function computeHistoryDepth(dir: string, opts: { deepen?: number }): Prom
   if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 10_000 });
   const full = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...(partial ? ["--refetch"] : []), ...(shallow ? ["--unshallow"] : []), "origin"], {
     timeoutMs: historyTimeoutMs(),
+    env: remoteEnv(),
   });
   if (full.ok) return { ok: true };
 
   // A partial refetch has no cheaper fallback — there is no "half the blobs"
   // option — so only the purely-shallow case is worth a second, bounded attempt.
   if (shallow && !partial) {
-    const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], { timeoutMs: fetchTimeoutMs() });
+    const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], {
+      timeoutMs: fetchTimeoutMs(),
+      env: remoteEnv(),
+    });
     return deepen.ok
       ? { ok: true, note: `History deepened to ~${opts.deepen ?? 500} commits (full unshallow failed); older changes may be missing.` }
       : { ok: false, note: "Shallow clone could not be deepened (offline?); history is limited to the latest commit." };

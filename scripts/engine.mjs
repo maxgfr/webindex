@@ -13993,14 +13993,20 @@ function shownUrl(cloneUrl) {
 }
 function gitSaid(ref, r) {
   const said = r.stderr.trim() || `exit ${r.status}`;
-  return ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said;
+  const shown = ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said;
+  return askedToSignIn(r) ? `repository not found, or private and git has no credentials for it (git said: ${shown})` : shown;
 }
+function askedToSignIn(r) {
+  return /could not read (?:Username|Password) for|terminal prompts disabled|Authentication failed for/i.test(r.stderr);
+}
+var remoteEnv = () => ({ GIT_TERMINAL_PROMPT: "0", ...process.env, LC_ALL: "C" });
 async function refreshClone(ref, dir, branch) {
   deepened.delete(dir);
   const probe = await shAsync("git", ["-C", dir, "rev-parse", "--is-shallow-repository"], { timeoutMs: 1e4 });
   const shallow = probe.stdout.trim() !== "false";
   const fetched = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...shallow ? ["--depth", "1"] : [], "origin", branch ?? "HEAD"], {
-    timeoutMs: fetchTimeoutMs()
+    timeoutMs: fetchTimeoutMs(),
+    env: remoteEnv()
   });
   if (!fetched.ok) {
     throw Object.assign(new Error(`refresh failed for ${shownUrl(ref.cloneUrl)}: ${gitSaid(ref, fetched)} (the cached tree at ${dir} is unchanged)`), {
@@ -14034,13 +14040,15 @@ async function freshClone(ref, dir, branch) {
   const attempt = async (filter) => {
     const tmp = join17(staging, `${basename4(dir)}-${process.pid}-${randomBytes2(4).toString("hex")}`);
     const args = ["clone", "--depth", "1", ...filter ? ["--filter=blob:none"] : [], ...branch ? ["--branch", branch] : [], "--", ref.cloneUrl, tmp];
-    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs() });
+    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs(), env: remoteEnv() });
     if (!r.ok) discard(tmp);
     return { r, tmp };
   };
   let done = await attempt(true);
   if (!done.r.ok) {
     const first = done.r;
+    if (askedToSignIn(first) || /^fatal: repository '.*' not found$/m.test(first.stderr))
+      throw new Error(`git clone failed for ${shownUrl(ref.cloneUrl)}: ${gitSaid(ref, first)}`);
     done = await attempt(false);
     if (!done.r.ok) {
       throw new Error(
@@ -14083,11 +14091,15 @@ async function computeHistoryDepth(dir, opts) {
   if (!shallow && !partial) return { ok: true };
   if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 1e4 });
   const full = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...partial ? ["--refetch"] : [], ...shallow ? ["--unshallow"] : [], "origin"], {
-    timeoutMs: historyTimeoutMs()
+    timeoutMs: historyTimeoutMs(),
+    env: remoteEnv()
   });
   if (full.ok) return { ok: true };
   if (shallow && !partial) {
-    const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], { timeoutMs: fetchTimeoutMs() });
+    const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], {
+      timeoutMs: fetchTimeoutMs(),
+      env: remoteEnv()
+    });
     return deepen.ok ? { ok: true, note: `History deepened to ~${opts.deepen ?? 500} commits (full unshallow failed); older changes may be missing.` } : { ok: false, note: "Shallow clone could not be deepened (offline?); history is limited to the latest commit." };
   }
   return { ok: false, note: "Could not fetch full history (offline, or the repo is too large); history results may be incomplete." };
