@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { cacheMode } from "./cache-mode.js";
 import { fetchAndExtract, looksLikePdfUrl, type ExtractorId } from "./fetch.js";
 import { docFormatForUrl } from "./doc.js";
 import { knownVideo } from "./video.js";
@@ -258,34 +259,7 @@ function ttlMs(): number {
   return envInt("CACHE_TTL_MS", fallback);
 }
 
-/** How the cache behaves for this run. Both default to off. */
-export interface CacheMode {
-  /** Ignore any stored entry and re-fetch. The fresh result is still written. */
-  refresh: boolean;
-  /**
-   * Never touch the network. Serve what is on disk however stale, and return an
-   * honest note on a genuine miss rather than an empty page — a hole the caller
-   * cannot distinguish from "this URL has nothing on it" is worse than a refusal.
-   */
-  offline: boolean;
-}
-
-let mode: CacheMode = { refresh: false, offline: false };
-
-/** Declare `--refresh` / `--offline` for this process. */
-export function setCacheMode(next: Partial<CacheMode>): void {
-  mode = { ...mode, ...next };
-}
-
-/** What the two switches are set to right now. */
-export function cacheMode(): CacheMode {
-  return { ...mode };
-}
-
-/** Test seam: back to plain caching. */
-export function resetCacheMode(): void {
-  mode = { refresh: false, offline: false };
-}
+export { type CacheMode, cacheMode, resetCacheMode, setCacheMode } from "./cache-mode.js";
 
 /**
  * Is this entry still inside the TTL?
@@ -536,7 +510,7 @@ export async function cachedFetchAndExtract(
   enabled = false,
   now = Date.now(),
 ): Promise<Extract & { cached?: boolean }> {
-  const { refresh, offline } = mode;
+  const { refresh, offline } = cacheMode();
   // `offline` turns the cache on for READING even when the caller did not ask
   // for it: "don't use the network" and "don't use the cache" together leave
   // nothing at all, which is never what an operator meant.

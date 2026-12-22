@@ -7019,6 +7019,35 @@ var init_session = __esm({
   }
 });
 
+// src/cache-mode.ts
+function setCacheMode(next) {
+  mode = { ...mode, ...next };
+}
+function cacheMode() {
+  return { ...mode };
+}
+function resetCacheMode() {
+  mode = { refresh: false, offline: false };
+}
+function offlineRefusal(url) {
+  if (!mode.offline) return void 0;
+  let host;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return void 0;
+  }
+  return LOOPBACK_HOST.test(host) ? void 0 : `offline: ${host} was not asked`;
+}
+var mode, LOOPBACK_HOST;
+var init_cache_mode = __esm({
+  "src/cache-mode.ts"() {
+    "use strict";
+    mode = { refresh: false, offline: false };
+    LOOPBACK_HOST = /^(?:localhost|(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+  }
+});
+
 // src/mime.ts
 var AMBIGUOUS_TYPES;
 var init_mime = __esm({
@@ -8504,15 +8533,6 @@ function ttlMs() {
   }
   return envInt("CACHE_TTL_MS", fallback);
 }
-function setCacheMode(next) {
-  mode = { ...mode, ...next };
-}
-function cacheMode() {
-  return { ...mode };
-}
-function resetCacheMode() {
-  mode = { refresh: false, offline: false };
-}
 function isCacheFresh(entry, now = Date.now()) {
   return typeof entry.cachedAt === "number" && now - entry.cachedAt < ttlMs();
 }
@@ -8613,7 +8633,7 @@ function touchCache(url, entry, now, acceptLanguage = "", extractor = "native", 
   writeCache(url, entry, now, acceptLanguage, extractor, variant);
 }
 async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date.now()) {
-  const { refresh, offline } = mode;
+  const { refresh, offline } = cacheMode();
   if (!enabled && !offline) return fetchAndExtract(url, opts);
   const lang = opts.acceptLanguage ?? "";
   const variant = variantOf(opts);
@@ -8776,10 +8796,11 @@ function cacheClean(all = false, now = Date.now()) {
   }
   return removed;
 }
-var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, mode, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
+var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
 var init_cache = __esm({
   "src/cache.ts"() {
     "use strict";
+    init_cache_mode();
     init_fetch();
     init_doc();
     init_video();
@@ -8790,6 +8811,7 @@ var init_cache = __esm({
     init_brand();
     init_mode();
     init_junk();
+    init_cache_mode();
     DEFAULT_TTL_MS = 24 * 60 * 60 * 1e3;
     namedCacheDir = () => env("CACHE_DIR") ?? brand().cacheDir;
     TEXT_VARIANTS = ["", "consent", "full"];
@@ -8801,7 +8823,6 @@ var init_cache = __esm({
     VIDEO_CACHE_NS = "video";
     DOCUMENT_NAMESPACES = [PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, "pdf-inspector", "pdftotext", "anydoc", "ocr"];
     WRITTEN_NAMESPACES = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES];
-    mode = { refresh: false, offline: false };
     hashBody = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 16);
     ensured = /* @__PURE__ */ new Set();
     announced = /* @__PURE__ */ new Set();
@@ -10271,6 +10292,7 @@ async function scrapeViaFirecrawl(url, opts = {}) {
 async function searchViaFirecrawl(query, limit, opts = {}) {
   const base3 = firecrawlBase(opts);
   if (!base3) return { why: `Firecrawl disabled (--firecrawl off / ${envName("FIRECRAWL")}=off). Skipping.` };
+  if (cacheMode().offline) return { why: "Firecrawl was not asked: offline." };
   if (!await probeFirecrawl(base3, firecrawlIsExplicit(opts))) {
     return { why: `Firecrawl not reachable at ${base3} (bring it up with \`${brand().cli} firecrawl up\`). Skipping.`, status: 0 };
   }
@@ -10323,6 +10345,7 @@ var init_firecrawl = __esm({
   "src/firecrawl.ts"() {
     "use strict";
     init_brand();
+    init_cache_mode();
     init_fetch();
     init_locale();
     init_stack();
@@ -11004,6 +11027,8 @@ async function authorizedGet(url, init, authorize) {
   }
 }
 async function httpGet(url, opts = {}) {
+  const offline = offlineRefusal(url);
+  if (offline) return { ok: false, status: 0, body: "", contentType: "", url, error: offline };
   const attempts = attemptsFor(opts.retries);
   let last = { ok: false, status: 0, body: "", contentType: "", url };
   const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs2();
@@ -11125,6 +11150,8 @@ async function httpGet(url, opts = {}) {
   return last;
 }
 async function httpJson(method, url, body, opts = {}) {
+  const offline = offlineRefusal(url);
+  if (offline) return { ok: false, status: 0, data: void 0, error: offline };
   const attempts = attemptsFor(opts.retries);
   let last = { ok: false, status: 0, data: void 0 };
   const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs2();
@@ -11452,6 +11479,7 @@ function looksLikePdfUrl(url) {
 async function fetchAndExtract(url, opts = {}) {
   const cancelled = () => ({ text: "", finalUrl: url, status: 0, note: `Fetching ${url} was cancelled.` });
   if (opts.signal?.aborted) return cancelled();
+  if (offlineRefusal(url)) return { text: "", finalUrl: url, status: 0, note: `Offline: ${url} was not fetched.` };
   const video = opts.video === false ? void 0 : knownVideo(url);
   if (video) {
     if (opts.authorizeUrl) {
@@ -11862,6 +11890,7 @@ var init_fetch = __esm({
   "src/fetch.ts"() {
     "use strict";
     init_brand();
+    init_cache_mode();
     init_charset();
     init_entities();
     init_html();
@@ -14029,6 +14058,7 @@ function sameCommit(a, b) {
 
 // src/forge.ts
 init_brand();
+init_cache_mode();
 init_exec2();
 init_fetch();
 init_forge_host();
@@ -14110,6 +14140,8 @@ function failureText(e) {
   return code && !detail.includes(code) ? `${code}: ${detail}` : detail;
 }
 async function refusal(authorize, url) {
+  const offline = offlineRefusal(url);
+  if (offline) return { ok: false, status: 0, data: void 0, error: offline, permanent: true };
   if (!authorize) return void 0;
   let error;
   try {
@@ -15562,6 +15594,7 @@ async function fetchFeed(url, opts = {}) {
 
 // src/engines.ts
 init_brand();
+init_cache_mode();
 init_fetch();
 init_locale();
 init_url();
@@ -15746,6 +15779,7 @@ async function searchViaKeyless(engine, query, opts = {}) {
   const spec = SPECS[engine];
   const q = query.trim();
   if (!q) return { hits: [], note: "Empty query." };
+  if (cacheMode().offline) return { hits: [], note: `${spec.label} was not asked: offline.`, stopped: true };
   const pages = countOption(opts.pages, 1);
   const limit = countOption(opts.limit, 10);
   const localised = !!(opts.lang || opts.region);
@@ -15807,6 +15841,7 @@ async function searchViaKeyless(engine, query, opts = {}) {
 
 // src/search.ts
 init_brand();
+init_cache_mode();
 init_fetch();
 init_firecrawl();
 init_locale();
@@ -15850,6 +15885,7 @@ function probeSearxng(base3, explicit = false) {
 async function searchViaSearxng(query, opts = {}) {
   const base3 = searxngBase(opts);
   if (!base3) return rungResult("searxng", "disabled", [], [`SearXNG disabled (--searxng off / ${envName("SEARXNG")}=off).`]);
+  if (cacheMode().offline) return rungResult("searxng", "not-tried", [], ["SearXNG was not asked: offline."]);
   const deadline = budgetDeadline(opts);
   if (!await probeSearxng(base3, searxngIsExplicit(opts))) {
     return rungResult(
@@ -15979,6 +16015,9 @@ async function search(query, opts = {}) {
   const unknown = unknownEngines(opts);
   if (unknown.length) {
     notes.push(`${envName("ENGINES")} names no engine this knows: ${unknown.join(", ")} (expected ${KEYLESS_ENGINES.join(", ")}) \u2014 ignored.`);
+  }
+  if (cacheMode().offline) {
+    return { hits: [], notes: [...notes, "Offline: nothing was searched."], rungs: order.map(untried), searched: false };
   }
   const rungs = [];
   let hits = [];

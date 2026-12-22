@@ -4063,7 +4063,8 @@ interface EngineResult {
     status?: number;
     /**
      * The call stopped before the engine could answer: the caller's signal fired
-     * (before the request or during it), or no budget was left to ask. It says
+     * (before the request or during it), no budget was left to ask, or the run is
+     * offline (setCacheMode). It says
      * nothing about the engine — read as a status 0 it was "unreachable", and a
      * caller that cancelled was told a working engine was down.
      */
@@ -4198,7 +4199,8 @@ type SearchRung = "searxng" | "firecrawl" | KeylessEngine;
  * - `error`: something answered, but not with results — an error status, an
  *   empty or unreadable page, a request the backend rejected;
  * - `disabled`: switched off; `not-tried`: the cascade stopped before it
- *   answered — out of budget, or cancelled, even with its request in flight.
+ *   answered — out of budget, offline, or cancelled, even with its request in
+ *   flight.
  */
 type RungOutcome = "hits" | "empty" | "throttled" | "blocked" | "unreachable" | "error" | "disabled" | "not-tried";
 interface RungReport {
@@ -4308,6 +4310,29 @@ declare function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T
 declare function withRunLock<T>(slug: string, fn: () => Promise<T>): Promise<T>;
 declare function resetRunLocks(): void;
 
+/** How the cache behaves for this run. Both default to off. */
+interface CacheMode {
+    /** Ignore any stored entry and re-fetch. The fresh result is still written. */
+    refresh: boolean;
+    /**
+     * Never touch the network. Serve what is on disk however stale, and return an
+     * honest note on a genuine miss rather than an empty page — a hole the caller
+     * cannot distinguish from "this URL has nothing on it" is worse than a refusal.
+     *
+     * It holds for every HTTP client of this engine (httpGet, httpJson,
+     * fetchAndExtract, the search rungs, the forge client), not only for the page
+     * cache. A service on this machine (Ollama, Qdrant) is not the network and is
+     * still asked.
+     */
+    offline: boolean;
+}
+/** Declare `--refresh` / `--offline` for this process. */
+declare function setCacheMode(next: Partial<CacheMode>): void;
+/** What the two switches are set to right now. */
+declare function cacheMode(): CacheMode;
+/** Test seam: back to plain caching. */
+declare function resetCacheMode(): void;
+
 type Extract = Awaited<ReturnType<typeof fetchAndExtract>>;
 interface CacheEntry extends Extract {
     cachedAt: number;
@@ -4350,23 +4375,7 @@ declare const PDF_CACHE_NS: "pdf";
 declare const DOC_CACHE_NS: "doc";
 declare const VIDEO_CACHE_NS: "video";
 type CacheNamespace = ExtractorId | typeof PDF_CACHE_NS | typeof DOC_CACHE_NS | typeof VIDEO_CACHE_NS;
-/** How the cache behaves for this run. Both default to off. */
-interface CacheMode {
-    /** Ignore any stored entry and re-fetch. The fresh result is still written. */
-    refresh: boolean;
-    /**
-     * Never touch the network. Serve what is on disk however stale, and return an
-     * honest note on a genuine miss rather than an empty page — a hole the caller
-     * cannot distinguish from "this URL has nothing on it" is worse than a refusal.
-     */
-    offline: boolean;
-}
-/** Declare `--refresh` / `--offline` for this process. */
-declare function setCacheMode(next: Partial<CacheMode>): void;
-/** What the two switches are set to right now. */
-declare function cacheMode(): CacheMode;
-/** Test seam: back to plain caching. */
-declare function resetCacheMode(): void;
+
 /**
  * Is this entry still inside the TTL?
  *

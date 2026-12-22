@@ -1,4 +1,5 @@
 import { brand, env, envName } from "./brand.js";
+import { cacheMode } from "./cache-mode.js";
 import { cleanInline, httpJson, readCappedBytes, sleep } from "./fetch.js";
 import { baseLang, resolveRegion } from "./locale.js";
 import { type AutostartResult, autostartFirecrawlLocal, keepFirecrawlLocalCurrent, resetFirecrawlAutostart, type UpkeepResult } from "./stack.js";
@@ -785,6 +786,7 @@ export async function searchViaFirecrawl(
 }> {
   const base = firecrawlBase(opts);
   if (!base) return { why: `Firecrawl disabled (--firecrawl off / ${envName("FIRECRAWL")}=off). Skipping.` };
+  if (cacheMode().offline) return { why: "Firecrawl was not asked: offline." };
   if (!(await probeFirecrawl(base, firecrawlIsExplicit(opts)))) {
     return { why: `Firecrawl not reachable at ${base} (bring it up with \`${brand().cli} firecrawl up\`). Skipping.`, status: 0 };
   }

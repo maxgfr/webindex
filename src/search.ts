@@ -1,4 +1,5 @@
 import { brand, countOption, env, envName } from "./brand.js";
+import { cacheMode } from "./cache-mode.js";
 import { httpGet, pageDelayMs, readCappedBytes, sleep } from "./fetch.js";
 import { firecrawlBase, ProbeMemo, searchViaFirecrawl, type FirecrawlHit } from "./firecrawl.js";
 import { acceptLanguageHeader, searxngLanguage } from "./locale.js";
@@ -84,7 +85,8 @@ export type SearchRung = "searxng" | "firecrawl" | KeylessEngine;
  * - `error`: something answered, but not with results — an error status, an
  *   empty or unreadable page, a request the backend rejected;
  * - `disabled`: switched off; `not-tried`: the cascade stopped before it
- *   answered — out of budget, or cancelled, even with its request in flight.
+ *   answered — out of budget, offline, or cancelled, even with its request in
+ *   flight.
  */
 export type RungOutcome = "hits" | "empty" | "throttled" | "blocked" | "unreachable" | "error" | "disabled" | "not-tried";
 
@@ -186,6 +188,8 @@ export function probeSearxng(base: string, explicit = false): Promise<boolean> {
 export async function searchViaSearxng(query: string, opts: SearchOptions = {}): Promise<SearchResult> {
   const base = searxngBase(opts);
   if (!base) return rungResult("searxng", "disabled", [], [`SearXNG disabled (--searxng off / ${envName("SEARXNG")}=off).`]);
+  // A local SearXNG still answers from the web's engines.
+  if (cacheMode().offline) return rungResult("searxng", "not-tried", [], ["SearXNG was not asked: offline."]);
   // Counted from here, so the probe is spent from the same budget.
   const deadline = budgetDeadline(opts);
 
@@ -378,6 +382,9 @@ export async function search(query: string, opts: SearchOptions = {}): Promise<S
   const unknown = unknownEngines(opts);
   if (unknown.length) {
     notes.push(`${envName("ENGINES")} names no engine this knows: ${unknown.join(", ")} (expected ${KEYLESS_ENGINES.join(", ")}) — ignored.`);
+  }
+  if (cacheMode().offline) {
+    return { hits: [], notes: [...notes, "Offline: nothing was searched."], rungs: order.map(untried), searched: false };
   }
   const rungs: RungReport[] = [];
   let hits: SearchHit[] = [];
