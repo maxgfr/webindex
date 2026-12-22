@@ -792,6 +792,37 @@ describe("why a forge call failed", () => {
   });
 });
 
+describe("a 200 that is not the list that was asked for", () => {
+  const calls: [string, (ref: ReturnType<typeof resolveRepo>) => ReturnType<typeof listReleases>][] = [
+    ["releases", (ref) => listReleases(ref)],
+    ["tags", (ref) => listTags(ref)],
+    ["issues", (ref) => searchIssues(ref, ["leak"], "issue")],
+  ];
+  const HOSTS = ["github.com/a/b", "gitlab.com/a/b", "codeberg.org/a/b"];
+
+  it.each(HOSTS.flatMap((h) => calls.map(([what, ask]) => ({ h, what, ask }))))("is no empty list: $what of $h", async ({ h, ask }) => {
+    // A forge behind single sign-on answers its API with the sign-in page, and
+    // a 200: "no releases" was then said of a repository nobody had read.
+    for (const body of ["<html>Sign in to continue</html>", '{"message":"moved"}', "null"]) {
+      installFetchMock((url) => (/\/repos\/a\/b$/.test(url) ? { body: '{"full_name":"a/b"}' } : { body }));
+      const r = await ask(resolveRepo(h));
+      expect(r.items).toEqual([]);
+      expect(r.note, body).toMatch(/something other than a list/);
+      installFetchMock((url) =>
+        /\/repos\/a\/b$/.test(url) ? { body: '{"full_name":"a/b"}' } : { body: url.includes("/search/") ? '{"items":[null]}' : "[null]" },
+      );
+      expect(await ask(resolveRepo(h))).toEqual({ items: [] });
+    }
+  });
+
+  it("says GitHub ran out of time rather than that nothing matched", async () => {
+    installFetchMock((url) => ({
+      body: /\/repos\/a\/b$/.test(url) ? '{"full_name":"a/b"}' : '{"total_count":0,"incomplete_results":true,"items":[]}',
+    }));
+    expect((await searchIssues(resolveRepo("github.com/a/b"), ["leak"], "issue")).note).toMatch(/ran out of time/);
+  });
+});
+
 describe("each forge's own field names and URLs", () => {
   const json = (o: unknown) => ({ body: JSON.stringify(o), contentType: "application/json" });
 
