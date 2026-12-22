@@ -261,17 +261,20 @@ describe("readRenderedPage", () => {
         );
       fake.emit("Target.detachedFromTarget", { sessionId, targetId });
     };
+    /** Whether the page ever says it has finished loading. */
+    let loads = true;
     /** Drop the session the first `times` times the document is asked for. */
     const dropAtRead = (times: number, closed: boolean) => {
       const page = fake.handlerOf("Runtime.evaluate") as FakeHandler;
       fake.handle("Runtime.evaluate", (p: { expression: string }, s) => {
         if (p.expression.includes("outerHTML") && times-- > 0) drop(s, closed);
         if (!script.sessions.has(s as string)) throw { code: -32001, message: "Session with given id not found." };
-        return page(p, s);
+        return p.expression === 'document.readyState === "complete"' ? { result: { type: "boolean", value: loads } } : page(p, s);
       });
     };
     const read = () => readRenderedPage(URL, { cdp: fake.port, waitUntil: "load", deps: deps() });
     beforeEach(() => {
+      loads = true;
       fake.addTarget("https://agent.test/");
       pages[URL] = { html: ARTICLE, status: 200 };
     });
@@ -283,6 +286,13 @@ describe("readRenderedPage", () => {
       expect(r.text).toContain("Inserted by script");
       expect(navigations()).toBe(1);
       expect(ids()).toEqual(["T1"]);
+    });
+
+    it("is read as it is when it never finishes loading", async () => {
+      loads = false;
+      dropAtRead(1, false);
+      const r = await readRenderedPage(URL, { cdp: fake.port, waitUntil: "load", timeoutMs: 3000, deps: deps() });
+      expect(r.text).toContain("Inserted by script");
     });
 
     it("is loaded once more in a new tab when the tab is gone too", async () => {

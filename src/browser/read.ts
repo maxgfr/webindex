@@ -266,7 +266,11 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
       throw new Error(`could not refuse downloads in the reading tab (${e.message}), so ${url} was not loaded`);
     });
     let nav: { url: string; status?: number } = { url };
-    if (loaded) await waitFor(session, { load: true }, { timeoutMs, deps });
+    // Taken up as it is when it does not finish: the time it had is partly spent already.
+    if (loaded)
+      await waitFor(session, { load: true }, { timeoutMs: Math.min(AFTER_WALL_LOAD_MS, timeoutMs / 3), deps }).catch((e) => {
+        if (isSessionGone(e)) throw e;
+      });
     else nav = await session.navigate(url, { waitUntil: "load", timeoutMs });
     if (mime && !WEB_PAGE.test(mime)) throw new Error(`${url} is not a web page but ${mime}`);
     if (opts.waitUntil !== "load") {
