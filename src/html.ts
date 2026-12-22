@@ -362,7 +362,10 @@ function saysHidden(tag: string): boolean {
  * - a panel something on the page opens by its id: a tab, an accordion, a note;
  * - an element holding MathML: Wikipedia shows an image of each formula and
  *   hides the only text of it;
- * - an element holding the page's own body, or most of its text.
+ * - an element holding the page's own body, or most of its text;
+ * - every one of them, when together they hold most of the page: slides, steps
+ *   or tabs a script shows one at a time, each a small part, were all removed
+ *   and the page came back empty.
  *
  * What a stylesheet hides by class cannot be told from here, and neither
  * `opacity` nor `visibility` is read: pages start their paragraphs with them
@@ -432,14 +435,16 @@ export function dropHidden(html: string): string {
   let out = "";
   let at = 0;
   let next = 0;
+  let dropped = 0;
   for (const r of hidden.sort((a, b) => a.from - b.from)) {
     while (next < reached.length && reached[next]!.at < r.from) next++;
     // Most of the page is not a part of it: it waits for a script.
     if (r.from < at || (reached[next] && reached[next]!.at < r.to) || r.text * 2 > text) continue;
     out += `${html.slice(at, r.from)} `;
     at = r.to;
+    dropped += r.text;
   }
-  return at === 0 ? html : out + html.slice(at);
+  return at === 0 || dropped * 2 > text ? html : out + html.slice(at);
 }
 
 // A flag's subdivision (Scotland's is six tags and an end) is all these are for.
