@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { envInt, envName } from "../brand.js";
+import { cacheMode } from "../cache-mode.js";
 import { runWithInput, type RunResult } from "./exec.js";
 
 // Running the ladders' npm-published rungs (pdf-inspector, anydoc) — and
@@ -38,6 +39,8 @@ export function npxEnv(): NodeJS.ProcessEnv {
   for (const [key, value] of Object.entries(FAIL_FAST)) {
     if (env[key] === undefined && env[key.toUpperCase()] === undefined) env[key] = value;
   }
+  // A package npm already holds still runs; one it does not is refused, not downloaded.
+  if (cacheMode().offline) env.npm_config_offline = "true";
   return env;
 }
 
@@ -123,6 +126,8 @@ function findInstalled(spec: string): Promise<Installed> {
       const r = await runWithInput("npx", probe, Buffer.alloc(0), npxTimeoutMs(), { env: npxEnv() });
       if (!r.ok) {
         const why = unavailability(r, spec);
+        // True for as long as the run is offline, and no longer.
+        if (why && cacheMode().offline) installed.delete(spec);
         return why ? { unavailable: { ...r, unavailable: why } } : {};
       }
       const path = r.stdout.trim().split("\n").pop()?.trim();

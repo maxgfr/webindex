@@ -1,8 +1,11 @@
 // `setCacheMode({ offline: true })` used to be read by the page cache alone:
 // httpGet, httpJson, fetchAndExtract, the search rungs and the forge client went
 // to the network anyway, and three skills had to wrap them.
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchAndExtract,
@@ -15,7 +18,24 @@ import {
   searchViaSearxng,
   setCacheMode,
 } from "../src/index.js";
-import { listReleases, resolveRepo } from "../src/index.js";
+import {
+  canonicalRepo,
+  crawlSite,
+  ensureClone,
+  ensureHistoryDepth,
+  extractPdf,
+  listReleases,
+  listVideos,
+  probeVideo,
+  rescueViaHarnesses,
+  resolveRepo,
+  scrapeViaFirecrawl,
+  sh,
+} from "../src/index.js";
+import { envName } from "../src/brand.js";
+import { resetHaveCache } from "../src/exec.js";
+import { resetNpxState } from "../src/pdf/npx.js";
+import { resetFirecrawlProbeCache } from "../src/firecrawl.js";
 
 let asked: string[];
 
@@ -79,5 +99,113 @@ describe("offline mode", () => {
     expect((await httpGet("http://127.0.0.1.example.org/")).error).toMatch(/offline/);
     expect((await httpGet("http://localhost.example.org/")).error).toMatch(/offline/);
     expect(asked).toEqual([]);
+  });
+});
+
+describe("offline mode, beyond this engine's own HTTP client", () => {
+  it("does not follow a local service's redirect out of the machine", async () => {
+    vi.unstubAllGlobals();
+    const real = globalThis.fetch;
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      urls.push(String(url));
+      return new URL(url).hostname === "127.0.0.1" ? real(url, init) : new Response("the web");
+    });
+    const server = createServer((_q, res) => res.writeHead(302, { location: "https://example.org/a" }).end());
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const at = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      const refused = { ok: false, status: 0, error: "offline: example.org was not asked" };
+      expect(await httpGet(at)).toMatchObject(refused);
+      expect(await httpGet(at, { authorizeUrl: async () => true })).toMatchObject(refused);
+      expect(await httpJson("GET", at)).toMatchObject(refused);
+      expect(urls.every((u) => u === at)).toBe(true);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("does not have Firecrawl Local open a page, or walk a site", async () => {
+    resetFirecrawlProbeCache();
+    vi.stubEnv(envName("POLITE_DELAY_MS"), "0");
+    const local = { firecrawl: "http://127.0.0.1:3002" };
+    expect(await scrapeViaFirecrawl("https://example.org/a", local)).toEqual({ why: "Firecrawl was not asked: offline." });
+    expect((await crawlSite("https://example.org/", { ...local, delayMs: 0, ignoreRobots: true })).pages.filter((p) => p.text)).toEqual([]);
+    expect(asked).toEqual([]);
+    vi.unstubAllEnvs();
+  });
+
+  it("does not ask another agent for a page", async () => {
+    expect(await rescueViaHarnesses("https://example.org/a", { status: 403, text: "" }, ["claude"])).toEqual({ notes: ["No other agent was asked: offline."] });
+  });
+
+  it("does not run yt-dlp", async () => {
+    const run = vi.fn();
+    expect(await probeVideo("https://www.youtube.com/watch?v=dQw4w9WgXcQ", run)).toEqual({ error: "offline: yt-dlp was not run" });
+    expect(await listVideos("https://www.youtube.com/@x/videos", { deps: { run } })).toEqual({ error: "offline: yt-dlp was not run" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  // Stand-ins that write down what they were asked.
+  describe.skipIf(process.platform === "win32")("the programs it runs", () => {
+    let dir: string;
+    const log = () => (existsSync(join(dir, "log")) ? readFileSync(join(dir, "log"), "utf8") : "");
+    const standIn = (name: string, body: string) => {
+      writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(dir, "bin", name), 0o755);
+    };
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), "wi-offline-"));
+      mkdirSync(join(dir, "bin"));
+      vi.stubEnv("PATH", `${join(dir, "bin")}${delimiter}${process.env.PATH}`);
+      vi.stubEnv(envName("REPO_DIR"), join(dir, "repos"));
+      resetHaveCache();
+      resetNpxState();
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetHaveCache();
+      resetNpxState();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("does not look a repository's name up through gh", async () => {
+      vi.stubEnv(envName("NO_GH"), "");
+      standIn("gh", `echo "gh $*" >> "${join(dir, "log")}"; echo new/name`);
+      expect(await canonicalRepo(resolveRepo("github.com/a/offline-only"))).toBe("a/offline-only");
+      expect(log()).toBe("");
+    });
+
+    it("does not clone, refresh or deepen from another machine, and still does from this one", async () => {
+      const origin = join(dir, "origin");
+      const git = (...args: string[]) =>
+        expect(sh("git", ["-c", "user.name=t", "-c", "user.email=t@t.test", "-c", "commit.gpgsign=false", ...args]).ok).toBe(true);
+      git("init", "-q", origin);
+      for (const n of ["one", "two"]) git("-C", origin, "commit", "-q", "--allow-empty", "-m", n);
+      const tree = await ensureClone(resolveRepo(`file://${origin}`));
+      expect(await ensureHistoryDepth(tree)).toEqual({ ok: true });
+
+      standIn(
+        "git",
+        `case "$*" in *" clone "*|"clone "*|*" fetch "*) echo "git $*" >> "${join(dir, "log")}"; exit 1;; esac; exec "${sh("which", ["-a", "git"]).stdout.trim().split("\n").pop()}" "$@"`,
+      );
+      for (const at of ["https://example.org/a/b.git", "git@example.org:a/b.git", "ssh://git@example.org/a/b.git"]) {
+        await expect(ensureClone(resolveRepo(at)), at).rejects.toThrow(/^offline: .* was not cloned$/);
+      }
+      git("-C", tree, "remote", "set-url", "origin", "https://example.org/a/b.git");
+      git("-C", tree, "config", "remote.origin.partialclonefilter", "blob:none");
+      const again = join(dir, "again"); // a path with no verdict yet
+      sh("cp", ["-R", tree, again]);
+      expect(await ensureHistoryDepth(again)).toMatchObject({ ok: false, note: expect.stringMatching(/offline/) });
+      expect(log()).toBe("");
+    });
+
+    it("has npx run what it holds, and download nothing", async () => {
+      standIn("npx", `echo "npx offline=$npm_config_offline" >> "${join(dir, "log")}"; echo "npm error code ENOTCACHED" >&2; exit 1`);
+      vi.stubEnv(envName("NO_NPX"), "");
+      vi.stubEnv(envName("PDF_ENGINE"), "pdf-inspector");
+      await extractPdf(Buffer.from("%PDF-1.4\n%%EOF"), {});
+      expect(log()).toMatch(/^(?:npx offline=true\n)+$/);
+    });
   });
 });

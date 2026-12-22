@@ -308,6 +308,7 @@ export async function runFirecrawlCrawl(
 ): Promise<FirecrawlCrawlRun> {
   const headers = authHeaders();
   const errors: FirecrawlCrawlRun["errors"] = [];
+  if (cacheMode().offline) return { started: false, status: 0, docs: 0, errors, why: "offline" };
   const started = await httpJson("POST", `${base}/v2/crawl`, body, { timeoutMs: CRAWL_START_TIMEOUT_MS, retries: 0, headers, signal: opts.signal });
   const id = typeof started.data?.id === "string" ? started.data.id : "";
   if (!started.ok || !id || started.data?.success === false) {
@@ -701,6 +702,8 @@ export interface ScrapeAttempt {
 export async function scrapeViaFirecrawl(url: string, opts: FirecrawlOptions = {}): Promise<ScrapeAttempt> {
   const base = firecrawlBase(opts);
   if (!base) return {};
+  // Local is this machine; the page it would open is not.
+  if (cacheMode().offline) return { why: "Firecrawl was not asked: offline." };
   if (!(await firecrawlReady(base, opts))) {
     // Only worth a note when the user asked for a specific instance and did not
     // get it; the localhost default being absent is the normal case.

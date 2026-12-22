@@ -1,5 +1,5 @@
 import { brand, countFetch, env, envFlag, envInt } from "./brand.js";
-import { offlineRefusal } from "./cache-mode.js";
+import { cacheMode, offlineRefusal } from "./cache-mode.js";
 import { decodeBody } from "./charset.js";
 import { decodeEntities } from "./entities.js";
 import {
@@ -314,7 +314,8 @@ const namesDocument = (filename: string | undefined): boolean =>
 /** The request headers that are a credential: sent to the origin they were meant for, and no further. */
 const CREDENTIAL_HEADERS = ["authorization", "cookie", "proxy-authorization", "x-api-key", "api-key", "private-token", "x-auth-token"];
 const carriesCredential = (headers: Record<string, string>): boolean => CREDENTIAL_HEADERS.some((h) => headers[h] !== undefined);
-const anyUrl = async (): Promise<boolean> => true;
+/** Every hop is asked for, except out of this machine in offline mode: a local service may redirect to the web. */
+const notOffline = async (url: string): Promise<boolean> => offlineRefusal(url) === undefined;
 
 // Redirects walked by hand, one request per hop. Two callers need that: a
 // crawler's policy must run before each request, redirect hops included
@@ -336,7 +337,7 @@ async function authorizedGet(
   let body = init.body;
   for (let redirects = 0; ; redirects++) {
     try {
-      if (!(await authorize(target))) return fail(`URL not authorized: ${target}`);
+      if (!(await authorize(target))) return fail(offlineRefusal(target) ?? `URL not authorized: ${target}`);
     } catch (e) {
       return fail(`URL authorization failed for ${target}: ${(e as Error).message}`);
     }
@@ -447,13 +448,14 @@ export async function httpGet(
       if (!opts.authorizeUrl) resumeTimeout();
       const requested = opts.authorizeUrl
         ? await authorizedGet(url, init, async (target) => {
+            if (offlineRefusal(target)) return false;
             pauseTimeout();
             const allowed = await opts.authorizeUrl!(target);
             if (allowed) resumeTimeout();
             return allowed;
           })
-        : carriesCredential(headers)
-          ? await authorizedGet(url, init, anyUrl)
+        : carriesCredential(headers) || cacheMode().offline
+          ? await authorizedGet(url, init, notOffline)
           : { response: await fetch(url, init) };
       if ("failure" in requested) return requested.failure;
       const res = requested.response;
@@ -637,7 +639,7 @@ export async function httpJson(
       for (const [k, v] of Object.entries(opts.headers ?? {})) headers[k.toLowerCase()] = v;
       const init: RequestInit = { method, signal: ctrl.signal, headers, body: body === undefined ? undefined : JSON.stringify(body) };
       // A credential (a Firecrawl key, a caller's bearer token) stays on its origin: see authorizedGet.
-      const requested = carriesCredential(headers) ? await authorizedGet(url, init, anyUrl) : { response: await fetch(url, init) };
+      const requested = carriesCredential(headers) || cacheMode().offline ? await authorizedGet(url, init, notOffline) : { response: await fetch(url, init) };
       if ("failure" in requested) {
         last = { ok: false, status: 0, data: undefined, error: requested.failure.error };
         break;
