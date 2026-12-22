@@ -8,7 +8,8 @@ import { knownVideo } from "./video.js";
 import { firecrawlRole } from "./firecrawl.js";
 import { providedNote } from "./host-page.js";
 import { hiddenNote } from "./html.js";
-import { paidNote } from "./obstacle.js";
+import { insteadOf, paidNote } from "./obstacle.js";
+import { isCheckSpeaking } from "./stand-in.js";
 import { canonicalizeUrl, domainOf, fnv1a64 } from "./url.js";
 import { isNoWrite, writeFileAtomic } from "./no-write.js";
 import { openPrivateTmpDir } from "./private-dir.js";
@@ -633,13 +634,15 @@ export async function cachedFetchAndExtract(
  * the URL through the cache get it, marked `provided`, for the TTL. It is filed
  * apart from this engine's own reads, so it never replaces one, and any later
  * successful read is preferred to it once it is newer. False when nothing was
- * stored: no text, not a host's text, one brought for another address than
+ * stored: no text, not a host's text, a check, a sign-in form or an error in the
+ * page's place, one brought for another address than
  * `url` (or where its tool ended), or a cache this run may not write.
  */
 export function storeHostPage(url: string, read: Extract, opts: { acceptLanguage?: string; format?: "text" | "markdown"; now?: number } = {}): boolean {
   if (!read.text.trim() || !read.provided || isNoWrite()) return false;
   const page = (u: string) => canonicalizeUrl(u).replace(/^http:/, "https:");
   if (![read.provided.url, read.finalUrl].some((u) => u && page(u) === page(url))) return false;
+  if (isCheckSpeaking(read.text) || insteadOf(url, read)) return false;
   const lang = opts.acceptLanguage ?? "";
   const variant: CacheVariant = opts.format === "markdown" ? "md" : "";
   writeCache(url, read, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);

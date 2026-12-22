@@ -8,10 +8,11 @@
 // so no caller mistakes it for a fetch.
 
 import { extractFromHtml, type ExtractResult, firecrawlText } from "./fetch.js";
-import { detectHumanCheck, humanCheckNote } from "./human-check.js";
-import { dropTagCharacters } from "./html.js";
-import { paidNote, readObstacle, signInPage } from "./obstacle.js";
+import { detectHumanCheck, type HumanCheck, humanCheckNote } from "./human-check.js";
+import { dropTagCharacters, hiddenNote } from "./html.js";
+import { insteadOf, paidNote, readObstacle, signInPage } from "./obstacle.js";
 import { DEFAULT_MAX_RESPONSE_BYTES } from "./shared.js";
+import { isCheckSpeaking } from "./stand-in.js";
 import { trimBlankLines } from "./trim.js";
 import { domainOf } from "./url.js";
 
@@ -68,8 +69,10 @@ export function providedNote(url: string, p: ProvidedBy, finalUrl = url): string
 
 /**
  * A host's text for a URL, as the read a fetch would have given. Never throws:
- * an unusable URL, no text (or markup that holds none), or text that is itself a human check comes back
- * empty with a note, like a failed fetch. Store it with `storeHostPage`.
+ * an unusable URL, no text (or markup that holds none), or a text that stands in
+ * for the page (a human check, a sign-in form, an error page, the tool's own
+ * refusal) comes back empty with a note, like a failed fetch, and with its
+ * `obstacle` when it names one that lasts. Store it with `storeHostPage`.
  */
 export function readHostPage(page: HostPage, opts: HostPageOptions = {}): ExtractResult {
   const refuse = (note: string): ExtractResult => ({ text: "", finalUrl: page.url, status: 0, note });
@@ -89,10 +92,11 @@ export function readHostPage(page: HostPage, opts: HostPageOptions = {}): Extrac
   if (!raw.trim()) return refuse(`${by} supplied no text for ${page.url}.`);
   const type = page.contentType ?? (HTML_START.test(raw) ? "text/html" : "text/plain");
   const check = detectHumanCheck({ url: finalUrl, status: 200, body: raw, contentType: type });
-  if (check) {
-    const stopped = { finalUrl, status: 200, humanCheck: check };
-    return { text: "", ...stopped, obstacle: readObstacle(stopped), note: humanCheckNote(`${by} was stopped too at ${finalUrl}`, check) };
-  }
+  const stoppedBy = (humanCheck: HumanCheck): ExtractResult => {
+    const stopped = { finalUrl, status: 200, humanCheck };
+    return { text: "", ...stopped, obstacle: readObstacle(stopped), note: humanCheckNote(`${by} was stopped too at ${finalUrl}`, humanCheck) };
+  };
+  if (check) return stoppedBy(check);
   // The page's own site may have asked the host's tool to sign in: that is not the page either.
   const door = signInPage(page.url, { url: finalUrl, status: 200, body: type === "text/html" ? raw : "" });
   if (door) return { text: "", finalUrl, status: 200, obstacle: door, note: `${by} was led to a sign-in page (${finalUrl}), not to ${page.url}.` };
@@ -109,6 +113,21 @@ export function readHostPage(page: HostPage, opts: HostPageOptions = {}): Extrac
     dropTagCharacters(page.title ?? "")
       .replace(/\s+/g, " ")
       .trim() || ("title" in read ? read.title : undefined);
+  // A tool's text has lost the markup most checks are known by.
+  if (isCheckSpeaking(read.text)) return stoppedBy({ by: "generic", finalUrl, status: 200, signals: ["the text of a human check, and nothing else"] });
+  // A tool that failed says so in a sentence, under the same 200 as a page.
+  const other = insteadOf(page.url, { finalUrl, text: read.text, title, ...(type === "text/html" ? { html: clean } : {}) });
+  if (other) {
+    const status = other.status || (other.kind === "sign-in" ? 200 : 0);
+    const note = `${by} did not bring ${page.url}: what it supplied is ${other.what}.`;
+    return {
+      text: "",
+      finalUrl,
+      status,
+      note,
+      ...(other.kind ? { obstacle: { kind: other.kind, status, finalUrl, signals: [`supplied text is ${other.what}`] } } : {}),
+    };
+  }
   const paid = "paywalled" in read && read.paywalled;
   return {
     ...read,
@@ -117,7 +136,12 @@ export function readHostPage(page: HostPage, opts: HostPageOptions = {}): Extrac
     status: 200,
     provided,
     ...(paid ? { obstacle: readObstacle({ status: 200, finalUrl, paywalled: true }) } : {}),
-    note: [providedNote(page.url, provided, finalUrl), cut ? `Only its first ${max} bytes were kept.` : "", paid ? paidNote(page.url) : ""]
+    note: [
+      providedNote(page.url, provided, finalUrl),
+      cut ? `Only its first ${max} bytes were kept.` : "",
+      paid ? paidNote(page.url) : "",
+      hiddenNote("hiddenDropped" in read ? read.hiddenDropped : undefined),
+    ]
       .filter(Boolean)
       .join(" "),
     ...(cut ? { truncated: true } : {}),
