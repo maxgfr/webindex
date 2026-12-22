@@ -64,6 +64,9 @@ export function readObstacle(read: ObstacleInput): ReadObstacle | undefined {
   return undefined;
 }
 
+/** What a text its page declares paid carries, wherever it is served from. */
+export const paidNote = (url: string): string => `${url} declares itself paid content, so this text may be only the part shown before its paywall.`;
+
 // A site's own door, as a path or as a host.
 const SIGN_IN_PATH = /(?:^|[/_.-])(?:log-?in|log-?on|sign-?in|sign-?on|sso|connexion|anmelden|idp|saml2?|oauth2?|authenticate|authorize)(?:[/_.-]|$)/i;
 const SIGN_IN_HOST = /^(?:accounts|auth|cas|idp|login|signin|sso)\./i;

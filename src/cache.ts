@@ -7,6 +7,7 @@ import { docFormatForUrl } from "./doc.js";
 import { knownVideo } from "./video.js";
 import { firecrawlRole } from "./firecrawl.js";
 import { providedNote } from "./host-page.js";
+import { paidNote } from "./obstacle.js";
 import { canonicalizeUrl, domainOf, fnv1a64 } from "./url.js";
 import { isNoWrite, writeFileAtomic } from "./no-write.js";
 import { openPrivateTmpDir } from "./private-dir.js";
@@ -525,13 +526,14 @@ export async function cachedFetchAndExtract(
     // A note stored by an older engine is dropped for the reason writeCache
     // no longer stores one.
     const { note: _stored, browserTried: _tried, firecrawlTried: _rescued, ...rest } = entry;
-    const about =
-      note ??
-      (entry.provided
-        ? providedNote(url, entry.provided)
-        : entry.truncated
-          ? `The cached text of ${url} is a prefix: the page overran the response size cap.`
-          : undefined);
+    const about = [
+      note,
+      entry.provided && providedNote(url, entry.provided),
+      entry.truncated && `The cached text of ${url} is a prefix: the page overran the response size cap.`,
+      entry.paywalled && paidNote(url),
+    ]
+      .filter(Boolean)
+      .join(" ");
     return { ...rest, cached: true, ...(about ? { note: about } : {}) };
   };
 
@@ -581,6 +583,9 @@ export async function cachedFetchAndExtract(
   // behaviour re-downloaded the full page every time the TTL rolled over, even
   // for a document that had not moved in a year.
   let res: Extract | undefined;
+  // A sign-in page the read was led to has text, and it is not this page's: kept,
+  // it replaced the article for the whole TTL once the session or the free reads ran out.
+  const isPage = (r: Extract) => !!r.text?.trim() && r.obstacle?.kind !== "sign-in";
   const revalidate = hit ? revalidationHeaders(hit) : {};
   if (hit && Object.keys(revalidate).length) {
     const probe = await fetchAndExtract(url, { ...opts, headers: revalidate });
@@ -593,7 +598,7 @@ export async function cachedFetchAndExtract(
     }
     // Changed (or the origin ignored the validators) — the body we just pulled
     // IS the fresh one, so use it rather than paying for a second request.
-    if (probe.text?.trim()) {
+    if (isPage(probe)) {
       store(probe);
       return probe;
     }
@@ -601,12 +606,12 @@ export async function cachedFetchAndExtract(
     // themselves were refused) or a 2xx with nothing readable. A 5xx, a 429, a
     // 404 or a timeout would come back the same, and asking again doubled the
     // load on a struggling origin and the wait before the stale copy below.
-    if (probe.humanCheck || (probe.status !== 412 && !(probe.status >= 200 && probe.status < 300))) res = probe;
+    if (probe.humanCheck || probe.text?.trim() || (probe.status !== 412 && !(probe.status >= 200 && probe.status < 300))) res = probe;
   }
 
   const unconditional = res === undefined;
   res ??= await fetchAndExtract(url, opts);
-  if (res.text?.trim()) {
+  if (isPage(res)) {
     store(res, unconditional);
     return res;
   }
@@ -616,7 +621,8 @@ export async function cachedFetchAndExtract(
   // because the copy we hold may have been written by the other extractor, and
   // it is still this page's text.
   const stale = hit ?? readAnyCopy(url, lang, variant);
-  if (stale) return served(stale, `${url} returned ${res.status || "no response"}; served the cached copy from ${new Date(stale.cachedAt).toISOString()}.`);
+  const got = res.text?.trim() ? "led to a sign-in page" : `returned ${res.status || "no response"}`;
+  if (stale) return served(stale, `${url} ${got}; served the cached copy from ${new Date(stale.cachedAt).toISOString()}.`);
   return res;
 }
 

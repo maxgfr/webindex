@@ -1,9 +1,11 @@
 // Why a read did not bring the page, in one field. The registry's two answers
 // and the check in front of both NEJM pages were recorded on 2026-12-22.
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchAndExtract, readHostPage, readObstacle } from "../src/index.js";
+import { envName } from "../src/brand.js";
+import { cachedFetchAndExtract, fetchAndExtract, readHostPage, readObstacle } from "../src/index.js";
 import { resetUnknownDois } from "../src/obstacle.js";
 import { installFetchMock, type MockResponse } from "./fetchmock.js";
 
@@ -19,6 +21,7 @@ const read = async (answer: MockResponse, url = "https://journal.test/paper") =>
 beforeEach(resetUnknownDois);
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("what stood between a read and its page", () => {
@@ -78,6 +81,36 @@ describe("what stood between a read and its page", () => {
     expect(readObstacle({ status: 403, finalUrl: "https://a.test/", rateLimited: true })).toBeUndefined();
     expect(readObstacle({ status: 503, finalUrl: "https://a.test/" })).toBeUndefined();
     expect(readObstacle({ status: 0, finalUrl: "https://a.test/" })).toBeUndefined();
+  });
+
+  it("does not replace a good copy with the sign-in page, nor lose what a stored text is", async () => {
+    vi.stubEnv(envName("CACHE_TTL_MS"), "1000");
+    const url = "https://journal.test/paper";
+    const door = { body: login, url: "https://journal.test/login?next=/paper" };
+    for (const headers of [{}, { etag: '"v1"' }] as Record<string, string>[]) {
+      const dir = mkdtempSync(join(tmpdir(), "wi-obstacle-"));
+      vi.stubEnv(envName("CACHE_DIR"), dir);
+      try {
+        installFetchMock(() => ({ body: `<article>${prose}</article>`, headers }));
+        await cachedFetchAndExtract(url, off, true, 1000);
+        installFetchMock(() => door);
+        const stale = await cachedFetchAndExtract(url, off, true, 3000);
+        expect(stale.text).toContain("coastal fisheries");
+        expect(stale.note).toContain("led to a sign-in page; served the cached copy");
+        // With no copy, the read says what it is and is not kept.
+        const other = await cachedFetchAndExtract("https://journal.test/other", off, true, 3000);
+        expect(other.obstacle?.kind).toBe("sign-in");
+        installFetchMock(() => ({
+          body: `<script type="application/ld+json">{"@type":"NewsArticle","isAccessibleForFree":false}</script><article>${prose}</article>`,
+        }));
+        const paid = await cachedFetchAndExtract("https://journal.test/other", off, true, 3100);
+        const again = await cachedFetchAndExtract("https://journal.test/other", off, true, 3200);
+        expect(again).toMatchObject({ cached: true, obstacle: { kind: "paywall" }, note: paid.note });
+        expect(again.note).toContain("declares itself paid content");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 
   it("is on a text the host brought, too", () => {
