@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { env, envInt, envName } from "../brand.js";
+import { cacheMode } from "../cache-mode.js";
 import type { VideoSegment } from "./vtt.js";
 import { downloadMedia, withTempDir, type VideoRunner } from "./ytdlp.js";
 
@@ -33,8 +34,16 @@ let spent = 0;
 // uv takes the best interpreter in the range, and fetches one when there is none.
 const WHISPER_PYTHON = ">=3.10,<3.15";
 
-/** The environment uvx runs whisper in. A `UV_PYTHON` already set is the user's choice. */
-export const whisperEnv = (): NodeJS.ProcessEnv => ({ UV_PYTHON: WHISPER_PYTHON, ...process.env });
+/**
+ * The environment uvx runs whisper in. A `UV_PYTHON` already set is the user's
+ * choice. Under offline mode the package, the interpreter and the model come
+ * from this machine or not at all: each is downloaded the first time it is used.
+ */
+export const whisperEnv = (): NodeJS.ProcessEnv => ({
+  UV_PYTHON: WHISPER_PYTHON,
+  ...process.env,
+  ...(cacheMode().offline ? { UV_OFFLINE: "1", HF_HUB_OFFLINE: "1" } : {}),
+});
 
 /** Test seam: refill the per-process whisper budget. */
 export function resetWhisperBudget(): void {

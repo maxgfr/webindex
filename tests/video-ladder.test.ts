@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetCacheMode, setCacheMode } from "../src/cache-mode.js";
 import type { ShResult } from "../src/exec.js";
 import {
   assessTranscript,
@@ -15,7 +16,7 @@ import {
   type VideoRunner,
 } from "../src/video.js";
 import { pickAutoTrack, pickManualTrack } from "../src/video/ladder.js";
-import { AUDIO_FORMAT } from "../src/video/whisper.js";
+import { AUDIO_FORMAT, whisperEnv } from "../src/video/whisper.js";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", "video", name), "utf8");
 const INFO = JSON.parse(fixture("ted-info.json")) as Record<string, unknown>;
@@ -261,6 +262,19 @@ describe("transcribeVideo", () => {
     await transcribeVideo(URL, { deps: { run, have: haveAll } });
     vi.unstubAllEnvs();
     expect(pythons).toEqual([">=3.10,<3.15", "3.12"]);
+  });
+
+  it("downloads neither whisper nor its model under offline mode", () => {
+    vi.stubEnv("UV_OFFLINE", undefined);
+    vi.stubEnv("HF_HUB_OFFLINE", undefined);
+    expect(whisperEnv()).not.toHaveProperty("UV_OFFLINE");
+    setCacheMode({ offline: true });
+    try {
+      expect(whisperEnv()).toMatchObject({ UV_OFFLINE: "1", HF_HUB_OFFLINE: "1" });
+    } finally {
+      resetCacheMode();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("says so plainly when there are no subtitles and no whisper", async () => {
