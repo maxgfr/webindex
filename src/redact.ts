@@ -6,9 +6,10 @@
 // The scheme is bounded, or a long dotted word would be read again from each of its parts.
 const URLS = /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s"'<>`\\]+/gi;
 const WHOLE = /^[a-z][a-z0-9+.-]{0,30}:\/\/\S+$/i;
-const PARAM = /([?&#;])([^=&#;?\s]+)=([^&#;\s)\]]+)/g;
+// A `?` in a value belongs to it, unless it starts the parameters of an address within the address.
+const PARAM = /([?&#;])([^=&#;?\s]+)=((?:[^&#;\s)\]?]|\?(?![^=&#;?\s]+=))+)/g;
 // An address alone on its own has no `)` or `]` around it to stop at.
-const PARAM_WHOLE = /([?&#;])([^=&#;?\s]+)=([^&#;\s]+)/g;
+const PARAM_WHOLE = /([?&#;])([^=&#;?\s]+)=((?:[^&#;\s?]|\?(?![^=&#;?\s]+=))+)/g;
 /** Words of a parameter's name that say its value grants access. */
 const SECRET =
   /^x-(?:amz|goog|ms|oss|cos)-|(?:^|[-_.])(?:sig|sign|signature|hmac|token|auth|authorization|key|secret|password|passwd|pwd|pass|jwt|session|sid|credentials?|policy|ticket|hdn\w*)(?:$|[-_.])|(?:token|secret|signature|password|apikey|accesskey|keyid|sessionid|authkey)$/i;
@@ -23,23 +24,57 @@ const decoded = (s: string) => {
   try {
     return decodeURIComponent(s);
   } catch {
-    return s;
+    // Not all of it is well formed: what is still says what it says.
+    return s.replace(/%[0-7][0-9a-f]/gi, decodeURIComponent);
   }
 };
 
-function redactValue(name: string, value: string, signs: (name: string) => boolean): string {
+/** How many addresses within one another are looked into: past that, what is inside is left out whole. */
+const DEPTH = 5;
+
+function redactValue(name: string, value: string, signs: (name: string) => boolean, depth: number): string {
   const key = decoded(name);
   if (SECRET.test(key)) {
     if (NUMBERED.test(key) && /^\d{1,6}$/.test(value)) return value;
     // Alone, and plain, it chooses the page; where a whole scheme stands (see withoutSignature) it signs it.
     return SIGNATURE_LIKE.test(key) && PLAIN.test(decoded(value)) && !signs(key) ? value : "REDACTED";
   }
-  // An address inside the address: `?url=https%3A%2F%2F…%3Fsignature%3D…`.
-  if (!/%3A%2F%2F/i.test(value)) return value;
+  return redactInside(value, depth);
+}
+
+/**
+ * A value without the secret part of the address it holds, whole or relative:
+ * `?url=https%3A%2F%2F…%3Fsignature%3D…`, `?next=%2Freport%3Ftoken%3D…`. One that
+ * is not encoded has its parameters read with those of the address it is in.
+ */
+function redactInside(value: string, depth: number): string {
+  if (!/%(?:3F|23|2F%2F|25)/i.test(value)) return value;
+  if (depth >= DEPTH) return "REDACTED";
   const inner = decoded(value);
-  const kept = redactUrls(inner);
+  let kept: string;
+  if (/:\/\//.test(inner)) kept = redactAt(inner, depth + 1);
+  else if (/[?#]|^\/\//.test(inner)) kept = redactOne(inner, /\s/.test(inner) ? PARAM : PARAM_WHOLE, depth + 1);
+  else kept = redactInside(inner, depth + 1);
   return kept === inner ? value : encodeURIComponent(kept);
 }
+
+/** One address, whole or relative, without the secret part of it. */
+function redactOne(url: string, param: RegExp, depth: number): string {
+  let added: RegExp[] | undefined;
+  const signs = (name: string) => (added ??= addedBySigning(url)).some((adds) => adds.test(name));
+  return (
+    url
+      .replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#]*@/i, "$1")
+      .replace(/(=(?:[a-z][a-z0-9+.-]{0,30}:)?\/\/)[^/?#&;\s]*@/gi, "$1")
+      // `&amp;` is `&` in a page: its `;` starts the next parameter.
+      .replace(param, (_whole, lead: string, name: string, value: string) => `${lead}${name}=${redactValue(name, value, signs, depth)}`)
+  );
+}
+
+const redactAt = (text: string, depth: number): string => {
+  const param = WHOLE.test(text) ? PARAM_WHOLE : PARAM;
+  return text.replace(URLS, (url) => redactOne(url, param, depth));
+};
 
 /**
  * `text` with the secret part of every URL in it replaced: the value of a
@@ -47,17 +82,7 @@ function redactValue(name: string, value: string, signs: (name: string) => boole
  * `user:password@` dropped. Any other URL comes back as it was.
  */
 export function redactUrls(text: string): string {
-  const param = WHOLE.test(text) ? PARAM_WHOLE : PARAM;
-  return text.replace(URLS, (url) => {
-    let added: RegExp[] | undefined;
-    const signs = (name: string) => (added ??= addedBySigning(url)).some((adds) => adds.test(name));
-    return (
-      url
-        .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1")
-        // `&amp;` is `&` in a page: its `;` starts the next parameter.
-        .replace(param, (_whole, lead: string, name: string, value: string) => `${lead}${name}=${redactValue(name, value, signs)}`)
-    );
-  });
+  return redactAt(text, 0);
 }
 
 // The page's own words and links, what a walk has still to fetch, and what a

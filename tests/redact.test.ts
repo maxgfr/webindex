@@ -72,12 +72,32 @@ describe("redactUrls", () => {
     );
   });
 
+  it("looks into an address within the address, whole or relative, encoded once or more or not at all", () => {
+    const again = (s: string, times: number): string => (times ? again(encodeURIComponent(s), times - 1) : s);
+    for (const inner of ["/report?token=", "report#access_token=", "/report?id=12&password=", "//user:pw@h.test/x?sig=a1", "https://h.test/x?jwt="])
+      for (let times = 0; times < 4; times++) {
+        const out = redactUrls(`https://example.com/login?next=${again(`${inner}${M}`, times)}&b=2`);
+        for (const secret of [M, "pw"]) expect(out, inner).not.toContain(secret);
+        expect(out.replace(/%(?:25)*/g, "%")).toMatch(/REDACTED&b=2$/);
+      }
+    expect(redactUrls(`https://example.com/login?next=%2Freport%3Ftoken%3D${M}`)).toBe("https://example.com/login?next=%2Freport%3Ftoken%3DREDACTED");
+    // Badly encoded, or deeper than anybody means it.
+    expect(redactUrls(`https://example.com/login?next=%2Freport%3Ftoken%3D${M}%zz`)).not.toContain(M);
+    let deep = `token=${M}`;
+    for (let i = 0; i < 12; i++) deep = `next=${encodeURIComponent(`/p?${deep}`)}`;
+    expect(redactUrls(`https://example.com/login?${deep}`)).not.toContain(M);
+    for (const kept of ["next=%2Freport%3Fid%3D12%26policy%3D7", "q=what%20is%20token%3Dabc", "q=why%3F", "q=100%25", "x=1?y=2"])
+      expect(redactUrls(`https://example.com/login?${kept}`)).toBe(`https://example.com/login?${kept}`);
+  });
+
   it("reads a long text once", () => {
     const shapes = [
       (n: number) => "a.".repeat(n),
       (n: number) => `https://a.test/?${"a".repeat(n)}`,
       (n: number) => `https://a.test/${"?sig=1&".repeat(Math.floor(n / 7))}`,
       (n: number) => `https://a.test/?sv=1&${"sig=a-&".repeat(Math.floor(n / 7))}`,
+      (n: number) => `https://a.test/?a=${"?a=".repeat(Math.floor(n / 3))}`,
+      (n: number) => `https://a.test/?a=%3F${"%25".repeat(Math.floor(n / 3))}`,
     ];
     for (const shape of shapes) expect(growth((n) => void redactUrls(shape(n)), 60_000)).toBeLessThan(LINEAR_GROWTH);
   });
