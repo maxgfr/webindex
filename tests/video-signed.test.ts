@@ -43,7 +43,7 @@ const run: VideoRunner = async (cmd, args, opts) => {
         extractor_key: "Generic",
         title: "T",
         duration: 9,
-        webpage_url: opts?.input?.trim() ?? SIGNED,
+        webpage_url: opts?.input?.trim() ?? args.at(-1),
         subtitles: { en: [] },
         automatic_captions: {},
       }),

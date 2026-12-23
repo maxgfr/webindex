@@ -14,6 +14,10 @@ const SECRET =
   /^x-(?:amz|goog|ms|oss|cos)-|(?:^|[-_.])(?:sig|sign|signature|hmac|token|auth|authorization|key|secret|password|passwd|pwd|pass|jwt|session|sid|credentials?|policy|ticket|hdn\w*)(?:$|[-_.])|(?:token|secret|signature|password|apikey|accesskey|keyid|sessionid|authkey)$/i;
 /** Names that also number things: `?session=42` is a talk of a conference. */
 const NUMBERED = /^(?:key|session|sid|ticket)$/i;
+/** Names of a signature that a page also gives to what it shows: `?policy=12`, `?sign=leo`. */
+const SIGNATURE_LIKE = /^(?!x-)(?:.*[-_.])?(?:sig|sign|signature|hmac|policy)(?:[-_.]id)?$/i;
+/** A word or a number, or a few of them joined: no signature is that plain. */
+const PLAIN = /^(?:[A-Z]?[a-z]{1,15}|[A-Z]{1,5}|\d{1,8})(?:[-_.+ ](?:[A-Z]?[a-z]{1,15}|\d{1,8})){0,5}$/;
 
 const decoded = (s: string) => {
   try {
@@ -23,9 +27,13 @@ const decoded = (s: string) => {
   }
 };
 
-function redactValue(name: string, value: string): string {
+function redactValue(name: string, value: string, signs: (name: string) => boolean): string {
   const key = decoded(name);
-  if (SECRET.test(key)) return NUMBERED.test(key) && /^\d{1,6}$/.test(value) ? value : "REDACTED";
+  if (SECRET.test(key)) {
+    if (NUMBERED.test(key) && /^\d{1,6}$/.test(value)) return value;
+    // Alone, and plain, it chooses the page; where a whole scheme stands (see withoutSignature) it signs it.
+    return SIGNATURE_LIKE.test(key) && PLAIN.test(decoded(value)) && !signs(key) ? value : "REDACTED";
+  }
   // An address inside the address: `?url=https%3A%2F%2F…%3Fsignature%3D…`.
   if (!/%3A%2F%2F/i.test(value)) return value;
   const inner = decoded(value);
@@ -40,12 +48,16 @@ function redactValue(name: string, value: string): string {
  */
 export function redactUrls(text: string): string {
   const param = WHOLE.test(text) ? PARAM_WHOLE : PARAM;
-  return text.replace(URLS, (url) =>
-    url
-      .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1")
-      // `&amp;` is `&` in a page: its `;` starts the next parameter.
-      .replace(param, (_whole, lead: string, name: string, value: string) => `${lead}${name}=${redactValue(name, value)}`),
-  );
+  return text.replace(URLS, (url) => {
+    let added: RegExp[] | undefined;
+    const signs = (name: string) => (added ??= addedBySigning(url)).some((adds) => adds.test(name));
+    return (
+      url
+        .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1")
+        // `&amp;` is `&` in a page: its `;` starts the next parameter.
+        .replace(param, (_whole, lead: string, name: string, value: string) => `${lead}${name}=${redactValue(name, value, signs)}`)
+    );
+  });
 }
 
 // The page's own words and links, what a walk has still to fetch, and what a
@@ -92,10 +104,15 @@ const SIGNING: { whole: RegExp[]; adds: RegExp }[] = [
 /** Akamai's token: one parameter, whose value ends in its signature. */
 const AKAMAI = /([?&](?:hdn\w*|__token__)=)[^&#\s]*\bhmac(?:=|%3D)[^&#\s]*/gi;
 
+/** The names of what a signature added to `url`, scheme by scheme: none, unless the whole of one stands there. */
+function addedBySigning(url: string): RegExp[] {
+  const names = [...url.matchAll(PARAM_WHOLE)].map((m) => decoded(m[2]!));
+  return SIGNING.filter(({ whole }) => whole.every((part) => names.some((n) => part.test(n)))).map(({ adds }) => adds);
+}
+
 /** An address as it stands however often it is signed again: for telling pages apart, never for showing. */
 export function withoutSignature(url: string): string {
-  const names = [...url.matchAll(PARAM_WHOLE)].map((m) => decoded(m[2]!));
-  const added = SIGNING.filter(({ whole }) => whole.every((part) => names.some((n) => part.test(n)))).map(({ adds }) => adds);
+  const added = addedBySigning(url);
   return url
     .replace(AKAMAI, "$1")
     .replace(PARAM_WHOLE, (all, lead: string, name: string) => (added.some((adds) => adds.test(decoded(name))) ? `${lead}${name}=` : all));

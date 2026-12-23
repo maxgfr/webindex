@@ -42,11 +42,42 @@ describe("redactUrls", () => {
     expect(redactUrls(`(https://a.test/v?sig=${M}&x=1) and more)`)).toBe("(https://a.test/v?sig=REDACTED&x=1) and more)");
   });
 
+  it("keeps what chooses a page under the name of a signature, and masks it where it signs", () => {
+    for (const kept of [
+      "policy=12",
+      "policy=privacy",
+      "cancellation_policy=non-refundable",
+      "policy_id=12345678",
+      "sign=Leo",
+      "signature=GDPR",
+      "sig=spring-2024",
+    ])
+      expect(redactUrls(`https://example.com/document?a=1&${kept}`), kept).toBe(`https://example.com/document?a=1&${kept}`);
+    // What looks like a credential, whatever stands beside it.
+    for (const secret of [
+      "policy=eyJTdGF0ZW1lbnQi",
+      "sig=a1b2c3",
+      "signature=9f86d081884c7d65",
+      "sign=dBjftJeZ4CVP",
+      "signature=v1-abc123def456",
+      "sig=x%2By%3D",
+    ])
+      expect(redactUrls(`https://example.com/document?${secret}`), secret).toContain("=REDACTED");
+    // A name that says more than that is never content; nor is a plain value where a whole scheme stands.
+    expect(redactUrls("https://example.com/d?token=one&password=leo&x-amz-signature=abc")).toBe(
+      "https://example.com/d?token=REDACTED&password=REDACTED&x-amz-signature=REDACTED",
+    );
+    expect(redactUrls("https://example.com/d?Expires=1&Signature=abc&Key-Pair-Id=K&policy=12")).toBe(
+      "https://example.com/d?Expires=1&Signature=REDACTED&Key-Pair-Id=REDACTED&policy=REDACTED",
+    );
+  });
+
   it("reads a long text once", () => {
     const shapes = [
       (n: number) => "a.".repeat(n),
       (n: number) => `https://a.test/?${"a".repeat(n)}`,
       (n: number) => `https://a.test/${"?sig=1&".repeat(Math.floor(n / 7))}`,
+      (n: number) => `https://a.test/?sv=1&${"sig=a-&".repeat(Math.floor(n / 7))}`,
     ];
     for (const shape of shapes) expect(growth((n) => void redactUrls(shape(n)), 60_000)).toBeLessThan(LINEAR_GROWTH);
   });
