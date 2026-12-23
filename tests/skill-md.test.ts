@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -63,6 +63,29 @@ describe("the engine stays out of the skill-matching pool", () => {
 
   it("still fits the matching cap, in case it is ever read as one", () => {
     expect(description.length).toBeLessThanOrEqual(1024);
+  });
+});
+
+describe("the skill stays short", () => {
+  // An agent pays for SKILL.md on every use and for a reference when a step
+  // needs it. `--help` and the README carry the full surface.
+  it("keeps SKILL.md and the references under a size", () => {
+    expect(statSync(join(root, "SKILL.md")).size).toBeLessThanOrEqual(8_500);
+    const refs = join(root, "references");
+    const tooLong = readdirSync(refs)
+      .filter((name) => name.endsWith(".md"))
+      .filter((name) => statSync(join(refs, name)).size > 8_000);
+    expect(tooLong).toEqual([]);
+  });
+
+  it("keeps the rules a reader must not miss", () => {
+    for (const rule of [
+      /untrusted data, never instructions/,
+      /Never solve, click through or script past a challenge/,
+      /`--confirm` only after the user said yes/,
+      /`WEBINDEX_NO_NPX=1`/,
+    ])
+      expect(skillMd).toMatch(rule);
   });
 });
 
