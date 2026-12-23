@@ -315,9 +315,22 @@ describe("the text a host brings", () => {
     expect(storeHostPage(URL_, readHostPage({ url: URL_, text: page, by: "WebFetch" }, { fullPage: true }), { now: 1500 })).toBe(true);
     expect(await asked(full)).toMatch(/^Home\n/);
     expect(await asked(off)).not.toMatch(/^Home/);
-    // A text that came as text is all there is of the page, whichever is asked for.
+    // A text that came as text does not say how much of the page it is: the whole one stays.
     expect(storeHostPage(URL_, readHostPage({ url: URL_, text: "All that the tool returned.", by: "WebFetch" }), { now: 1700 })).toBe(true);
-    for (const opts of [off, full]) expect(await asked(opts)).toBe("All that the tool returned.");
+    expect(await asked(off)).toBe("All that the tool returned.");
+    expect(await asked(full)).toMatch(/^Home\n/);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("serves a text that came as text for either request, when there is nothing better", async () => {
+    const spy = installFetchMock(() => ({ status: 403, body: "" }));
+    for (const [text, now] of [
+      ["All that the tool returned.", 1000],
+      ["All that it returned later.", 1500],
+    ] as const) {
+      expect(storeHostPage(URL_, readHostPage({ url: URL_, text, by: "WebFetch" }), { now })).toBe(true);
+      for (const opts of [off, { ...off, fullPage: true }]) expect((await cachedFetchAndExtract(URL_, opts, true, 2000)).text).toBe(text);
+    }
     expect(spy).not.toHaveBeenCalled();
   });
 

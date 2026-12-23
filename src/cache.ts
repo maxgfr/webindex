@@ -652,7 +652,8 @@ export async function cachedFetchAndExtract(
  * the URL through the cache get it, marked `provided`, for the TTL. It is filed
  * apart from this engine's own reads, so it never replaces one, and any later
  * successful read is preferred to it once it is newer. The article of a page is
- * kept apart from the whole of it (see ProvidedBy). False when nothing was
+ * kept apart from the whole of it (see ProvidedBy), and a text that does not say
+ * which it is never replaces the whole. False when nothing was
  * stored: no text, not a host's text, a check, a sign-in form or an error in the
  * page's place, one brought for another address than
  * `url` (or where its tool ended), or a cache this run may not write.
@@ -664,11 +665,13 @@ export function storeHostPage(url: string, read: Extract, opts: { acceptLanguage
   if (isCheckSpeaking(read.text) || insteadOf(url, read)) return false;
   const lang = opts.acceptLanguage ?? "";
   const { extracted } = read.provided;
-  // A text that came as text is all the host has, for either request.
-  const wholes = extracted ? [extracted === "page"] : [false, true];
-  const variants = wholes.map((fullPage) => variantOf({ fullPage, format: opts.format }));
+  const [article, whole] = [false, true].map((fullPage) => variantOf({ fullPage, format: opts.format })) as [CacheVariant, CacheVariant];
+  const stored = (variant: CacheVariant) => cacheReader(url, lang).entry(HOST_CACHE_NS, variant)?.provided;
+  // A text that came as text does not say how much of the page it is: it serves
+  // either request, but takes the place of no page known to be whole.
+  const variants = extracted ? [extracted === "page" ? whole : article] : stored(whole)?.extracted === "page" ? [article] : [article, whole];
   for (const variant of variants) writeCache(url, read, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);
-  return cacheReader(url, lang).entry(HOST_CACHE_NS, variants[0]!)?.provided !== undefined;
+  return stored(variants[0]!) !== undefined;
 }
 
 // The entry a lookup made now may serve: its own namespace (or a document's),
