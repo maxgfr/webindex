@@ -582,7 +582,7 @@ function cmdLine(bin, args) {
   return [bin, ...args].map((s) => `"${s.replace(/"/g, '""')}"`).join(" ");
 }
 function runWithInput(cmd, args, input, timeoutMs, opts = {}) {
-  return new Promise((resolve10) => {
+  return new Promise((resolve11) => {
     let child;
     try {
       const bin = binaryName(cmd);
@@ -590,7 +590,7 @@ function runWithInput(cmd, args, input, timeoutMs, opts = {}) {
       const common = { stdio: ["pipe", "pipe", "pipe"], ...opts.env ? { env: opts.env } : {} };
       child = viaShell ? spawn2(cmdLine(bin, args), { ...common, shell: true, windowsHide: true }) : spawn2(bin, args, common);
     } catch (e) {
-      resolve10({ ok: false, stdout: "", error: e.message });
+      resolve11({ ok: false, stdout: "", error: e.message });
       return;
     }
     const chunks = [];
@@ -609,7 +609,7 @@ ${stderrTail}` : stderrHead + stderrTail).trim();
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve10(r);
+      resolve11(r);
     };
     const timer = setTimeout(
       () => {
@@ -1256,7 +1256,8 @@ function dropHidden(html) {
     if (r.from < at || reached[next] && reached[next].at < r.to || reachable(r)) continue;
     const text = textTo(r.gapEnd) - textTo(r.gap);
     if (!holds2(text * 2)) continue;
-    out += `${html.slice(at, r.from)} `;
+    out += html.slice(at, r.from);
+    if (!INLINE_TAGS.has(r.el.name) || out.endsWith("<")) out += " ";
     at = r.to;
     dropped += text;
     if (text && !r.chrome) leftOut.push({ at: out.length, chars: text });
@@ -2800,10 +2801,22 @@ function redactUrls(text) {
     (url) => url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1").replace(param, (_whole, lead, name, value) => `${lead}${name}=${redactValue(name, value)}`)
   );
 }
-function withoutSignature(url) {
-  return url.replace(PARAM_WHOLE, (whole2, lead, name) => SIGNING.test(decoded(name)) ? `${lead}${name}=` : whole2);
+function mapStrings(value, change2) {
+  if (typeof value === "string") return change2(value);
+  if (Array.isArray(value)) return value.map((v) => mapStrings(v, change2));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, AS_IT_CAME.has(k) ? v : mapStrings(v, change2)]));
 }
-var URLS, WHOLE, PARAM, PARAM_WHOLE, SECRET, NUMBERED, decoded, SIGNING;
+function readFrom(url, kept) {
+  const shown = redactUrls(url);
+  return shown === url ? kept : mapStrings(kept, (s) => s === shown ? url : s);
+}
+function withoutSignature(url) {
+  const names = [...url.matchAll(PARAM_WHOLE)].map((m) => decoded(m[2]));
+  const added = SIGNING.filter(({ whole: whole2 }) => whole2.every((part) => names.some((n) => part.test(n)))).map(({ adds }) => adds);
+  return url.replace(AKAMAI, "$1").replace(PARAM_WHOLE, (all, lead, name) => added.some((adds) => adds.test(decoded(name))) ? `${lead}${name}=` : all);
+}
+var URLS, WHOLE, PARAM, PARAM_WHOLE, SECRET, NUMBERED, decoded, AS_IT_CAME, shownRead, SIGNING, AKAMAI;
 var init_redact = __esm({
   "src/redact.ts"() {
     "use strict";
@@ -2820,7 +2833,23 @@ var init_redact = __esm({
         return s;
       }
     };
-    SIGNING = /^(?:x-(?:amz|goog|ms|oss|cos)-.+|sig|signature|hmac|policy|expires|key-pair-id|awsaccesskeyid|googleaccessid|hdn\w*)$/i;
+    AS_IT_CAME = /* @__PURE__ */ new Set(["text", "html", "links", "pending", "etag", "lastModified"]);
+    shownRead = (read3) => mapStrings(read3, redactUrls);
+    SIGNING = [
+      // S3, Google Cloud Storage and Alibaba OSS, version 4.
+      ...["amz", "goog", "oss"].map((cloud) => ({
+        whole: [new RegExp(`^x-${cloud}-signature$`, "i"), new RegExp(`^x-${cloud}-credential$`, "i")],
+        adds: new RegExp(`^x-${cloud}-(?:algorithm|credential|date|expires|signedheaders|signature|signature-version|security-token)$`, "i")
+      })),
+      // The same three before that, and CloudFront.
+      {
+        whole: [/^signature$/i, /^(?:expires|policy)$/i, /^(?:key-pair-id|awsaccesskeyid|googleaccessid|ossaccesskeyid)$/i],
+        adds: /^(?:signature|expires|policy|key-pair-id|awsaccesskeyid|googleaccessid|ossaccesskeyid)$/i
+      },
+      // Azure Storage.
+      { whole: [/^sig$/i, /^sv$/i, /^s[ei]$/i], adds: /^(?:sig|st|se|skt|ske)$/i }
+    ];
+    AKAMAI = /([?&](?:hdn\w*|__token__)=)[^&#\s]*\bhmac(?:=|%3D)[^&#\s]*/gi;
   }
 });
 
@@ -2891,8 +2920,8 @@ function fnvMix(s) {
     lo = (lo ^ s.charCodeAt(i)) >>> 0;
     const bP = (lo & 65535) * FNV_PRIME_LOW;
     const aP = (lo >>> 16) * FNV_PRIME_LOW + (bP >>> 16);
-    const carry = aP >>> 16;
-    hi = carry + Math.imul(hi, FNV_PRIME_LOW) + (lo << 8) >>> 0;
+    const carry2 = aP >>> 16;
+    hi = carry2 + Math.imul(hi, FNV_PRIME_LOW) + (lo << 8) >>> 0;
     lo = ((aP & 65535) << 16 | bP & 65535) >>> 0;
   }
   laneHi = hi;
@@ -2928,6 +2957,7 @@ var init_url = __esm({
 });
 
 // src/video/url.ts
+import { createHash } from "crypto";
 function parse(url) {
   try {
     const u = new URL(url);
@@ -2987,6 +3017,10 @@ function videoRunKey(site, id, pageUrl) {
   const key = safeKey(site, id);
   const altered = key !== `${site}-${id}`;
   return site === "web" || altered ? `${key.slice(0, 110)}-${shortHash(pageUrl ? withoutSignature(pageUrl) : id)}` : key;
+}
+function pageHash(url) {
+  const page = withoutSignature(url).replace(/^([a-z][a-z0-9+.-]*:\/\/[^/?#:@]*):[^/?#]*@/i, "$1@");
+  return createHash("sha256").update(page).digest("hex").slice(0, 32);
 }
 function videoUrlAt(webpageUrl, seconds3) {
   const t = Math.max(0, Math.floor(seconds3));
@@ -3123,7 +3157,7 @@ function sh(cmd, args, opts = {}) {
 function shAsync(cmd, args, opts = {}) {
   const timeoutMs = Math.min(opts.timeoutMs ?? defaultTimeoutMs(), MAX_TIMER_MS);
   if (opts.signal?.aborted) return Promise.resolve({ ok: false, status: 130, stdout: "", stderr: "aborted" });
-  return new Promise((resolve10) => {
+  return new Promise((resolve11) => {
     let settled = false;
     let timer;
     let onAbort;
@@ -3132,7 +3166,7 @@ function shAsync(cmd, args, opts = {}) {
       settled = true;
       clearTimeout(timer);
       if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
-      resolve10(r);
+      resolve11(r);
     };
     let child;
     try {
@@ -3846,7 +3880,7 @@ var init_markdown = __esm({
 });
 
 // src/no-write.ts
-import { lstatSync, mkdirSync, readFileSync as readFileSync5, renameSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync4 } from "fs";
+import { mkdirSync, renameSync, unlinkSync, writeFileSync as writeFileSync4 } from "fs";
 function setNoWrite(on) {
   flagged = on;
 }
@@ -3880,21 +3914,6 @@ function writeFileAtomic(path, content, mode2) {
     throw e;
   }
 }
-function allOrNothing(paths, write) {
-  const before = paths.map((path) => {
-    const was = lstatSync(path, { throwIfNoEntry: false });
-    return { path, there: was !== void 0, content: was?.isFile() ? readFileSync5(path) : void 0 };
-  });
-  try {
-    write();
-  } catch (e) {
-    for (const f of before) {
-      if (f.content !== void 0) writeFileAtomic(f.path, f.content);
-      else if (!f.there) rmSync3(f.path, { force: true });
-    }
-    throw e;
-  }
-}
 function takeArtifacts() {
   return collected.splice(0, collected.length);
 }
@@ -3914,7 +3933,7 @@ var init_no_write = __esm({
 });
 
 // src/private-dir.ts
-import { chmodSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2 } from "fs";
+import { chmodSync, lstatSync, mkdirSync as mkdirSync2 } from "fs";
 import { dirname } from "path";
 function openPrivateTmpDir(dir, create) {
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
@@ -3925,7 +3944,7 @@ function openPrivateTmpDir(dir, create) {
     if (create) mkdirPrivate(p);
     let st;
     try {
-      st = lstatSync2(p);
+      st = lstatSync(p);
     } catch (e) {
       if (e.code === "ENOENT") return {};
       return { refused: `${p} cannot be inspected (${e.message})` };
@@ -5134,13 +5153,199 @@ var init_rank = __esm({
   }
 });
 
+// src/video/generation.ts
+import { randomUUID } from "crypto";
+import {
+  chmodSync as chmodSync2,
+  constants,
+  copyFileSync,
+  existsSync as existsSync3,
+  linkSync,
+  lstatSync as lstatSync2,
+  mkdirSync as mkdirSync3,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync5,
+  readlinkSync,
+  realpathSync,
+  renameSync as renameSync2,
+  rmdirSync,
+  rmSync as rmSync3,
+  statSync,
+  symlinkSync,
+  writeFileSync as writeFileSync5
+} from "fs";
+import { basename, dirname as dirname2, join as join5, resolve } from "path";
+function placeOf(dir) {
+  let at = resolve(dir);
+  try {
+    at = realpathSync(at);
+  } catch {
+  }
+  const place = join5(dirname2(at), PLACE, basename(at));
+  return { at, place, old: join5(place, "old") };
+}
+function readWhole(dir, read3) {
+  const { at, old } = placeOf(dir);
+  for (let tries2 = 0; tries2 < 5; tries2++) {
+    const from = [at, old].find((d) => identity(d) !== void 0);
+    if (!from && tries2) return void 0;
+    if (!from) continue;
+    const before = identity(from);
+    const got = read3(from);
+    if (before !== void 0 && identity(from) === before) return got;
+  }
+  return void 0;
+}
+function setAside(root) {
+  try {
+    return readdirSync3(join5(root, PLACE)).filter((name) => !existsSync3(join5(root, name)) && identity(join5(root, PLACE, name, "old")) !== void 0);
+  } catch {
+    return [];
+  }
+}
+function abandoned(lock) {
+  try {
+    if (Date.now() - statSync(lock).mtimeMs > ABANDONED_AFTER_MS) return true;
+    process.kill(Number(readFileSync5(lock, "utf8")), 0);
+    return false;
+  } catch (e) {
+    return e.code === "ESRCH";
+  }
+}
+async function alone(place, work) {
+  const lock = join5(place, "lock");
+  for (let missed = 0; ; ) {
+    try {
+      mkdirSync3(place, { recursive: true });
+      writeFileSync5(lock, String(process.pid), { flag: "wx" });
+      break;
+    } catch (e) {
+      missed = existsSync3(lock) ? 0 : missed + 1;
+      if (missed > 40 || !["EEXIST", "ENOENT", "EINVAL", "EPERM"].includes(e.code ?? "")) throw e;
+    }
+    if (abandoned(lock)) rmSync3(lock, { force: true });
+    else await new Promise((r) => setTimeout(r, 25));
+  }
+  try {
+    return work();
+  } finally {
+    rmSync3(lock, { force: true });
+    try {
+      rmdirSync(place);
+      rmdirSync(dirname2(place));
+    } catch {
+    }
+  }
+}
+function unlock(dir) {
+  chmodSync2(dir, 448);
+  for (const e of readdirSync3(dir, { withFileTypes: true })) if (e.isDirectory()) unlock(join5(dir, e.name));
+}
+function discard(dir) {
+  try {
+    rmSync3(dir, { recursive: true, force: true });
+  } catch {
+    try {
+      unlock(dir);
+      rmSync3(dir, { recursive: true, force: true });
+    } catch {
+    }
+  }
+}
+function settle(at, place, old) {
+  if (!existsSync3(at) && identity(old) !== void 0) renameSync2(old, at);
+  for (const name of readdirSync3(place)) if (name !== "lock") discard(join5(place, name));
+}
+function carry(from, to, without, within = "") {
+  for (const name of readdirSync3(from)) {
+    if (without.has(within + name)) continue;
+    const [source2, target] = [join5(from, name), join5(to, name)];
+    const entry = lstat(source2);
+    const there = lstat(target);
+    if (!entry) continue;
+    if (there && there.isDirectory() !== entry.isDirectory())
+      throw new Error(`${within}${name} is ${entry.isDirectory() ? "" : "not "}a directory: move it away first`);
+    if (entry.isDirectory()) {
+      if (!there) mkdirSync3(target);
+      carry(source2, target, without, `${within}${name}/`);
+      chmodSync2(target, entry.mode & 4095);
+    } else if (!there) link(source2, target, entry);
+  }
+}
+function link(source2, target, entry) {
+  if (entry.isSymbolicLink()) {
+    symlinkSync(readlinkSync(source2), target);
+    return;
+  }
+  try {
+    linkSync(source2, target);
+  } catch (e) {
+    if (!entry.isFile()) throw e;
+    copyFileSync(source2, target, constants.COPYFILE_EXCL);
+  }
+}
+async function replaceRun(dir, make) {
+  const { at, place, old } = placeOf(dir);
+  await alone(place, () => {
+    settle(at, place, old);
+    const next = join5(place, `new-${randomUUID()}`);
+    try {
+      mkdirSync3(next);
+      const now = existsSync3(at) ? at : void 0;
+      const without = new Set(make(next, now));
+      if (!now) return renameSync2(next, at);
+      carry(now, next, without);
+      chmodSync2(next, statSync(now).mode & 4095);
+      renameSync2(now, old);
+      try {
+        renameSync2(next, at);
+      } catch (e) {
+        renameSync2(old, at);
+        throw e;
+      }
+      try {
+        carry(old, at, without);
+      } catch {
+      }
+      const gone = join5(place, "gone");
+      renameSync2(old, gone);
+      discard(gone);
+    } finally {
+      discard(next);
+    }
+  });
+}
+async function restoreRun(dir) {
+  const { at, place, old } = placeOf(dir);
+  if (existsSync3(at) || !existsSync3(old) || isNoWrite()) return;
+  await alone(place, () => settle(at, place, old));
+}
+var PLACE, lstat, identity, ABANDONED_AFTER_MS;
+var init_generation = __esm({
+  "src/video/generation.ts"() {
+    "use strict";
+    init_no_write();
+    PLACE = ".replaced";
+    lstat = (path) => lstatSync2(path, { throwIfNoEntry: false });
+    identity = (dir) => {
+      try {
+        const s = statSync(dir, { bigint: true });
+        return s.isDirectory() ? s.ino : void 0;
+      } catch {
+        return void 0;
+      }
+    };
+    ABANDONED_AFTER_MS = 6e4;
+  }
+});
+
 // src/video/run.ts
-import { existsSync as existsSync3, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync } from "fs";
-import { join as join5, resolve } from "path";
+import { existsSync as existsSync4, readdirSync as readdirSync4, readFileSync as readFileSync6, writeFileSync as writeFileSync6 } from "fs";
+import { join as join6, resolve as resolve2 } from "path";
 function videoRoot(out) {
   const named2 = (out?.trim() ? out : void 0) ?? env("VIDEO_DIR");
-  if (named2 !== void 0 || typeof process.getuid !== "function") return resolve(named2 ?? userTmpDir("video"));
-  const dir = resolve(userTmpDir("video"));
+  if (named2 !== void 0 || typeof process.getuid !== "function") return resolve2(named2 ?? userTmpDir("video"));
+  const dir = resolve2(userTmpDir("video"));
   const { refused } = openPrivateTmpDir(dir, !isNoWrite());
   if (refused) throw new Error(`the video directory is not used: ${refused}. Remove it, or set ${envName("VIDEO_DIR")} to a directory only you can write.`);
   return dir;
@@ -5151,28 +5356,32 @@ function servesLang(meta, lang) {
   return read3 !== void 0 && baseLang2(read3) === baseLang2(lang);
 }
 function readVideoRun(dir) {
-  const meta = readJson(join5(dir, "meta.json"));
-  const segments = readJson(join5(dir, "segments.json"));
+  return readWhole(dir, readFiles);
+}
+function readFiles(dir) {
+  const meta = readMeta(dir);
+  const segments = readJson(join6(dir, "segments.json"));
   if (!meta?.id || !Array.isArray(segments)) return void 0;
   const webpageUrl = redactUrls(String(meta.webpageUrl ?? ""));
   return { meta: webpageUrl && webpageUrl !== meta.webpageUrl ? { ...meta, webpageUrl, signed: true } : meta, segments };
 }
 function writeRun(dir, segments, markdown, meta) {
-  ensureDir(dir);
-  const [segmentsPath, transcriptPath, metaPath] = ["segments.json", "TRANSCRIPT.md", "meta.json"].map((f) => join5(dir, f));
-  allOrNothing([segmentsPath, transcriptPath, metaPath], () => {
-    writeArtifact(segmentsPath, `${JSON.stringify(segments, null, 1)}
+  return replaceRun(dir, (next) => {
+    writeFileSync6(join6(next, "segments.json"), `${JSON.stringify(segments, null, 1)}
 `);
-    writeArtifact(transcriptPath, markdown);
-    writeArtifact(metaPath, `${JSON.stringify(meta, null, 2)}
+    writeFileSync6(join6(next, "TRANSCRIPT.md"), markdown);
+    writeFileSync6(join6(next, "meta.json"), `${JSON.stringify(meta, null, 2)}
 `);
+    return [];
   });
 }
-function withOlderRun(r, dir) {
+async function withOlderRun(r, dir) {
   if (r.ok || !dir) return r;
+  await restoreRun(dir).catch(() => {
+  });
   const run = readVideoRun(dir);
-  const transcript = join5(dir, "TRANSCRIPT.md");
-  if (!run || !existsSync3(transcript)) return r;
+  const transcript = join6(dir, "TRANSCRIPT.md");
+  if (!run || !existsSync4(transcript)) return r;
   return {
     ...r,
     reason: `${r.reason} \u2014 the refresh failed; what is kept is the older copy, read on ${readOn(run.meta)}`,
@@ -5182,48 +5391,65 @@ function withOlderRun(r, dir) {
 async function fetchVideoRun(url, root, opts = {}) {
   const r = await readRun(url, root, opts);
   if (r.ok || !opts.refresh) return r;
-  if (r.id) return withOlderRun(r, join5(root, r.id));
+  if (r.id) return withOlderRun(r, join6(root, r.id));
+  return withOlderRun(r, runOfPage(root, url));
+}
+function runOfPage(root, url) {
   const page = videoSource(url, { anySite: true })?.url;
-  return withOlderRun(r, page && listVideoRuns(root).find((run) => run.meta.webpageUrl === redactUrls(page))?.dir);
+  if (!page) return void 0;
+  const hash = pageHash(page);
+  let found;
+  for (const name of childNames(root)) {
+    const dir = join6(root, name);
+    const kept = readWhole(dir, readMeta);
+    if (!kept?.id || !(kept.pageHash === hash || !kept.signed && kept.webpageUrl === page)) continue;
+    const readAt = Date.parse(String(kept.fetchedAt)) || 0;
+    if (!found || readAt > found.readAt) found = { dir, readAt };
+  }
+  return found?.dir;
 }
 async function readRun(url, root, opts = {}) {
   const source2 = videoSource(url, { anySite: !opts.knownHostsOnly });
   if (!source2) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}` };
-  const kept = (key) => {
-    const dir2 = join5(root, key);
-    const run = opts.refresh ? void 0 : readVideoRun(dir2);
-    if (!run || !existsSync3(join5(dir2, "TRANSCRIPT.md")) || !servesLang(run.meta, opts.lang)) return void 0;
-    return { ok: true, id: key, dir: dir2, transcript: join5(dir2, "TRANSCRIPT.md"), reused: true, meta: run.meta, segments: run.segments.length };
+  const kept = async (key) => {
+    if (opts.refresh) return void 0;
+    const dir2 = join6(root, key);
+    await restoreRun(dir2).catch(() => {
+    });
+    const run = readVideoRun(dir2);
+    if (!run || !existsSync4(join6(dir2, "TRANSCRIPT.md")) || !servesLang(run.meta, opts.lang)) return void 0;
+    return { ok: true, id: key, dir: dir2, transcript: join6(dir2, "TRANSCRIPT.md"), reused: true, meta: run.meta, segments: run.segments.length };
   };
   if (source2.key) {
-    const reused = kept(source2.key);
+    const reused = await kept(source2.key);
     if (reused) return reused;
   }
   let probed3;
   if (!source2.key) {
     const probe = await probeVideo(source2.url, videoDeps(opts.deps).run, opts.signal, opts.knownHostsOnly);
     if ("error" in probe) return { ok: false, reason: probe.error };
-    const reused = kept(probe.meta.key ?? probe.meta.id);
+    const reused = await kept(probe.meta.key ?? probe.meta.id);
     if (reused) return reused;
     probed3 = probe;
   }
   const t = await transcribeVideo(url, { ...opts, ...probed3 ? { probed: probed3 } : {} });
   const id = source2.key ?? t.meta?.key ?? t.meta?.id;
   if (!t.via || !t.meta || !id) return { ok: false, ...id ? { id } : {}, reason: t.reason ?? "no transcript" };
-  const dir = join5(root, id);
-  const transcriptPath = join5(dir, "TRANSCRIPT.md");
+  const dir = join6(root, id);
+  const transcriptPath = join6(dir, "TRANSCRIPT.md");
   const meta = {
     ...t.meta,
     via: t.via,
     ...t.track ? { track: t.track } : {},
     ...opts.lang ? { lang: opts.lang } : {},
+    pageHash: pageHash(source2.url),
     fetchedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   const markdown = transcriptMarkdown(t);
   const done = { ok: true, id, dir, transcript: transcriptPath, reused: false, meta, segments: t.segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    writeRun(dir, t.segments, markdown, meta);
+    await writeRun(dir, t.segments, markdown, meta);
   } catch (e) {
     return { ok: false, id, reason: `cannot write the run in ${dir}: ${e.message}` };
   }
@@ -5246,38 +5472,34 @@ function passageGroups(segments, chapterStarts2) {
   if (cur.length) out.push(cur);
   return out;
 }
-function listVideoRuns(dir) {
-  const self = readVideoRun(dir);
-  if (self) return [{ dir, ...self }];
-  let names = [];
+function childNames(dir) {
   try {
-    names = readdirSync3(dir).sort();
+    return [.../* @__PURE__ */ new Set([...readdirSync4(dir), ...setAside(dir)])].sort();
   } catch {
     return [];
   }
-  return names.flatMap((name) => {
-    const child = join5(dir, name);
-    try {
-      if (!statSync(child).isDirectory()) return [];
-    } catch {
-      return [];
-    }
+}
+function listVideoRuns(dir) {
+  const self = readVideoRun(dir);
+  if (self) return [{ dir, ...self }];
+  return childNames(dir).flatMap((name) => {
+    const child = join6(dir, name);
     const run = readVideoRun(child);
     return run ? [{ dir: child, ...run }] : [];
   });
 }
 function corpusLabels(dir) {
-  const c = readJson(join5(dir, "corpus.json"));
+  const c = readJson(join6(dir, "corpus.json"));
   const out = /* @__PURE__ */ new Map();
   for (const v of c?.videos ?? []) if (typeof v.id === "string" && typeof v.label === "string") out.set(v.id, v.label);
   return out;
 }
 function unreadInCorpus(dir) {
-  const c = readJson(join5(dir, "corpus.json"));
+  const c = readJson(join6(dir, "corpus.json"));
   const out = /* @__PURE__ */ new Map();
   for (const v of Array.isArray(c?.videos) ? c.videos : []) {
     if (typeof v?.id !== "string" || typeof v.reason !== "string") continue;
-    const readAt = Date.parse(String(readJson(join5(dir, v.id, "meta.json"))?.fetchedAt));
+    const readAt = Date.parse(String(readWhole(join6(dir, v.id), readMeta)?.fetchedAt));
     if (!(readAt > Date.parse(String(c.createdAt)))) out.set(v.id, v.reason);
   }
   return out;
@@ -5323,7 +5545,7 @@ function searchVideoRuns(dir, query, opts = {}) {
     };
   });
 }
-var baseLang2, readJson, readOn, PASSAGE_S, chapterAt;
+var baseLang2, readJson, readMeta, readOn, PASSAGE_S, chapterAt;
 var init_run = __esm({
   "src/video/run.ts"() {
     "use strict";
@@ -5332,6 +5554,7 @@ var init_run = __esm({
     init_private_dir();
     init_redact();
     init_rank();
+    init_generation();
     init_ladder3();
     init_markdown();
     init_url2();
@@ -5344,6 +5567,7 @@ var init_run = __esm({
         return void 0;
       }
     };
+    readMeta = (dir) => readJson(join6(dir, "meta.json"));
     readOn = (meta) => typeof meta.fetchedAt === "string" ? meta.fetchedAt.slice(0, 10) : "a day it does not say";
     PASSAGE_S = 45;
     chapterAt = (chapters, t) => [...chapters].sort((a, b) => b.start - a.start).find((c) => c.start <= t + 0.5)?.title;
@@ -5444,9 +5668,8 @@ var init_dhash = __esm({
 });
 
 // src/video/frames.ts
-import { randomUUID } from "crypto";
-import { constants, copyFileSync, existsSync as existsSync4, lstatSync as lstatSync3, mkdirSync as mkdirSync3, readdirSync as readdirSync4, readFileSync as readFileSync7, renameSync as renameSync2, rmSync as rmSync4 } from "fs";
-import { basename, join as join6, resolve as resolve2 } from "path";
+import { accessSync, constants as constants2, copyFileSync as copyFileSync2, existsSync as existsSync5, lstatSync as lstatSync3, mkdirSync as mkdirSync4, readdirSync as readdirSync5, readFileSync as readFileSync7, writeFileSync as writeFileSync7 } from "fs";
+import { basename as basename2, join as join7, resolve as resolve3 } from "path";
 function parseShowinfo(stderr) {
   const out = [];
   for (const m of stderr.matchAll(/\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:(-?[\d.]+)/g)) out[Number(m[1])] = Number(m[2]);
@@ -5474,64 +5697,47 @@ function capFrames(frames, max) {
 function earlierFrames(runDir) {
   let listed;
   try {
-    listed = JSON.parse(readFileSync7(join6(runDir, "frames.json"), "utf8"));
+    listed = JSON.parse(readFileSync7(join7(runDir, "frames.json"), "utf8"));
   } catch {
     return [];
   }
   const files = (Array.isArray(listed) ? listed : []).map((f) => f?.file);
-  return [...new Set(files)].filter((f) => typeof f === "string" && FRAME_FILE.test(f) && lstat(join6(runDir, f))?.isFile() === true);
+  return [...new Set(files)].filter((f) => typeof f === "string" && FRAME_FILE.test(f) && lstat2(join7(runDir, f))?.isFile() === true);
 }
 function framesRefused(runDir) {
-  const path = join6(runDir, "frames");
-  const at = lstat(path);
-  return at && !at.isDirectory() ? `${path} is ${at.isSymbolicLink() ? "a link" : "not a directory"}: move it away first` : void 0;
+  const path = join7(runDir, "frames");
+  const at = lstat2(path);
+  if (!at) return void 0;
+  if (!at.isDirectory()) return `${path} is ${at.isSymbolicLink() ? "a link" : "not a directory"}: move it away first`;
+  try {
+    accessSync(path, constants2.W_OK);
+    return void 0;
+  } catch {
+    return `${path} is read-only`;
+  }
 }
 function replaceFrames(runDir, staged, files, describe2) {
-  const framesDir = join6(runDir, "frames");
-  const refused = framesRefused(runDir);
-  if (refused) throw new Error(refused);
-  const existed = existsSync4(framesDir);
-  const earlier = earlierFrames(runDir);
-  const taken = files.find((f) => lstat(join6(runDir, f)) && !earlier.includes(f));
-  if (taken) throw new Error(`${join6(runDir, taken)} is already there, and no extraction listed it: move it away first`);
-  const own = `${framesDir}.${process.pid}.${randomUUID()}`;
-  const incoming = `${own}.new`;
-  const aside = `${own}.old`;
-  const placed = [];
-  const moved = [];
-  let keepAside = false;
-  try {
-    mkdirSync3(incoming);
-    for (const f of files) copyFileSync(join6(staged, basename(f)), join6(incoming, basename(f)), constants.COPYFILE_EXCL);
-    mkdirSync3(aside);
-    mkdirSync3(framesDir, { recursive: true });
-    for (const f of earlier) {
-      renameSync2(join6(runDir, f), join6(aside, basename(f)));
-      moved.push(f);
-    }
-    for (const f of files) {
-      renameSync2(join6(incoming, basename(f)), join6(runDir, f));
-      placed.push(f);
-    }
-    allOrNothing([join6(runDir, "frames.json"), join6(runDir, "FRAMES.md")], describe2);
-  } catch (e) {
-    keepAside = true;
-    try {
-      for (const f of placed) rmSync4(join6(runDir, f), { force: true });
-      for (const f of moved) renameSync2(join6(aside, basename(f)), join6(runDir, f));
-      if (!existed) rmSync4(framesDir, { recursive: true, force: true });
-      keepAside = false;
-    } catch {
-      throw new Error(`${e.message}; the earlier frames are in ${aside}`);
-    }
-    throw e;
-  } finally {
-    rmSync4(incoming, { recursive: true, force: true });
-    if (!keepAside) rmSync4(aside, { recursive: true, force: true });
-  }
+  return replaceRun(runDir, (next, now) => {
+    const run = now && readVideoRun(now);
+    if (!run) throw new Error("the run is no longer there");
+    const refused = framesRefused(now);
+    if (refused) throw new Error(refused);
+    const earlier = earlierFrames(now);
+    const taken = files.find((f) => lstat2(join7(now, f)) && !earlier.includes(f));
+    if (taken) throw new Error(`${join7(runDir, taken)} is already there, and no extraction listed it: move it away first`);
+    mkdirSync4(join7(next, "frames"));
+    for (const f of files) copyFileSync2(join7(staged, basename2(f)), join7(next, f), constants2.COPYFILE_EXCL);
+    const { frames, markdown } = describe2(run);
+    writeFileSync7(join7(next, "frames.json"), `${JSON.stringify(frames, null, 2)}
+`);
+    writeFileSync7(join7(next, "FRAMES.md"), markdown);
+    return earlier;
+  });
 }
 async function extractFrames(runDir, opts = {}) {
   if (isNoWrite()) return { ok: false, reason: "frames are image files, and nothing may be written (NO_WRITE)" };
+  await restoreRun(runDir).catch(() => {
+  });
   const run = readVideoRun(runDir);
   if (!run) return { ok: false, reason: `no video run in ${runDir} \u2014 fetch the video first` };
   const deps = videoDeps(opts.deps);
@@ -5539,9 +5745,9 @@ async function extractFrames(runDir, opts = {}) {
   const refused = framesRefused(runDir);
   if (refused) return { ok: false, reason: `cannot write the frames in ${runDir}: ${refused}` };
   const effort = opts.effort ?? "med";
-  const { meta, segments } = run;
-  const local2 = opts.file === void 0 ? void 0 : resolve2(opts.file);
-  if (local2 !== void 0 && !existsSync4(local2)) return { ok: false, reason: `no video file at ${local2}` };
+  const { meta } = run;
+  const local2 = opts.file === void 0 ? void 0 : resolve3(opts.file);
+  if (local2 !== void 0 && !existsSync5(local2)) return { ok: false, reason: `no video file at ${local2}` };
   const source2 = local2 === void 0 ? videoSource(opts.url ?? meta.webpageUrl, { anySite: !opts.knownHostsOnly }) : void 0;
   if (local2 === void 0 && opts.url === void 0 && meta.signed) return { ok: false, reason: "the run was read from a signed link: pass the URL again" };
   if (local2 === void 0 && !source2) return { ok: false, reason: `the run in ${runDir} names no page this may download the video from` };
@@ -5557,15 +5763,15 @@ async function extractFrames(runDir, opts = {}) {
     });
     if (opts.signal?.aborted) return { error: "cancelled" };
     if ("error" in dl) return { error: `the video download failed: ${dl.error}` };
-    return { input: join6(tmp, dl.file) };
+    return { input: join7(tmp, dl.file) };
   };
   const extract = async (tmp) => {
     const got = await download(tmp);
     if ("error" in got) return { ok: false, reason: got.error };
     const { input } = got;
     const ffmpeg = (args) => deps.run("ffmpeg", ["-nostdin", "-hide_banner", ...args], { timeoutMs: FRAMES_TIMEOUT_MS, signal: opts.signal });
-    const sceneDir = join6(tmp, "scene");
-    mkdirSync3(sceneDir);
+    const sceneDir = join7(tmp, "scene");
+    mkdirSync4(sceneDir);
     const sceneArgs = (sync) => [
       ...local2 !== void 0 ? ["-skip_frame", "nokey"] : [],
       "-i",
@@ -5575,19 +5781,19 @@ async function extractFrames(runDir, opts = {}) {
       ...sync,
       "-q:v",
       "3",
-      join6(sceneDir, "%04d.jpg")
+      join7(sceneDir, "%04d.jpg")
     ];
     let scenes = await ffmpeg(sceneArgs(["-fps_mode", "vfr"]));
     if (!scenes.ok && /Unrecognized option 'fps_mode'/.test(scenes.stderr) && !opts.signal?.aborted) scenes = await ffmpeg(sceneArgs(["-vsync", "vfr"]));
     if (opts.signal?.aborted) return { ok: false, reason: "cancelled" };
     const lastLine2 = (stderr) => stderr.trim().split("\n").pop();
     const times = parseShowinfo(scenes.stderr);
-    const sceneFiles = readdirSync4(sceneDir).sort();
-    const candidates2 = sceneFiles.slice(0, times.length).map((f, i) => ({ path: join6(sceneDir, f), time: times[i], kind: "scene" }));
+    const sceneFiles = readdirSync5(sceneDir).sort();
+    const candidates2 = sceneFiles.slice(0, times.length).map((f, i) => ({ path: join7(sceneDir, f), time: times[i], kind: "scene" }));
     const single = async (time, kind) => {
-      const path = join6(tmp, `${kind}-${candidates2.length}.jpg`);
+      const path = join7(tmp, `${kind}-${candidates2.length}.jpg`);
       await ffmpeg(["-loglevel", "error", "-ss", time.toFixed(2), "-i", input, "-frames:v", "1", "-vf", JPEG_FILTER, "-q:v", "3", "-y", path]);
-      if (existsSync4(path)) candidates2.push({ path, time, kind });
+      if (existsSync5(path)) candidates2.push({ path, time, kind });
     };
     const last = duration > 1 ? duration - 0.5 : Number.POSITIVE_INFINITY;
     for (const c of meta.chapters ?? []) await single(Math.min(c.start + 1, last), "chapter");
@@ -5598,12 +5804,12 @@ async function extractFrames(runDir, opts = {}) {
     if (opts.signal?.aborted) return { ok: false, reason: "cancelled" };
     if (!candidates2.length) return { ok: false, reason: `ffmpeg took no frame from the video${scenes.ok ? "" : ` (${lastLine2(scenes.stderr)})`}` };
     candidates2.sort((a, b) => a.time - b.time);
-    const candDir = join6(tmp, "cand");
-    mkdirSync3(candDir);
-    candidates2.forEach((c, i) => copyFileSync(c.path, join6(candDir, `${String(i + 1).padStart(4, "0")}.jpg`)));
-    const raw = join6(tmp, "hash.raw");
-    await ffmpeg(["-loglevel", "error", "-i", join6(candDir, "%04d.jpg"), "-vf", "scale=9:8,format=gray", "-f", "rawvideo", "-y", raw]);
-    const hashes = existsSync4(raw) ? dhashStream(readFileSync7(raw)) : [];
+    const candDir = join7(tmp, "cand");
+    mkdirSync4(candDir);
+    candidates2.forEach((c, i) => copyFileSync2(c.path, join7(candDir, `${String(i + 1).padStart(4, "0")}.jpg`)));
+    const raw = join7(tmp, "hash.raw");
+    await ffmpeg(["-loglevel", "error", "-i", join7(candDir, "%04d.jpg"), "-vf", "scale=9:8,format=gray", "-f", "rawvideo", "-y", raw]);
+    const hashes = existsSync5(raw) ? dhashStream(readFileSync7(raw)) : [];
     const kept = [];
     for (const [i, c] of candidates2.entries()) {
       const hash = hashes.length === candidates2.length ? hashes[i] : void 0;
@@ -5611,28 +5817,27 @@ async function extractFrames(runDir, opts = {}) {
       kept.push({ ...c, ...hash !== void 0 ? { hash } : {} });
     }
     const chosen = capFrames(kept, FRAME_EFFORT[effort]);
-    const staged = join6(tmp, "frames");
-    mkdirSync3(staged);
+    const staged = join7(tmp, "frames");
+    mkdirSync4(staged);
     const placed = chosen.map((c, i) => {
       const file = `frames/${String(i + 1).padStart(4, "0")}_${fileStamp(c.time)}.jpg`;
-      copyFileSync(c.path, join6(tmp, file));
+      copyFileSync2(c.path, join7(tmp, file));
       return { file, time: c.time, kind: c.kind };
     });
-    const frames = alignFrames(placed, segments, meta.chapters ?? []);
     const dropped = candidates2.length - kept.length;
     const sceneNote = scenes.ok ? "" : `; scene detection failed (${lastLine2(scenes.stderr)})`;
-    const note = `${plural(frames.length, "frame")} (effort ${effort}: at most ${FRAME_EFFORT[effort]}) from ${plural(candidates2.length, "candidate")} \u2014 scene changes above ${SCENE_THRESHOLD}, one per chapter start, ${plural(dropped, "near-duplicate")} dropped${sceneNote}`;
-    const framesDir = join6(runDir, "frames");
-    const markdown = join6(runDir, "FRAMES.md");
+    const note = `${plural(placed.length, "frame")} (effort ${effort}: at most ${FRAME_EFFORT[effort]}) from ${plural(candidates2.length, "candidate")} \u2014 scene changes above ${SCENE_THRESHOLD}, one per chapter start, ${plural(dropped, "near-duplicate")} dropped${sceneNote}`;
+    const framesDir = join7(runDir, "frames");
+    const markdown = join7(runDir, "FRAMES.md");
     try {
-      replaceFrames(
+      let frames = [];
+      await replaceFrames(
         runDir,
         staged,
         placed.map((p) => p.file),
-        () => {
-          writeArtifact(join6(runDir, "frames.json"), `${JSON.stringify(frames, null, 2)}
-`);
-          writeArtifact(markdown, framesMarkdown(meta, frames, note));
+        (now) => {
+          frames = alignFrames(placed, now.segments, now.meta.chapters ?? []);
+          return { frames, markdown: framesMarkdown(now.meta, frames, note) };
         }
       );
       return { ok: true, dir: framesDir, markdown, frames, candidates: candidates2.length, duplicates: dropped, effort, note };
@@ -5640,9 +5845,9 @@ async function extractFrames(runDir, opts = {}) {
       return { ok: false, reason: `cannot write the frames in ${runDir}: ${e.message}` };
     }
   };
-  return withRunLock(`frames:${resolve2(runDir)}`, () => withTempDir("frames", extract));
+  return withRunLock(`frames:${resolve3(runDir)}`, () => withTempDir("frames", extract));
 }
-var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp, FRAME_FILE, lstat;
+var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp, FRAME_FILE, lstat2;
 var init_frames = __esm({
   "src/video/frames.ts"() {
     "use strict";
@@ -5650,6 +5855,7 @@ var init_frames = __esm({
     init_run_lock();
     init_align();
     init_dhash();
+    init_generation();
     init_ladder3();
     init_markdown();
     init_run();
@@ -5665,14 +5871,14 @@ var init_frames = __esm({
     plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
     fileStamp = (t) => formatStamp(t).replace(/:/g, "-");
     FRAME_FILE = /^frames\/\d{4,}_(?:\d+-)?\d{2}-\d{2}\.jpg$/;
-    lstat = (path) => lstatSync3(path, { throwIfNoEntry: false });
+    lstat2 = (path) => lstatSync3(path, { throwIfNoEntry: false });
   }
 });
 
 // src/video/local.ts
-import { createHash } from "crypto";
-import { existsSync as existsSync5, readdirSync as readdirSync5, readFileSync as readFileSync8, statSync as statSync2 } from "fs";
-import { basename as basename2, dirname as dirname2, extname, join as join7, resolve as resolve3 } from "path";
+import { createHash as createHash2 } from "crypto";
+import { existsSync as existsSync6, readdirSync as readdirSync6, readFileSync as readFileSync8, statSync as statSync2 } from "fs";
+import { basename as basename3, dirname as dirname3, extname, join as join8, resolve as resolve4 } from "path";
 import { pathToFileURL } from "url";
 function isLocalVideo(target) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return false;
@@ -5683,11 +5889,11 @@ function isLocalVideo(target) {
   }
 }
 function localIdentity(path) {
-  const stem = basename2(path, extname(path));
+  const stem = basename3(path, extname(path));
   const m = /^(.*?)\s*\[([A-Za-z0-9_-]{11})\]$/.exec(stem);
   if (m) return { key: m[2], title: m[1].trim() || m[2], youtubeId: m[2] };
   const slug = stem.normalize("NFKD").replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 80) || "video";
-  const hash = createHash("sha256").update(resolve3(path)).digest("hex").slice(0, 8);
+  const hash = createHash2("sha256").update(resolve4(path)).digest("hex").slice(0, 8);
   return { key: `local-${slug}-${hash}`, title: stem };
 }
 async function ffprobe(path, run, signal) {
@@ -5709,20 +5915,20 @@ async function ffprobe(path, run, signal) {
   }
 }
 function sidecarSubtitle(path, lang) {
-  const stem = basename2(path, extname(path));
+  const stem = basename3(path, extname(path));
   let names;
   try {
-    names = readdirSync5(dirname2(path));
+    names = readdirSync6(dirname3(path));
   } catch {
     return void 0;
   }
-  const longer = names.filter((n) => n.startsWith(`${stem}.`) && VIDEO_FILE.test(n)).map((n) => basename2(n, extname(n)));
+  const longer = names.filter((n) => n.startsWith(`${stem}.`) && VIDEO_FILE.test(n)).map((n) => basename3(n, extname(n)));
   const own = (sub) => {
     if (!sub.startsWith(`${stem}.`) || !/\.(?:vtt|srt)$/i.test(sub)) return false;
     const tag = sub.slice(stem.length + 1, -4);
     return (tag === "" || SUBTITLE_TAG.test(tag)) && !longer.some((v) => v !== stem && sub.startsWith(`${v}.`));
   };
-  const subs = names.filter(own).sort((a, b) => Number(a.toLowerCase().endsWith(".srt")) - Number(b.toLowerCase().endsWith(".srt")) || (a < b ? -1 : a > b ? 1 : 0)).map((n) => ({ file: join7(dirname2(path), n), track: n.slice(stem.length + 1, -4) || void 0 }));
+  const subs = names.filter(own).sort((a, b) => Number(a.toLowerCase().endsWith(".srt")) - Number(b.toLowerCase().endsWith(".srt")) || (a < b ? -1 : a > b ? 1 : 0)).map((n) => ({ file: join8(dirname3(path), n), track: n.slice(stem.length + 1, -4) || void 0 }));
   if (!lang) return subs[0];
   return subs.find((s) => s.track !== void 0 && base2(s.track) === base2(lang));
 }
@@ -5732,7 +5938,7 @@ async function whisperFile(path, duration, lang, run, signal) {
   const left = () => Math.max(1e3, deadline - Date.now());
   const timedOut = { failed: `whisper: timed out after ${Math.round(budget / 6e4)} min (${envName("WHISPER_TIMEOUT_MS")})` };
   return withTempDir("local", async (dir) => {
-    const wav = join7(dir, "speech.wav");
+    const wav = join8(dir, "speech.wav");
     const ff = await run("ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-vn", "-ar", "16000", "-ac", "1", wav], {
       timeoutMs: left(),
       signal
@@ -5740,7 +5946,7 @@ async function whisperFile(path, duration, lang, run, signal) {
     if (ff.missing) return { failed: "whisper needs ffmpeg" };
     if (signal?.aborted) return { failed: "whisper: cancelled" };
     if (ff.status === 124) return timedOut;
-    if (!ff.ok || !existsSync5(wav)) return { failed: `whisper: ffmpeg could not extract the audio (${lastLine(ff.stderr)})` };
+    if (!ff.ok || !existsSync6(wav)) return { failed: `whisper: ffmpeg could not extract the audio (${lastLine(ff.stderr)})` };
     const args = [
       "--with",
       PYAV_PIN,
@@ -5761,25 +5967,27 @@ async function whisperFile(path, duration, lang, run, signal) {
     if (w.missing) return { failed: "whisper needs uvx (https://docs.astral.sh/uv/)" };
     if (signal?.aborted) return { failed: "whisper: cancelled" };
     if (w.status === 124) return timedOut;
-    const out = join7(dir, "speech.json");
-    if (!w.ok || !existsSync5(out)) return { failed: `whisper: ${lastLine(w.stderr) || "failed"}` };
+    const out = join8(dir, "speech.json");
+    if (!w.ok || !existsSync6(out)) return { failed: `whisper: ${lastLine(w.stderr) || "failed"}` };
     return { segments: whisperSegments(readFileSync8(out, "utf8")) };
   });
 }
 async function fetchLocalRun(file, root, opts = {}) {
   const r = await readLocalRun(file, root, opts);
-  return !r.ok && r.id && opts.refresh ? withOlderRun(r, join7(root, r.id)) : r;
+  return !r.ok && r.id && opts.refresh ? withOlderRun(r, join8(root, r.id)) : r;
 }
 async function readLocalRun(file, root, opts) {
-  const path = resolve3(file);
+  const path = resolve4(file);
   const { key, title, youtubeId } = localIdentity(path);
   if (!isLocalVideo(path)) return { ok: false, id: key, reason: `no video file at ${path}` };
   const { run } = videoDeps(opts.deps);
-  const dir = join7(root, key);
-  const transcriptPath = join7(dir, "TRANSCRIPT.md");
+  const dir = join8(root, key);
+  const transcriptPath = join8(dir, "TRANSCRIPT.md");
   if (!opts.refresh) {
+    await restoreRun(dir).catch(() => {
+    });
     const kept = readVideoRun(dir);
-    if (kept && existsSync5(transcriptPath) && servesLang(kept.meta, opts.lang))
+    if (kept && existsSync6(transcriptPath) && servesLang(kept.meta, opts.lang))
       return { ok: true, id: key, dir, transcript: transcriptPath, reused: true, meta: kept.meta, segments: kept.segments.length };
   }
   const rungs = enabledTranscribers();
@@ -5833,7 +6041,7 @@ async function readLocalRun(file, root, opts) {
   const done = { ok: true, id: key, dir, transcript: transcriptPath, reused: false, meta: runMeta, segments: segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    writeRun(dir, segments, markdown, runMeta);
+    await writeRun(dir, segments, markdown, runMeta);
   } catch (e) {
     return { ok: false, id: key, reason: `cannot write the run in ${dir}: ${e.message}` };
   }
@@ -5853,6 +6061,7 @@ var init_local = __esm({
     init_brand();
     init_no_write();
     init_frames();
+    init_generation();
     init_ladder3();
     init_markdown();
     init_run();
@@ -5898,7 +6107,7 @@ var init_pool = __esm({
 });
 
 // src/video/list.ts
-import { join as join8 } from "path";
+import { basename as basename4, join as join9 } from "path";
 function listingUrl(url) {
   const u = new URL(url);
   if (youtubeListKind(url) === "channel" && /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/?$/.test(u.pathname)) {
@@ -5979,9 +6188,10 @@ async function fetchVideoCorpus(url, root, opts = {}) {
   const videos = await mapLimit(listed.videos, CORPUS_CONCURRENCY, async (v, i) => {
     const r = await readRun(v.url, root, { ...opts });
     opts.onVideo?.(++done, listed.videos.length, r.ok ? r.meta.title : v.title);
+    const older = r.ok || r.id || v.key ? void 0 : runOfPage(root, v.url);
     const base3 = {
       label: `V${i + 1}`,
-      id: r.ok ? r.id : v.key ?? v.id,
+      id: r.id ?? v.key ?? (older ? basename4(older) : v.id),
       title: r.ok ? r.meta.title : v.title,
       ...v.duration !== void 0 ? { duration: v.duration } : {}
     };
@@ -5991,9 +6201,9 @@ async function fetchVideoCorpus(url, root, opts = {}) {
   let path;
   try {
     ensureDir(root);
-    writeArtifact(join8(root, "corpus.json"), `${JSON.stringify(corpus, null, 2)}
+    writeArtifact(join9(root, "corpus.json"), `${JSON.stringify(corpus, null, 2)}
 `);
-    path = writeArtifact(join8(root, "CORPUS.md"), corpusMarkdown(corpus, root));
+    path = writeArtifact(join9(root, "CORPUS.md"), corpusMarkdown(corpus, root));
   } catch (e) {
     return { ok: false, reason: `cannot write the corpus in ${root}: ${e.message}` };
   }
@@ -6038,7 +6248,7 @@ var init_video = __esm({
 });
 
 // src/cli-kit.ts
-import { basename as basename3 } from "path";
+import { basename as basename5 } from "path";
 function parseArgs(argv, spec) {
   const commands = new Set(spec.commands);
   const valueFlags = new Set(spec.valueFlags);
@@ -6167,7 +6377,7 @@ function pipedEnum(line, flag) {
 }
 function isInvokedDirectly(argv1 = process.argv[1], cli = brand().cli) {
   if (!argv1) return false;
-  return basename3(argv1).replace(/\.(mjs|cjs|js)$/, "") === cli;
+  return basename5(argv1).replace(/\.(mjs|cjs|js)$/, "") === cli;
 }
 var EXIT_OK, EXIT_FAILURE, EXIT_USAGE, EXIT_HUMAN, UsageError;
 var init_cli_kit = __esm({
@@ -6186,7 +6396,7 @@ var init_cli_kit = __esm({
 });
 
 // src/browser/ws.ts
-import { createHash as createHash2, randomBytes } from "crypto";
+import { createHash as createHash3, randomBytes } from "crypto";
 import { EventEmitter } from "events";
 function encodeFrame(opcode, payload, opts = {}) {
   const mask = opts.mask ?? true;
@@ -6209,7 +6419,7 @@ function unmask(payload, key) {
 }
 async function connectWebSocket(url, opts = {}) {
   const { request } = await import("http");
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     let u;
     try {
       u = new URL(url);
@@ -6218,9 +6428,9 @@ async function connectWebSocket(url, opts = {}) {
     }
     if (u.protocol !== "ws:") return reject(new Error(`only ws:// URLs are supported, got ${u.protocol}//`));
     const key = randomBytes(16).toString("base64");
-    const expected = createHash2("sha1").update(key + GUID).digest("base64");
+    const expected = createHash3("sha1").update(key + GUID).digest("base64");
     let settled = false;
-    const settle = (fn) => {
+    const settle2 = (fn) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -6233,7 +6443,7 @@ async function connectWebSocket(url, opts = {}) {
       headers: { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Key": key, "Sec-WebSocket-Version": "13" }
     });
     const timer = setTimeout(
-      () => settle(() => {
+      () => settle2(() => {
         req.destroy();
         reject(new Error(`WebSocket connect timed out after ${opts.connectTimeoutMs ?? 1e4} ms`));
       }),
@@ -6242,15 +6452,15 @@ async function connectWebSocket(url, opts = {}) {
     req.on("upgrade", (res, socket, head) => {
       if (res.headers["sec-websocket-accept"] !== expected) {
         socket.destroy();
-        return settle(() => reject(new Error("WebSocket handshake failed: bad Accept")));
+        return settle2(() => reject(new Error("WebSocket handshake failed: bad Accept")));
       }
-      settle(() => resolve10(new WsClient(socket, opts, head)));
+      settle2(() => resolve11(new WsClient(socket, opts, head)));
     });
     req.on("response", (res) => {
       res.resume();
-      settle(() => reject(new Error(`WebSocket handshake failed: HTTP ${res.statusCode}`)));
+      settle2(() => reject(new Error(`WebSocket handshake failed: HTTP ${res.statusCode}`)));
     });
-    req.on("error", (e) => settle(() => reject(e)));
+    req.on("error", (e) => settle2(() => reject(e)));
     req.end();
   });
 }
@@ -6380,14 +6590,14 @@ var init_ws = __esm({
           this.closing = true;
           this.writeClose(code, reason);
         }
-        await new Promise((resolve10) => {
+        await new Promise((resolve11) => {
           const timer = setTimeout(() => {
             this.socket.destroy();
             this.finish(code, reason);
           }, this.closeTimeoutMs);
           this.once("close", () => {
             clearTimeout(timer);
-            resolve10();
+            resolve11();
           });
         });
       }
@@ -6539,12 +6749,12 @@ ${method}`;
         if (this.isClosed) return Promise.reject(new Error(`CDP connection closed (${method})`));
         const id = ++this.nextId;
         const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
-        return new Promise((resolve10, reject) => {
+        return new Promise((resolve11, reject) => {
           const timer = setTimeout(() => {
             this.pending.delete(id);
             reject(new Error(`CDP command timed out: ${method} (${timeoutMs} ms)`));
           }, timeoutMs);
-          this.pending.set(id, { method, resolve: resolve10, reject, timer });
+          this.pending.set(id, { method, resolve: resolve11, reject, timer });
           try {
             this.ws.send(JSON.stringify({ id, method, params, sessionId: opts.sessionId }));
           } catch (e) {
@@ -6570,7 +6780,7 @@ ${method}`;
       /** Resolve with the params of the next matching event; reject on timeout or when the socket closes. */
       once(method, opts = {}) {
         const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
-        return new Promise((resolve10, reject) => {
+        return new Promise((resolve11, reject) => {
           const cleanup = () => {
             clearTimeout(timer);
             this.off(method, handler, opts.sessionId);
@@ -6579,7 +6789,7 @@ ${method}`;
           const handler = (params) => {
             if (opts.predicate && !opts.predicate(params)) return;
             cleanup();
-            resolve10(params);
+            resolve11(params);
           };
           const onClose = () => {
             cleanup();
@@ -7007,13 +7217,13 @@ var init_ask = __esm({
 });
 
 // src/browser/detect.ts
-import { accessSync, constants as constants2, statSync as statSync3 } from "fs";
+import { accessSync as accessSync2, constants as constants3, statSync as statSync3 } from "fs";
 import { homedir } from "os";
 import { posix, win32 } from "path";
 function isLaunchable(path) {
   try {
     if (!statSync3(path).isFile()) return false;
-    if (process.platform !== "win32") accessSync(path, constants2.X_OK);
+    if (process.platform !== "win32") accessSync2(path, constants3.X_OK);
     return true;
   } catch {
     return false;
@@ -7157,11 +7367,11 @@ function dialHost(host) {
 }
 async function http(method, port, host, path, timeoutMs = REQUEST_TIMEOUT_MS) {
   const { request } = await import("http");
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     const req = request({ host: dialHost(host), port, path, method, timeout: timeoutMs }, (res) => {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
-      res.on("end", () => resolve10({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+      res.on("end", () => resolve11({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
       res.on("error", reject);
     });
     req.on("timeout", () => req.destroy(new Error(`DevTools request ${method} ${path} timed out after ${timeoutMs} ms`)));
@@ -7217,11 +7427,11 @@ var init_discovery = __esm({
 });
 
 // src/browser/profile.ts
-import { chmodSync as chmodSync2, copyFileSync as copyFileSync2, existsSync as existsSync6, lstatSync as lstatSync4, mkdirSync as mkdirSync4, readdirSync as readdirSync6, readFileSync as readFileSync9, realpathSync, rmSync as rmSync5, statSync as statSync4, writeFileSync as writeFileSync5 } from "fs";
+import { chmodSync as chmodSync3, copyFileSync as copyFileSync3, existsSync as existsSync7, lstatSync as lstatSync4, mkdirSync as mkdirSync5, readdirSync as readdirSync7, readFileSync as readFileSync9, realpathSync as realpathSync2, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync8 } from "fs";
 import { homedir as homedir2 } from "os";
-import { basename as basename4, join as join9, resolve as resolve4, sep } from "path";
+import { basename as basename6, join as join10, resolve as resolve5, sep } from "path";
 function browserHome() {
-  return env("BROWSER_DIR") ?? brand().browserDir ?? join9(homedir2(), `.${brand().name}`, "browser");
+  return env("BROWSER_DIR") ?? brand().browserDir ?? join10(homedir2(), `.${brand().name}`, "browser");
 }
 function checkName(name) {
   if (!PROFILE_NAME.test(name) || name === "." || name === "..") {
@@ -7230,10 +7440,10 @@ function checkName(name) {
 }
 function profileDir(name = "default") {
   checkName(name);
-  return join9(browserHome(), "profiles", name);
+  return join10(browserHome(), "profiles", name);
 }
 function profileKindFile(name = "default") {
-  return join9(profileDir(name), `.${brand().name}-kind`);
+  return join10(profileDir(name), `.${brand().name}-kind`);
 }
 function readProfileKind(name = "default") {
   try {
@@ -7245,37 +7455,37 @@ function readProfileKind(name = "default") {
 }
 function writeProfileKind(name, kind) {
   ensurePrivateDir(profileDir(name));
-  writeFileSync5(profileKindFile(name), `${kind}
+  writeFileSync8(profileKindFile(name), `${kind}
 `, { mode: 384 });
 }
 function profileKeychainFile(name = "default") {
-  return join9(profileDir(name), `.${brand().name}-keychain`);
+  return join10(profileDir(name), `.${brand().name}-keychain`);
 }
 function hasSystemKeyring(platform = process.platform, home = homedir2(), environment = process.env) {
-  if (platform === "darwin") return MAC_KEYCHAINS.some((parts) => existsSync6(join9(home, ...parts)));
+  if (platform === "darwin") return MAC_KEYCHAINS.some((parts) => existsSync7(join10(home, ...parts)));
   if (platform !== "linux") return true;
   if (environment.DBUS_SESSION_BUS_ADDRESS) return true;
-  return !!environment.XDG_RUNTIME_DIR && existsSync6(join9(environment.XDG_RUNTIME_DIR, "bus"));
+  return !!environment.XDG_RUNTIME_DIR && existsSync7(join10(environment.XDG_RUNTIME_DIR, "bus"));
 }
 function keyringArgs(name, platform, hasKeyring, home = homedir2()) {
   if (platform === "linux") return hasKeyring ? [] : ["--password-store=basic"];
   if (platform !== "darwin") return [];
   const file = profileKeychainFile(name);
   const flag = ["--use-mock-keychain"];
-  if (existsSync6(file)) return flag;
+  if (existsSync7(file)) return flag;
   if (hasKeyring) return [];
   const dir = profileDir(name);
-  if (existsSync6(join9(dir, "Local State")) && !realish(dir).startsWith(realish(home) + sep)) {
+  if (existsSync7(join10(dir, "Local State")) && !realish(dir).startsWith(realish(home) + sep)) {
     throw new UsageError(
       `the profile "${name}" (${dir}) holds logins encrypted with a macOS keychain, and HOME=${home} has none: run with the HOME it was made in, or use another profile (\`--profile\`)`
     );
   }
-  writeFileSync5(file, "mock\n", { mode: 384 });
+  writeFileSync8(file, "mock\n", { mode: 384 });
   return flag;
 }
 function ensurePrivateDir(path) {
   try {
-    mkdirSync4(path, { recursive: true, mode: 448 });
+    mkdirSync5(path, { recursive: true, mode: 448 });
   } catch (e) {
     if (e.code !== "EEXIST") throw e;
   }
@@ -7287,15 +7497,15 @@ function ensurePrivateDir(path) {
   }
   if (process.platform === "win32") return;
   if (st.mode & 18) throw new Error(`${path} is writable by other users`);
-  if (st.mode & 63) chmodSync2(path, 448);
+  if (st.mode & 63) chmodSync3(path, 448);
 }
 function realish(path) {
-  const p = resolve4(path);
+  const p = resolve5(path);
   try {
-    return realpathSync(p);
+    return realpathSync2(p);
   } catch {
-    const parent = resolve4(p, "..");
-    return parent === p ? p : join9(realish(parent), basename4(p));
+    const parent = resolve5(p, "..");
+    return parent === p ? p : join10(realish(parent), basename6(p));
   }
 }
 var PROFILE_NAME, MAC_KEYCHAINS;
@@ -7316,8 +7526,8 @@ var init_profile = __esm({
 
 // src/browser/state.ts
 import { randomUUID as randomUUID2 } from "crypto";
-import { appendFileSync, closeSync, existsSync as existsSync7, linkSync, openSync, readFileSync as readFileSync10, renameSync as renameSync3, rmSync as rmSync6, statSync as statSync5, unlinkSync as unlinkSync2, writeSync } from "fs";
-import { join as join10 } from "path";
+import { appendFileSync, closeSync, existsSync as existsSync8, linkSync as linkSync2, openSync, readFileSync as readFileSync10, renameSync as renameSync3, rmSync as rmSync5, statSync as statSync5, unlinkSync as unlinkSync2, writeSync } from "fs";
+import { join as join11 } from "path";
 function checkTargetId(id) {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(id)) throw new Error(`invalid target id: ${JSON.stringify(id)}`);
   return id;
@@ -7331,11 +7541,11 @@ function readJson2(path) {
 }
 function writeJson(dir, name, value) {
   ensurePrivateDir(dir);
-  writeFileAtomic(join10(dir, name), `${JSON.stringify(value)}
+  writeFileAtomic(join11(dir, name), `${JSON.stringify(value)}
 `, FILE_MODE);
 }
 function readSession(o) {
-  const v = readJson2(join10(homeOf(o), "session.json"));
+  const v = readJson2(join11(homeOf(o), "session.json"));
   if (!isObj(v) || v.version !== 1 || typeof v.port !== "number" || typeof v.targetId !== "string") return null;
   return v;
 }
@@ -7345,18 +7555,18 @@ function writeSession(s, o) {
 }
 function clearSession(o) {
   if (isNoWrite()) return;
-  rmSync6(join10(homeOf(o), "session.json"), { force: true });
+  rmSync5(join11(homeOf(o), "session.json"), { force: true });
 }
 function clearRefs(targetId, o) {
   const id = targetId === void 0 ? void 0 : checkTargetId(targetId);
   if (isNoWrite()) return;
-  const dir = join10(homeOf(o), "refs");
-  rmSync6(id === void 0 ? dir : join10(dir, `${id}.json`), { recursive: true, force: true });
+  const dir = join11(homeOf(o), "refs");
+  rmSync5(id === void 0 ? dir : join11(dir, `${id}.json`), { recursive: true, force: true });
 }
 function clearNetwork(targetId, o) {
-  const path = targetId === void 0 ? join10(homeOf(o), "network") : networkFile(targetId, o);
+  const path = targetId === void 0 ? join11(homeOf(o), "network") : networkFile(targetId, o);
   if (isNoWrite()) return;
-  rmSync6(path, { recursive: true, force: true });
+  rmSync5(path, { recursive: true, force: true });
 }
 function pidAlive(pid) {
   try {
@@ -7409,12 +7619,12 @@ function moveAsideStale(path, judged, token) {
   try {
     if (readOrNull(aside) === judged) return;
     try {
-      linkSync(aside, path);
+      linkSync2(aside, path);
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
     }
   } finally {
-    rmSync6(aside, { force: true });
+    rmSync5(aside, { force: true });
   }
 }
 function holds(path, token) {
@@ -7431,7 +7641,7 @@ async function withBrowserLock(fn, opts = {}) {
   const { now, sleep: sleep2 } = opts.deps ?? realDeps;
   const dir = homeOf(opts);
   ensurePrivateDir(dir);
-  const path = join10(dir, "lock");
+  const path = join11(dir, "lock");
   const token = randomUUID2();
   const stamp = () => JSON.stringify({ pid: process.pid, at: now(), token });
   const deadline = now() + waitMs;
@@ -7485,7 +7695,7 @@ var init_state = __esm({
     FILE_MODE = 384;
     homeOf = (o) => o?.home ?? browserHome();
     isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-    networkFile = (targetId, o) => join10(homeOf(o), "network", `${checkTargetId(targetId)}.jsonl`);
+    networkFile = (targetId, o) => join11(homeOf(o), "network", `${checkTargetId(targetId)}.jsonl`);
     realDeps = {
       now: () => Date.now(),
       sleep: (ms) => new Promise((r) => setTimeout(r, ms))
@@ -7531,8 +7741,8 @@ var init_deps = __esm({
 });
 
 // src/browser/extensions.ts
-import { existsSync as existsSync8, statSync as statSync6 } from "fs";
-import { isAbsolute as isAbsolute2, join as join11 } from "path";
+import { existsSync as existsSync9, statSync as statSync6 } from "fs";
+import { isAbsolute as isAbsolute2, join as join12 } from "path";
 function extensionDirs(raw) {
   const name = envName("BROWSER_EXTENSIONS");
   return (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean).map((dir) => {
@@ -7543,7 +7753,7 @@ function extensionDirs(raw) {
     } catch {
     }
     if (!isDir) throw new UsageError(`${name}: no such directory: ${dir}`);
-    if (!existsSync8(join11(dir, "manifest.json"))) {
+    if (!existsSync9(join12(dir, "manifest.json"))) {
       throw new UsageError(`${name}: ${dir} has no manifest.json \u2014 name the unpacked extension's own folder, the one that holds manifest.json`);
     }
     return dir;
@@ -7565,7 +7775,7 @@ var init_extensions = __esm({
 });
 
 // src/browser/launch.ts
-import { join as join12 } from "path";
+import { join as join13 } from "path";
 async function resolveEndpoint(opts = {}) {
   const deps = browserDeps(opts.deps);
   const profile = opts.profile ?? "default";
@@ -7623,9 +7833,9 @@ async function launch(deps, binary, profile, headless, kind, quiet) {
   const bin = found.path;
   const dir = profileDir(profile);
   ensurePrivateDir(browserHome());
-  ensurePrivateDir(join12(browserHome(), "profiles"));
+  ensurePrivateDir(join13(browserHome(), "profiles"));
   ensurePrivateDir(dir);
-  const portFile = join12(dir, "DevToolsActivePort");
+  const portFile = join13(dir, "DevToolsActivePort");
   const running = await readActivePort(deps, portFile);
   if (running && await isSameBrowser(deps, running.port, "127.0.0.1", running.path)) {
     return { host: "127.0.0.1", port: running.port, launchedByUs: true, profile, headless };
@@ -7744,7 +7954,7 @@ var init_launch = __esm({
 });
 
 // src/browser/session.ts
-import { join as join13 } from "path";
+import { join as join14 } from "path";
 function cleanTabs(v) {
   const out = {};
   if (typeof v !== "object" || v === null) return out;
@@ -8157,14 +8367,14 @@ var init_session = __esm({
           },
           /** Whether such an event has come, whatever was waited for. */
           saw: (match) => seen.some(match),
-          until: (match, timeoutMs, what, cancelledWhat) => new Promise((resolve10, reject) => {
+          until: (match, timeoutMs, what, cancelledWhat) => new Promise((resolve11, reject) => {
             const timer = setTimeout(() => {
               wake = void 0;
               reject(new NavigationTimeoutError(`${what} within ${timeoutMs} ms`));
             }, timeoutMs);
             wake = () => {
               const hit = seen.find(match);
-              if (hit) resolve10(hit);
+              if (hit) resolve11(hit);
               else if (cancelled) reject(new Error(`${cancelledWhat} was cancelled: the page asked to confirm leaving it (beforeunload), and that was declined`));
               else if (closed) reject(new Error("the browser connection closed while waiting for the page to load"));
               else if (gone) reject(new CdpError("Page.navigate", SESSION_GONE, "the tab went away while the page was loading"));
@@ -8731,11 +8941,11 @@ function withoutNul(html) {
   return html.includes(NUL) ? html.split(NUL).join("\uFFFD") : html;
 }
 function flank(marker, core, start, end) {
-  const link = core.includes("](");
+  const link2 = core.includes("](");
   const movable = (i) => {
     const c = core[i];
     if (!(c === " " || FLANK_PUNCT.test(c)) || MARKUP_CHARS.includes(c) || core[i - 1] === "\\") return false;
-    return c === "(" || c === ")" ? !link : !(c === "!" && core[i + 1] === "[");
+    return c === "(" || c === ")" ? !link2 : !(c === "!" && core[i + 1] === "[");
   };
   let from = 0;
   let to = core.length;
@@ -9579,7 +9789,7 @@ function standIn(text, signs = {}) {
   if (speaks(text, SHELL)) return { status: 0, what: "a page that asks for JavaScript or cookies" };
   return void 0;
 }
-var MAX_CHARS, opens, LEAD, LINK, ONLY_LINKS, HOST_FIRST, TITLED, BARE_HOST, bare, tries, HUMAN, CHECK, isCheckSpeaking, PLACE, ACCOUNT, SECRET2, COME_IN, SIGN_IN, ASKS_SECRET, COME_IN_TO_READ, DEAD, REASON, REFUSED, REACH, TARGET, TOOL, TOOL_MAX_CHARS, SHELL, TITLE_SHARE, statusIn;
+var MAX_CHARS, opens, LEAD, LINK, ONLY_LINKS, HOST_FIRST, TITLED, BARE_HOST, bare, tries, HUMAN, CHECK, isCheckSpeaking, PLACE2, ACCOUNT, SECRET2, COME_IN, SIGN_IN, ASKS_SECRET, COME_IN_TO_READ, DEAD, REASON, REFUSED, REACH, TARGET, TOOL, TOOL_MAX_CHARS, SHELL, TITLE_SHARE, statusIn;
 var init_stand_in = __esm({
   "src/stand-in.ts"() {
     "use strict";
@@ -9661,7 +9871,7 @@ var init_stand_in = __esm({
       )
     };
     isCheckSpeaking = (text, beside = "nothing") => speaks(text, CHECK, beside === "nothing" ? 1 : 2);
-    PLACE = "(?:page|url|link|address|site|website|article|document|file|content|resource|request)";
+    PLACE2 = "(?:page|url|link|address|site|website|article|document|file|content|resource|request)";
     ACCOUNT = "(?:e-?mail|user ?name|user id|login|identifiant|adresse e-?mail|benutzername|usuario|correo(?: electronico)?|phone)(?:(?: address)?(?: or (?:e-?mail|user ?name|phone)(?: address| number)?)?)?";
     SECRET2 = "(?:password|pass ?code|mot de passe|passwort|kennwort|contrasena|senha|parola d'ordine)";
     COME_IN = "(?:sign|log) ?(?:in|on)|se connecter|connexion|connectez-vous|identifiez-vous|anmelden|einloggen|iniciar sesion|inicia sesion|accedi|entrar";
@@ -9690,9 +9900,9 @@ var init_stand_in = __esm({
     DEAD = {
       says: opens(
         "(?:oops|whoops|sorry|error|http|status)?[\\s!,.:-]*(?:error )?(?:code )?(?:404|410)(?: error)?(?:[\\s:.,!\u2014\u2013-]+(?:error|not found|gone|page not found|file not found|oops)[\\s\\S]{0,20})?\\W*$",
-        `(?:oops|whoops|sorry)?[\\s!,.:-]*(?:${PLACE} )?(?:not found|gone)(?: \\(?(?:404|410)\\)?)?\\W*$`,
-        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?(?:the|this|that) (?:requested )?${PLACE}\\b.{0,80}?(?:(?:could not|couldn't|can't|cannot|can not|was not|wasn't) (?:be )?found|(?:does not|doesn't|no longer) exists?|(?:is|has been|was|may have been) (?:no longer available|removed|deleted|moved))(?: (?:on|at|or|from) .{0,60})?\\W*$`,
-        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?we (?:can't|cannot|couldn't|could not|can not) find (?:the|that|this|a) ${PLACE}`,
+        `(?:oops|whoops|sorry)?[\\s!,.:-]*(?:${PLACE2} )?(?:not found|gone)(?: \\(?(?:404|410)\\)?)?\\W*$`,
+        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?(?:the|this|that) (?:requested )?${PLACE2}\\b.{0,80}?(?:(?:could not|couldn't|can't|cannot|can not|was not|wasn't) (?:be )?found|(?:does not|doesn't|no longer) exists?|(?:is|has been|was|may have been) (?:no longer available|removed|deleted|moved))(?: (?:on|at|or|from) .{0,60})?\\W*$`,
+        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?we (?:can't|cannot|couldn't|could not|can not) find (?:the|that|this|a) ${PLACE2}`,
         "page (?:introuvable|non trouvee)|(?:la|cette) page\\b.{0,60}(?:n'existe pas|n'existe plus|introuvable)|erreur 404",
         "seite (?:wurde )?nicht gefunden|die (?:angeforderte )?seite\\b.{0,60}(?:nicht gefunden|existiert nicht)|fehler 404",
         "pagina no encontrada|la pagina\\b.{0,60}no (?:existe|se encuentra)|pagina non trovata|pagina nao encontrada"
@@ -9726,7 +9936,7 @@ var init_stand_in = __esm({
       )
     };
     REACH = "(?:fetch|access|retrieve|open|read|load|browse|get|view|visit|reach|connect to|scrape|download|crawl)(?:ing)?";
-    TARGET = `(?:.{0,40}\\b${PLACE}s?\\b|it\\b|https?:\\/\\/)`;
+    TARGET = `(?:.{0,40}\\b${PLACE2}s?\\b|it\\b|https?:\\/\\/)`;
     TOOL = {
       says: opens(
         `(?:(?:i'm |i am |we're |we are )?(?:very |so )?sorry,?(?: but)? |unfortunately,? |i apologi[sz]e,?(?: but)? |it (?:seems|looks like|appears)(?: that)? )*(?:i|we)(?:'m| am|'re| are| was| were)? (?:currently )?(?:unable|not able|can't|cannot|couldn't|could not|can not|failed|wasn't able|weren't able|do not have|don't have)(?: to| the ability to| access to)?(?: directly| successfully)? (?:${REACH}|web|internet)?\\s?${TARGET}`,
@@ -10004,7 +10214,7 @@ async function unknownDoi(url, opts = {}) {
   }
   return missing ? doi : void 0;
 }
-var TRANSIENT, paidNote, DOOR, SIGN_IN_PATH, SIGN_IN_WORD, SIGN_IN_HOST, PASSWORD_FIELD, SIGN_IN_PAGE_MAX, readsLong, parsed, isDoor, NEVER_REGISTERED, REGISTRY_TIMEOUT_MS, KEPT, answers;
+var TRANSIENT, paidNote, DOOR, SIGN_IN_PATH, SIGN_IN_WORD, SIGN_IN_HOST, PASSWORD_FIELD, SIGN_IN_PAGE_MAX, readsLong, parsed, isDoor, signInNote, NEVER_REGISTERED, REGISTRY_TIMEOUT_MS, KEPT, answers;
 var init_obstacle = __esm({
   "src/obstacle.ts"() {
     "use strict";
@@ -10028,6 +10238,7 @@ var init_obstacle = __esm({
       }
     };
     isDoor = (u) => SIGN_IN_HOST.test(u.hostname) || SIGN_IN_PATH.test(u.pathname);
+    signInNote = (asked, finalUrl) => `${asked} led to a sign-in page (${finalUrl}): this is that page's text, not the one asked for.`;
     NEVER_REGISTERED = /^10\.5555\//;
     REGISTRY_TIMEOUT_MS = 5e3;
     KEPT = 500;
@@ -10087,6 +10298,7 @@ function readHostPage(page, opts = {}) {
       ...other.kind ? { obstacle: { kind: other.kind, status, finalUrl, signals: [`supplied text is ${other.what}`] } } : {}
     };
   }
+  if (type === "text/html") provided.extracted = opts.fullPage ? "page" : "article";
   const paid = "paywalled" in read3 && read3.paywalled;
   return {
     ...read3,
@@ -10121,9 +10333,9 @@ var init_host_page = __esm({
 });
 
 // src/cache.ts
-import { existsSync as existsSync9, mkdirSync as mkdirSync5, readFileSync as readFileSync11, readdirSync as readdirSync7, rmSync as rmSync7, statSync as statSync7 } from "fs";
-import { createHash as createHash3 } from "crypto";
-import { join as join14 } from "path";
+import { existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync11, readdirSync as readdirSync8, rmSync as rmSync6, statSync as statSync7 } from "fs";
+import { createHash as createHash4 } from "crypto";
+import { join as join15 } from "path";
 function cacheDir() {
   return namedCacheDir() ?? userTmpDir("cache");
 }
@@ -10132,7 +10344,7 @@ function cachePath(url, acceptLanguage = "", extractor = "native", variant = "")
   const domain = domainOf(url).replace(/[^a-z0-9.-]/gi, "_") || "url";
   const ns = extractor === "browser" ? "browser\0no-overlays" : extractor === "firecrawl" ? "firecrawl\0shaped" : extractor;
   const key = `${canon}\0${acceptLanguage}\0${ns}${variant ? `\0${variant}` : ""}`;
-  return join14(cacheDir(), `${domain}-${fnv1a64(key).toString(16)}.json`);
+  return join15(cacheDir(), `${domain}-${fnv1a64(key).toString(16)}.json`);
 }
 function variantOf(opts) {
   const read3 = opts.fullPage ? "full" : opts.stripConsent ? "consent" : "";
@@ -10150,6 +10362,7 @@ async function currentExtractor(opts, url) {
 }
 function variantKey(ns, variant) {
   if (ns === "native" || ns === "browser") return variant;
+  if (ns === HOST_CACHE_NS && (variant === "full" || variant === "full-md")) return variant;
   if (ns === "firecrawl" || ns === HOST_CACHE_NS) return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
   return "";
 }
@@ -10221,7 +10434,7 @@ function cacheReader(url, acceptLanguage = "") {
 }
 function readCacheMeta(url, acceptLanguage, extractor, variant) {
   const { meta, body } = entryPaths(url, acceptLanguage, extractor, variant);
-  if (!existsSync9(meta)) return void 0;
+  if (!existsSync10(meta)) return void 0;
   try {
     const entry = JSON.parse(readFileSync11(meta, "utf8"));
     return typeof entry.cachedAt === "number" ? { entry, body } : void 0;
@@ -10231,7 +10444,7 @@ function readCacheMeta(url, acceptLanguage, extractor, variant) {
 }
 function readCacheBody({ entry, body }) {
   try {
-    const text = existsSync9(body) ? readFileSync11(body, "utf8") : entry.text;
+    const text = existsSync10(body) ? readFileSync11(body, "utf8") : entry.text;
     if (!text?.trim()) return void 0;
     const { bodyHash, ...rest } = entry;
     if (bodyHash !== void 0 && bodyHash !== hashBody(text)) return void 0;
@@ -10247,7 +10460,7 @@ function writeCache(url, res, now, acceptLanguage = "", extractor = "native", va
   const write = () => {
     if (!entryDir(true)) return;
     writeFileAtomic(body, text ?? "");
-    writeFileAtomic(meta, JSON.stringify({ ...rest, cachedAt: now, bodyHash: hashBody(text ?? "") }));
+    writeFileAtomic(meta, JSON.stringify({ ...shownRead(rest), cachedAt: now, bodyHash: hashBody(text ?? "") }));
   };
   try {
     write();
@@ -10261,7 +10474,7 @@ function writeCache(url, res, now, acceptLanguage = "", extractor = "native", va
 }
 function ensureDir2(dir) {
   if (ensured.has(dir)) return;
-  mkdirSync5(dir, { recursive: true });
+  mkdirSync6(dir, { recursive: true });
   ensured.add(dir);
 }
 function openCacheDir(create) {
@@ -10288,12 +10501,14 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   if (!enabled && !offline) return fetchAndExtract(url, opts);
   const lang = opts.acceptLanguage ?? "";
   const variant = variantOf(opts);
-  const served = (entry, note) => {
+  const served = (stored, note) => {
+    const entry = readFrom(url, stored);
     countFetch(Buffer.byteLength(entry.text), true);
     const { note: _stored, browserTried: _tried, firecrawlTried: _rescued, ...rest } = entry;
     const about = [
       note,
       entry.provided && providedNote(url, entry.provided, entry.finalUrl),
+      opts.fullPage && entry.provided?.extracted === "article" && "It is the article alone, not the whole page asked for.",
       entry.truncated && `The cached text of ${url} is a prefix: the page overran the response size cap.`,
       entry.paywalled && paidNote(url),
       hiddenNote(entry.hiddenDropped)
@@ -10353,9 +10568,11 @@ function storeHostPage(url, read3, opts = {}) {
   if (![read3.provided.url, read3.finalUrl].some((u) => u && page(u) === page(url))) return false;
   if (isCheckSpeaking(read3.text) || insteadOf(url, read3)) return false;
   const lang = opts.acceptLanguage ?? "";
-  const variant = opts.format === "markdown" ? "md" : "";
-  writeCache(url, read3, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);
-  return cacheReader(url, lang).entry(HOST_CACHE_NS, variant)?.provided !== void 0;
+  const { extracted } = read3.provided;
+  const wholes = extracted ? [extracted === "page"] : [false, true];
+  const variants = wholes.map((fullPage) => variantOf({ fullPage, format: opts.format }));
+  for (const variant of variants) writeCache(url, read3, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);
+  return cacheReader(url, lang).entry(HOST_CACHE_NS, variants[0])?.provided !== void 0;
 }
 function lookup(url, acceptLanguage, ns, variant, browserFallback = false, rescue = false) {
   const read3 = cacheReader(url, acceptLanguage);
@@ -10406,13 +10623,13 @@ function cacheStats(now = Date.now()) {
   const out = { dir, entries: 0, bytes: 0, fresh: 0, stale: 0, ttlMs: ttlMs() };
   const { refused } = openCacheDir(false);
   if (refused) return { ...out, refused };
-  if (!existsSync9(dir)) return out;
+  if (!existsSync10(dir)) return out;
   let oldest = Number.POSITIVE_INFINITY;
   let newest = 0;
-  for (const name of readdirSync7(dir)) {
+  for (const name of readdirSync8(dir)) {
     const own = ownFile(name);
     if (!own) continue;
-    const abs = join14(dir, name);
+    const abs = join15(dir, name);
     if (own.kind !== "json") {
       out.bytes += sizeOf(abs);
       continue;
@@ -10434,20 +10651,20 @@ function cacheStats(now = Date.now()) {
 }
 function cacheClean(all = false, now = Date.now()) {
   const dir = cacheDir();
-  if (isNoWrite() || !openCacheDir(false).dir || !existsSync9(dir)) return 0;
-  const names = readdirSync7(dir);
+  if (isNoWrite() || !openCacheDir(false).dir || !existsSync10(dir)) return 0;
+  const names = readdirSync8(dir);
   const present = new Set(names);
   const remove = (name) => {
     try {
-      rmSync7(join14(dir, name), { force: true });
+      rmSync6(join15(dir, name), { force: true });
       return true;
     } catch {
       return false;
     }
   };
-  const abandoned = (name) => {
+  const abandoned2 = (name) => {
     try {
-      return all || now - statSync7(join14(dir, name)).mtimeMs > ORPHAN_GRACE_MS;
+      return all || now - statSync7(join15(dir, name)).mtimeMs > ORPHAN_GRACE_MS;
     } catch {
       return false;
     }
@@ -10457,11 +10674,11 @@ function cacheClean(all = false, now = Date.now()) {
     const own = ownFile(name);
     if (!own) continue;
     if (own.kind === "json") {
-      const entry = readEntryMeta(join14(dir, name));
+      const entry = readEntryMeta(join15(dir, name));
       if (!entry || !all && isCacheFresh(entry, now) || !remove(name)) continue;
       remove(`${own.stem}.body`);
       removed++;
-    } else if (own.kind === "body" ? !present.has(`${own.stem}.json`) && abandoned(name) : abandoned(name)) {
+    } else if (own.kind === "body" ? !present.has(`${own.stem}.json`) && abandoned2(name) : abandoned2(name)) {
       remove(name);
     }
   }
@@ -10483,6 +10700,7 @@ var init_cache = __esm({
     init_url();
     init_no_write();
     init_private_dir();
+    init_redact();
     init_brand();
     init_mode();
     init_junk();
@@ -10499,7 +10717,7 @@ var init_cache = __esm({
     HOST_CACHE_NS = "host";
     DOCUMENT_NAMESPACES = [PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, "pdf-inspector", "pdftotext", "anydoc", "ocr"];
     WRITTEN_NAMESPACES = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES, HOST_CACHE_NS];
-    hashBody = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 16);
+    hashBody = (text) => createHash4("sha256").update(text).digest("hex").slice(0, 16);
     ensured = /* @__PURE__ */ new Set();
     announced = /* @__PURE__ */ new Set();
     wouldRescue = (entry) => !entry.firecrawlTried && !entry.documentType && (entry.extractor ?? "native") === "native" && readFellShort(entry) !== void 0;
@@ -10525,30 +10743,30 @@ var init_firecrawl_pins = __esm({
 // src/stack.ts
 import { spawn as spawn4, spawnSync as spawnSync3 } from "child_process";
 import {
-  accessSync as accessSync2,
+  accessSync as accessSync3,
   closeSync as closeSync2,
-  constants as constants3,
-  existsSync as existsSync10,
+  constants as constants4,
+  existsSync as existsSync11,
   lstatSync as lstatSync5,
-  mkdirSync as mkdirSync6,
+  mkdirSync as mkdirSync7,
   openSync as openSync2,
   readFileSync as readFileSync12,
-  realpathSync as realpathSync2,
-  rmSync as rmSync8,
+  realpathSync as realpathSync3,
+  rmSync as rmSync7,
   statSync as statSync8,
-  writeFileSync as writeFileSync6
+  writeFileSync as writeFileSync9
 } from "fs";
 import { homedir as homedir3 } from "os";
-import { delimiter, dirname as dirname3, join as join15, resolve as resolve5, sep as sep2 } from "path";
+import { delimiter, dirname as dirname4, join as join16, resolve as resolve6, sep as sep2 } from "path";
 function renderAsset(template) {
   return template.replaceAll("{{CLI}}", brand().cli);
 }
 function composeAssets() {
-  const base3 = join15(cacheDir(), "compose");
+  const base3 = join16(cacheDir(), "compose");
   return [
-    { path: join15(base3, "docker-compose.yml"), content: renderAsset(COMPOSE_YAML) },
-    { path: join15(base3, "docker", "searxng", "settings.yml"), content: renderAsset(SEARXNG_SETTINGS_YAML) },
-    { path: join15(base3, "docker", "firecrawl", "firecrawl.env"), content: renderAsset(FIRECRAWL_ENV) }
+    { path: join16(base3, "docker-compose.yml"), content: renderAsset(COMPOSE_YAML) },
+    { path: join16(base3, "docker", "searxng", "settings.yml"), content: renderAsset(SEARXNG_SETTINGS_YAML) },
+    { path: join16(base3, "docker", "firecrawl", "firecrawl.env"), content: renderAsset(FIRECRAWL_ENV) }
   ];
 }
 function ensureComposeMaterialized() {
@@ -10558,8 +10776,8 @@ function ensureComposeMaterialized() {
 }
 function untrustedStack() {
   const assets = composeAssets();
-  const searxngDir = resolve5(dirname3(assets[1].path));
-  const hint = (p, why) => p === searxngDir || resolve5(p).startsWith(`${searxngDir}${sep2}`) ? `${why} (a SearXNG container started by an earlier version took ${searxngDir} over \u2014 its entrypoint chowned its config mount; remove that directory, with sudo if need be, and retry)` : why;
+  const searxngDir = resolve6(dirname4(assets[1].path));
+  const hint = (p, why) => p === searxngDir || resolve6(p).startsWith(`${searxngDir}${sep2}`) ? `${why} (a SearXNG container started by an earlier version took ${searxngDir} over \u2014 its entrypoint chowned its config mount; remove that directory, with sudo if need be, and retry)` : why;
   for (const a of assets) {
     let body;
     let unreadable = false;
@@ -10575,12 +10793,12 @@ function untrustedStack() {
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
   if (uid === void 0) return void 0;
-  const root = resolve5(cacheDir());
+  const root = resolve6(cacheDir());
   const chosen = !!(env("CACHE_DIR") ?? brand().cacheDir);
-  const top = chosen ? root : dirname3(root);
+  const top = chosen ? root : dirname4(root);
   const paths = /* @__PURE__ */ new Set();
   for (const a of assets) {
-    for (let p = resolve5(a.path); p !== top && p !== dirname3(p); p = dirname3(p)) paths.add(p);
+    for (let p = resolve6(a.path); p !== top && p !== dirname4(p); p = dirname4(p)) paths.add(p);
   }
   for (const p of [top, ...paths]) {
     try {
@@ -10596,9 +10814,9 @@ function untrustedStack() {
 }
 function writeIfChanged(path, content) {
   try {
-    if (existsSync10(path) && readFileSync12(path, "utf8") === content) return;
-    mkdirSync6(dirname3(path), { recursive: true, mode: 448 });
-    writeFileSync6(path, content);
+    if (existsSync11(path) && readFileSync12(path, "utf8") === content) return;
+    mkdirSync7(dirname4(path), { recursive: true, mode: 448 });
+    writeFileSync9(path, content);
   } catch {
   }
 }
@@ -10668,7 +10886,7 @@ function stackControl(service, action, deps = {}) {
   const distrust = untrustedStack();
   if (distrust) {
     return {
-      message: `${tag}: refusing to run docker against the stack in ${dirname3(file)} \u2014 ${distrust}. Set ${envName("CACHE_DIR")} to a directory only you can write.`,
+      message: `${tag}: refusing to run docker against the stack in ${dirname4(file)} \u2014 ${distrust}. Set ${envName("CACHE_DIR")} to a directory only you can write.`,
       code: 1
     };
   }
@@ -10719,14 +10937,14 @@ ${up.stderr}` : ""}`, code: 1 };
   return { message: [`${tag}: ${spec.summary}`, ...spec.postUp?.(file, run) ?? []].join("\n"), code: 0 };
 }
 function localFiles() {
-  const dir = join15(cacheDir(), "firecrawl-local");
+  const dir = join16(cacheDir(), "firecrawl-local");
   return {
     dir,
-    pid: join15(dir, "serve.pid"),
-    log: join15(dir, "serve.log"),
-    updateLock: join15(dir, "update.lock"),
-    updateState: join15(dir, "update.json"),
-    updateLog: join15(dir, "update.log")
+    pid: join16(dir, "serve.pid"),
+    log: join16(dir, "serve.log"),
+    updateLock: join16(dir, "update.lock"),
+    updateState: join16(dir, "update.json"),
+    updateLog: join16(dir, "update.log")
   };
 }
 function firecrawlStackEngine(deps = {}) {
@@ -10803,10 +11021,10 @@ function localControl(action, tag, deps) {
     if (ours !== void 0) {
       kill(ours);
       for (const end = Date.now() + LOCAL_STOP_WAIT_MS; Date.now() < end && commandOf(ours)?.includes(LOCAL_BIN); ) sleepSync(100);
-      rmSync8(files.pid, { force: true });
+      rmSync7(files.pid, { force: true });
       return { message: `${tag}: stopped firecrawl-local (pid ${ours}).`, code: 0 };
     }
-    rmSync8(files.pid, { force: true });
+    rmSync7(files.pid, { force: true });
     const h2 = probe(`${LOCAL_BASE}/health`, 0);
     if (!h2) return { message: `${tag}: firecrawl-local is not running.`, code: 0 };
     return heldBy(h2) ?? { message: `${tag}: firecrawl-local answers at ${LOCAL_BASE} but was not started by ${cli} \u2014 stop it where it was started.`, code: 1 };
@@ -10820,7 +11038,7 @@ function localControl(action, tag, deps) {
   const before = probe(`${LOCAL_BASE}/health`, 0);
   if (before) return heldBy(before) ?? { message: `${tag}: already up \u2014 ${localLine(versionOf(before))}.`, code: 0 };
   try {
-    mkdirSync6(files.dir, { recursive: true, mode: 448 });
+    mkdirSync7(files.dir, { recursive: true, mode: 448 });
   } catch {
   }
   const started = (deps.spawnDetached ?? defaultSpawnDetached)(LOCAL_BIN, ["serve", "--port", String(LOCAL_PORT)], {
@@ -10829,7 +11047,7 @@ function localControl(action, tag, deps) {
   });
   if (!started.pid) return { message: `${tag}: could not start firecrawl-local${started.error ? ` \u2014 ${started.error}` : ""}.`, code: 1 };
   try {
-    writeFileSync6(files.pid, `${started.pid}
+    writeFileSync9(files.pid, `${started.pid}
 `, { mode: 384 });
   } catch {
   }
@@ -10837,7 +11055,7 @@ function localControl(action, tag, deps) {
   const version = h ? engineFromHealth(h.body) : void 0;
   if (version?.kind !== "firecrawl-local") {
     kill(started.pid);
-    rmSync8(files.pid, { force: true });
+    rmSync7(files.pid, { force: true });
     const tail = logTail(files.log);
     return {
       message: `${tag}: firecrawl-local did not answer ${LOCAL_BASE}/health within ${LOCAL_UP_TIMEOUT_MS / 1e3} s \u2014 stopped it. Its log: ${files.log}${tail ? `
@@ -10904,7 +11122,7 @@ async function startLocalOnce(deps, opts) {
   if (!has(LOCAL_BIN)) return { answered: false, why: `${LOCAL_BIN} is not on PATH` };
   if (await health(url)) return { answered: true };
   try {
-    mkdirSync6(files.dir, { recursive: true, mode: 448 });
+    mkdirSync7(files.dir, { recursive: true, mode: 448 });
   } catch {
   }
   const claim = claimStart(files.pid, commandOf);
@@ -10918,7 +11136,7 @@ async function startLocalOnce(deps, opts) {
   const release = (pid2) => {
     if (claim !== "ours") return;
     const rec = readPidFile(files.pid);
-    if (rec === void 0 ? isEmptyFile(files.pid) : rec.pid === pid2) rmSync8(files.pid, { force: true });
+    if (rec === void 0 ? isEmptyFile(files.pid) : rec.pid === pid2) rmSync7(files.pid, { force: true });
   };
   if (!started.pid) {
     release();
@@ -10927,7 +11145,7 @@ async function startLocalOnce(deps, opts) {
   const pid = started.pid;
   if (claim === "ours") {
     try {
-      writeFileSync6(files.pid, `${pid}
+      writeFileSync9(files.pid, `${pid}
 ${opts.auto ? "auto\n" : ""}`, { mode: 384 });
     } catch {
     }
@@ -10952,7 +11170,7 @@ function claimStart(path, commandOf) {
     }
     const rec = readPidFile(path);
     if (rec ? commandOf(rec.pid)?.includes(LOCAL_BIN) : isEmptyFile(path) && fileAgeMs(path) < CLAIM_STALE_MS) return "busy";
-    rmSync8(path, { force: true });
+    rmSync7(path, { force: true });
   }
   return "busy";
 }
@@ -11002,8 +11220,8 @@ function installCommand() {
   return `cargo install ${LOCAL_BIN} --version ${FIRECRAWL_LOCAL_VERSION} --locked`;
 }
 function cargoBinDir() {
-  const root = process.env.CARGO_INSTALL_ROOT?.trim() || process.env.CARGO_HOME?.trim() || join15(homedir3(), ".cargo");
-  return resolve5(root, "bin");
+  const root = process.env.CARGO_INSTALL_ROOT?.trim() || process.env.CARGO_HOME?.trim() || join16(homedir3(), ".cargo");
+  return resolve6(root, "bin");
 }
 function updateFacts(deps) {
   const validated = FIRECRAWL_LOCAL_VERSION;
@@ -11018,10 +11236,10 @@ function updateFacts(deps) {
   const bin = cargoBinDir();
   let real;
   try {
-    real = realpathSync2(found.path);
+    real = realpathSync3(found.path);
   } catch {
   }
-  if (resolve5(dirname3(found.path)) !== bin && (real === void 0 || dirname3(real) !== bin)) {
+  if (resolve6(dirname4(found.path)) !== bin && (real === void 0 || dirname4(real) !== bin)) {
     facts.manual = `${found.path} was not installed by cargo (not in ${bin})`;
     return facts;
   }
@@ -11041,7 +11259,7 @@ function readUpdateAttempt(path) {
 }
 function writeUpdateAttempt(path, attempt) {
   try {
-    writeFileSync6(path, `${JSON.stringify(attempt)}
+    writeFileSync9(path, `${JSON.stringify(attempt)}
 `, { mode: 384 });
   } catch {
   }
@@ -11058,7 +11276,7 @@ function claimUpdate(path) {
       if (e.code !== "EEXIST") return false;
     }
     if (updateRunning(path)) return false;
-    rmSync8(path, { force: true });
+    rmSync7(path, { force: true });
   }
   return false;
 }
@@ -11070,12 +11288,12 @@ function updateLocalInBackground(deps) {
   const recent = (a) => a?.version === facts.validated && Date.now() - a.at < UPDATE_RETRY_MS;
   if (recent(readUpdateAttempt(files.updateState))) return { started: false, why: `${facts.validated} was tried in the last 24 h` };
   try {
-    mkdirSync6(files.dir, { recursive: true, mode: 448 });
+    mkdirSync7(files.dir, { recursive: true, mode: 448 });
   } catch {
   }
   if (!claimUpdate(files.updateLock)) return { started: false, why: "another install holds the claim" };
   if (recent(readUpdateAttempt(files.updateState))) {
-    rmSync8(files.updateLock, { force: true });
+    rmSync7(files.updateLock, { force: true });
     return { started: false, why: `${facts.validated} was tried in the last 24 h` };
   }
   const at = Date.now();
@@ -11087,7 +11305,7 @@ function updateLocalInBackground(deps) {
   );
   if (!started.pid) {
     writeUpdateAttempt(files.updateState, { version: facts.validated, at, ok: false });
-    rmSync8(files.updateLock, { force: true });
+    rmSync7(files.updateLock, { force: true });
     return { started: false, why: `could not start cargo${started.error ? ` \u2014 ${started.error}` : ""}` };
   }
   return { started: true, why: `${installCommand()} (pid ${started.pid}), log ${files.updateLog}` };
@@ -11122,7 +11340,7 @@ async function restartIfStale(deps) {
   for (const end = Date.now() + LOCAL_STOP_WAIT_MS; running() && Date.now() < end; ) await new Promise((r) => setTimeout(r, pollMs));
   if (running()) return { why: `${LOCAL_BIN} ${engine.version} (pid ${live.pid}) did not stop within ${LOCAL_STOP_WAIT_MS / 1e3} s \u2014 left running` };
   const files = localFiles();
-  if (readPidFile(files.pid)?.pid === live.pid) rmSync8(files.pid, { force: true });
+  if (readPidFile(files.pid)?.pid === live.pid) rmSync7(files.pid, { force: true });
   const started = await startLocalOnce(deps, { auto: live.auto });
   return {
     restarted: true,
@@ -11146,7 +11364,7 @@ function firecrawlLocalUpdateState(opts = {}, deps = {}) {
   else if (facts.cmp === void 0) state = "unknown";
   else if (facts.cmp > 0) state = "ahead";
   else if (facts.cmp === 0) state = "current";
-  else if (existsSync10(files.updateLock) && updateRunning(files.updateLock)) state = "updating";
+  else if (existsSync11(files.updateLock) && updateRunning(files.updateLock)) state = "updating";
   else if (lastAttempt?.ok === false && Date.now() - lastAttempt.at < UPDATE_RETRY_MS) state = "update-failed";
   else state = "update-available";
   const restartCmp = opts.running && facts.installed ? compareVersions(opts.running, facts.installed) : void 0;
@@ -11196,10 +11414,10 @@ function defaultWhich(cmd) {
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     if (!dir) continue;
     for (const ext of exts) {
-      const p = join15(dir, cmd + ext);
+      const p = join16(dir, cmd + ext);
       try {
         if (!statSync8(p).isFile()) continue;
-        if (!win) accessSync2(p, constants3.X_OK);
+        if (!win) accessSync3(p, constants4.X_OK);
         return p;
       } catch {
       }
@@ -12196,13 +12414,13 @@ function scanInline(s, literals, depth = 0) {
       continue;
     }
     if ((c === "[" || c === "!" && s[i + 1] === "[") && depth < 4) {
-      const link = linkAt(s, i);
-      if (link) {
-        if (!link.image) {
-          const label = scanInline(link.label, literals, depth + 1);
+      const link2 = linkAt(s, i);
+      if (link2) {
+        if (!link2.image) {
+          const label = scanInline(link2.label, literals, depth + 1);
           if (label.trim()) out += (lastLinkEnd === i && out && !/\s$/.test(out) ? " " : "") + label;
         }
-        i = lastLinkEnd = link.end;
+        i = lastLinkEnd = link2.end;
         continue;
       }
     }
@@ -12364,10 +12582,10 @@ function linksOf(line) {
   let rest = "";
   for (let i = 0; i < line.length; ) {
     if (line[i] === "[" || line[i] === "!" && line[i + 1] === "[") {
-      const link = linkAt(line, i);
-      if (link) {
-        labels.push(link.image ? "" : inlineText(link.label));
-        i = link.end;
+      const link2 = linkAt(line, i);
+      if (link2) {
+        labels.push(link2.image ? "" : inlineText(link2.label));
+        i = link2.end;
         continue;
       }
     }
@@ -12851,12 +13069,12 @@ function sleep(ms, signal) {
   return signal ? sleepUnlessAborted(ms, signal) : new Promise((r) => setTimeout(r, ms));
 }
 function sleepUnlessAborted(ms, signal) {
-  return new Promise((resolve10) => {
-    if (signal?.aborted) return resolve10();
+  return new Promise((resolve11) => {
+    if (signal?.aborted) return resolve11();
     const done = () => {
       clearTimeout(t);
       signal?.removeEventListener("abort", done);
-      resolve10();
+      resolve11();
     };
     const t = setTimeout(done, ms);
     signal?.addEventListener("abort", done, { once: true });
@@ -13293,7 +13511,7 @@ function blockKind(open2) {
 function textProfile(html) {
   const at = [];
   const len = [];
-  const link = [];
+  const link2 = [];
   const prose = [];
   let inA = false;
   let inP = false;
@@ -13308,7 +13526,7 @@ function textProfile(html) {
     else if (inP) para += n;
     at.push(m.index);
     len.push(total);
-    link.push(linked);
+    link2.push(linked);
     prose.push(para);
     last = m.index + m[0].length;
     const name = tagName(m[0]);
@@ -13331,7 +13549,7 @@ function textProfile(html) {
     if (!at.length) return { len: 0, link: 0, prose: 0 };
     const i = index(from);
     const j = index(to);
-    return { len: len[j] - len[i], link: link[j] - link[i], prose: prose[j] - prose[i] };
+    return { len: len[j] - len[i], link: link2[j] - link2[i], prose: prose[j] - prose[i] };
   };
 }
 function headlineProse(clean3, stats, lists, minProse) {
@@ -13521,7 +13739,7 @@ async function fetchAndExtract(url, opts = {}) {
   const why = browser === "fallback" && seen.page && !opts.signal?.aborted ? worthRendering(res) ?? (walled ? `read a ${walled}` : void 0) : void 0;
   if (!why) return res;
   const got = await renderInBrowser(url, opts);
-  if (got.result?.text.trim())
+  if (got.result?.text.trim() && !(got.result.obstacle?.kind === "sign-in" && res.text.trim()))
     return {
       ...await named(url, got.result, opts),
       note: [`Read ${url} in the browser: the built-in fetch ${why}.`, got.result.note].filter(Boolean).join(" ")
@@ -13778,7 +13996,7 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
   const cut2 = res.truncated ? `Read only the first ${res.bytesRead} bytes of ${url} (the response size cap), so this text is a prefix.` : void 0;
   const blank = isHtml && !extracted.text.trim() ? `Read ${url} but its HTML holds no text${/<script[\s>]/i.test(body) ? ": its scripts draw the page, and only a browser runs them" : ""}.` : void 0;
   const paid = extracted.paywalled && extracted.text ? paidNote(url) : void 0;
-  const led = isHtml && door ? `${url} led to a sign-in page (${res.url}): this is that page's text, not the one asked for.` : void 0;
+  const led = isHtml && door ? signInNote(url, res.url) : void 0;
   const { paywalled, hiddenDropped, ...read3 } = extracted;
   return {
     ...read3,
@@ -14364,7 +14582,8 @@ var init_overlay = __esm({
     } catch (e) {}
     for (const el of els) if (!keep(el)) el.remove();
   }
-  return { html: parsed.documentElement.outerHTML, url: location.href };
+  // Told apart from the markup: the form of a sign-in page may be one of the dialogs taken out.
+  return { html: parsed.documentElement.outerHTML, url: location.href, password: !!document.querySelector('input[type="password" i]') };
 })()`;
   }
 });
@@ -14555,7 +14774,7 @@ function pump() {
 async function acquire(limit, signal, cancelled) {
   if (queue.length === 0 && active < limit) active++;
   else {
-    await new Promise((resolve10, reject) => {
+    await new Promise((resolve11, reject) => {
       const onAbort = () => {
         queue.splice(queue.indexOf(waiter), 1);
         reject(cancelled());
@@ -14564,7 +14783,7 @@ async function acquire(limit, signal, cancelled) {
         limit,
         go: () => {
           signal?.removeEventListener("abort", onAbort);
-          resolve10();
+          resolve11();
         }
       };
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -14673,8 +14892,10 @@ async function render(url, opts, deps, timeoutMs, run) {
       const finalUrl = typeof got.result?.value?.url === "string" ? got.result.value.url : nav.url;
       const html = typeof got.result?.value?.html === "string" ? got.result.value.html : "";
       const read3 = extractFromHtml(html, finalUrl, opts);
-      const note = hiddenNote(read3.hiddenDropped);
-      return { ...read3, finalUrl, status: statusNow(), extractor: "browser", ...note ? { note } : {} };
+      const field = got.result?.value?.password === true ? '<input type="password">' : "";
+      const door2 = signInPage(url, { url: finalUrl, status: statusNow(), body: html + field });
+      const note = [door2 && signInNote(url, finalUrl), hiddenNote(read3.hiddenDropped)].filter(Boolean).join(" ");
+      return { ...read3, finalUrl, status: statusNow(), extractor: "browser", ...door2 ? { obstacle: door2 } : {}, ...note ? { note } : {} };
     };
     const seen = await detectChallenge(session);
     const first = await take();
@@ -14691,7 +14912,8 @@ ${first.text}`);
     });
     const asIs = challenge?.blocking ? blocked(challenge) : first;
     if (!opts.human) return asIs;
-    const found = challenge?.blocking ? `${challenge.kind} challenge` : humanWall(first.text);
+    const door = first.obstacle?.kind === "sign-in" ? "sign-in page" : void 0;
+    const found = challenge?.blocking ? `${challenge.kind} challenge` : humanWall(first.text) ?? door;
     const past = (r, note) => ({
       ...r,
       status: r.status >= 400 ? 200 : r.status,
@@ -14774,7 +14996,7 @@ async function handOff(session, url, wall, challenged, human, deps, take, signal
       const challenge = await detectChallenge(session);
       if (!challenge?.blocking) {
         const r = await take();
-        if (!humanWall(r.text)) {
+        if (!humanWall(r.text) && r.obstacle?.kind !== "sign-in") {
           tell(`${cli}: got past it \u2014 read ${url}.`);
           return r;
         }
@@ -14845,6 +15067,7 @@ var init_read = __esm({
     init_cdp();
     init_challenge();
     init_human_check();
+    init_obstacle();
     init_stand_in();
     init_deps();
     init_launch();
@@ -15190,9 +15413,9 @@ init_fetch();
 init_html();
 init_exec();
 init_walls();
-import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync13, rmSync as rmSync9, writeFileSync as writeFileSync7 } from "fs";
+import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync13, rmSync as rmSync8, writeFileSync as writeFileSync10 } from "fs";
 import { tmpdir as tmpdir4 } from "os";
-import { join as join16 } from "path";
+import { join as join17 } from "path";
 var ALL_HARNESSES = ["claude", "codex", "opencode"];
 var runner = runWithInput;
 function setHarnessRunner(run) {
@@ -15273,9 +15496,9 @@ function invocation(h, schema, work) {
       ]
     };
   if (h === "codex") {
-    const schemaFile = join16(work, "schema.json");
-    const outFile = join16(work, "out.json");
-    writeFileSync7(schemaFile, JSON.stringify(schema));
+    const schemaFile = join17(work, "schema.json");
+    const outFile = join17(work, "out.json");
+    writeFileSync10(schemaFile, JSON.stringify(schema));
     return {
       args: [
         "--search",
@@ -15331,7 +15554,7 @@ function readOpencodeEvents(stdout) {
   return { answer, fetched, ...error ? { error } : {} };
 }
 async function call(h, prompt, schema, timeoutMs) {
-  const work = mkdtempSync3(join16(tmpdir4(), "harness-"));
+  const work = mkdtempSync3(join17(tmpdir4(), "harness-"));
   try {
     const inv = invocation(h, schema, work);
     const args = h === "opencode" ? [...inv.args, prompt] : inv.args;
@@ -15361,7 +15584,7 @@ async function call(h, prompt, schema, timeoutMs) {
     if (!ev.answer.trim() && !ev.fetched.size && ev.error) return { ok: false, answer: "", fetched, error: `opencode: ${ev.error}` };
     return { ok: true, answer: ev.answer, fetched: ev.fetched };
   } finally {
-    rmSync9(work, { recursive: true, force: true });
+    rmSync8(work, { recursive: true, force: true });
   }
 }
 var SEARCH_SCHEMA = {
@@ -15641,9 +15864,9 @@ init_forge_host();
 init_private_dir();
 init_text();
 init_shared();
-import { createHash as createHash4, randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync11, mkdirSync as mkdirSync7, readdirSync as readdirSync8, renameSync as renameSync4, rmSync as rmSync10, rmdirSync, statSync as statSync9 } from "fs";
-import { basename as basename5, isAbsolute as isAbsolute3, join as join17, resolve as resolve6 } from "path";
+import { createHash as createHash5, randomBytes as randomBytes2 } from "crypto";
+import { existsSync as existsSync12, mkdirSync as mkdirSync8, readdirSync as readdirSync9, renameSync as renameSync4, rmSync as rmSync9, rmdirSync as rmdirSync2, statSync as statSync9 } from "fs";
+import { basename as basename7, isAbsolute as isAbsolute3, join as join18, resolve as resolve7 } from "path";
 function repoCacheRoot() {
   return env("REPO_DIR") ?? brand().repoDir ?? userTmpDir("repos");
 }
@@ -15660,9 +15883,9 @@ var historyTimeoutMs = () => envInt("GIT_HISTORY_TIMEOUT_MS", 3e5, 1e3, MAX_TIME
 function resolveRepo(raw, opts = {}) {
   const trimmed = raw.trim();
   if (trimmed && opts.local !== false) {
-    const asPath = resolve6(trimmed);
-    if (existsSync11(asPath) && statSync9(asPath).isDirectory()) {
-      return { raw: trimmed, host: "local", isLocal: true, slug: `local-${slugify(`${basename5(asPath)}-${asPath}`)}` };
+    const asPath = resolve7(trimmed);
+    if (existsSync12(asPath) && statSync9(asPath).isDirectory()) {
+      return { raw: trimmed, host: "local", isLocal: true, slug: `local-${slugify(`${basename7(asPath)}-${asPath}`)}` };
     }
   }
   const p = filePath(trimmed);
@@ -15670,7 +15893,7 @@ function resolveRepo(raw, opts = {}) {
     return {
       raw: trimmed,
       host: "file",
-      ...basename5(p) ? { repo: basename5(p) } : {},
+      ...basename7(p) ? { repo: basename7(p) } : {},
       cloneUrl: trimmed,
       isLocal: false,
       slug: `file-${repoSlug(p)}`
@@ -15739,7 +15962,7 @@ function trimRuns(s, ch, start = true) {
   return s.slice(a, b);
 }
 var fold = (k) => trimRuns(k.replace(/[^a-z0-9._-]+/g, "-"), "-");
-var sha256Hex = (k) => createHash4("sha256").update(k).digest("hex");
+var sha256Hex = (k) => createHash5("sha256").update(k).digest("hex");
 function repoSlug(key) {
   const k = key.toLowerCase();
   const folded = fold(k);
@@ -15769,13 +15992,13 @@ function repoSegments(host, rest, kind) {
   return segments.filter(Boolean).length ? segments.filter(Boolean) : void 0;
 }
 async function ensureClone(ref, opts = {}) {
-  if (ref.isLocal) return resolve6(ref.raw);
+  if (ref.isLocal) return resolve7(ref.raw);
   if (!ref.cloneUrl) throw new Error(`"${ref.raw}" does not name a repository that can be cloned`);
   if (!have("git")) throw new Error(`git is not installed or not on PATH \u2014 cannot clone ${shownUrl(ref.cloneUrl)}`);
   const branch = opts.branch?.trim() || void 0;
   if (branch?.startsWith("-")) throw new Error(`"${branch}" is not a branch name`);
   if (!ref.slug || ref.slug === "." || ref.slug === ".." || /[/\\\0]/.test(ref.slug)) throw new Error(`"${ref.slug}" is not a repository slug`);
-  const dir = join17(openRepoCache(), branch ? `${ref.slug}@${branchSlug(branch)}` : ref.slug);
+  const dir = join18(openRepoCache(), branch ? `${ref.slug}@${branchSlug(branch)}` : ref.slug);
   const pending = inflight2.get(dir);
   if (pending && !opts.refresh) {
     return pending.catch((e) => {
@@ -15796,21 +16019,21 @@ function offlineRemote(remote) {
   return !/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) || offlineRefusal(remote) !== void 0;
 }
 function branchSlug(branch) {
-  return `${slugify(branch, { max: 40, fallback: "branch" })}-${createHash4("sha256").update(branch).digest("hex").slice(0, 8)}`;
+  return `${slugify(branch, { max: 40, fallback: "branch" })}-${createHash5("sha256").update(branch).digest("hex").slice(0, 8)}`;
 }
 async function obtainClone(ref, dir, opts) {
   let target = dir;
-  if (!existsSync11(join17(dir, ".git")) && !opts.branch) {
+  if (!existsSync12(join18(dir, ".git")) && !opts.branch) {
     for (const old of legacySlugs(ref)) {
-      const legacy = join17(repoCacheRoot(), old);
-      const origin = existsSync11(join17(legacy, ".git")) ? originUrl(legacy) : void 0;
+      const legacy = join18(repoCacheRoot(), old);
+      const origin = existsSync12(join18(legacy, ".git")) ? originUrl(legacy) : void 0;
       if (origin && resolveRepo(origin).slug === ref.slug) {
         target = legacy;
         break;
       }
     }
   }
-  if (existsSync11(join17(target, ".git"))) {
+  if (existsSync12(join18(target, ".git"))) {
     if (opts.refresh) return refreshClone(ref, target, opts.branch);
     remember(target, splitLogin(ref.cloneUrl));
     return target;
@@ -15902,38 +16125,38 @@ async function refreshClone(ref, dir, branch) {
   return dir;
 }
 var STALE_STAGING_MS = 24 * 60 * 60 * 1e3;
-function discard(path) {
+function discard2(path) {
   try {
-    rmSync10(path, { recursive: true, force: true });
+    rmSync9(path, { recursive: true, force: true });
   } catch {
   }
 }
 function sweepStaging(staging) {
   try {
-    for (const name of readdirSync8(staging)) {
-      const at = join17(staging, name);
-      if (Date.now() - statSync9(at).mtimeMs > STALE_STAGING_MS) rmSync10(at, { recursive: true, force: true });
+    for (const name of readdirSync9(staging)) {
+      const at = join18(staging, name);
+      if (Date.now() - statSync9(at).mtimeMs > STALE_STAGING_MS) rmSync9(at, { recursive: true, force: true });
     }
   } catch {
   }
 }
-function setAside(dir) {
-  if (!existsSync11(dir) || existsSync11(join17(dir, ".git"))) return;
-  if (readdirSync8(dir).length === 0) rmdirSync(dir);
+function setAside2(dir) {
+  if (!existsSync12(dir) || existsSync12(join18(dir, ".git"))) return;
+  if (readdirSync9(dir).length === 0) rmdirSync2(dir);
   else renameSync4(dir, `${dir}.not-a-clone-${randomBytes2(4).toString("hex")}`);
 }
 async function freshClone(ref, dir, branch) {
   if (offlineRemote(ref.cloneUrl)) throw new Error(`offline: ${shownUrl(ref.cloneUrl)} is not in the clone cache, and was not cloned`);
-  const staging = join17(repoCacheRoot(), ".partial");
-  mkdirSync7(staging, { recursive: true });
+  const staging = join18(repoCacheRoot(), ".partial");
+  mkdirSync8(staging, { recursive: true });
   sweepStaging(staging);
   const remote = splitLogin(ref.cloneUrl);
   const gitEnv = { ...remoteEnv(), ...loginEnv(remote) };
   const attempt = async (filter) => {
-    const tmp = join17(staging, `${basename5(dir)}-${process.pid}-${randomBytes2(4).toString("hex")}`);
+    const tmp = join18(staging, `${basename7(dir)}-${process.pid}-${randomBytes2(4).toString("hex")}`);
     const args = ["clone", "--depth", "1", ...filter ? ["--filter=blob:none"] : [], ...branch ? ["--branch", branch] : [], "--", remote.url, tmp];
     const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs(), env: gitEnv });
-    if (!r.ok) discard(tmp);
+    if (!r.ok) discard2(tmp);
     return { r, tmp };
   };
   let done = await attempt(true);
@@ -15952,13 +16175,13 @@ async function freshClone(ref, dir, branch) {
       );
     }
   }
-  if (!existsSync11(done.tmp) || readdirSync8(done.tmp).length === 0) throw new Error(`clone produced an empty tree for ${shownUrl(ref.cloneUrl)}`);
+  if (!existsSync12(done.tmp) || readdirSync9(done.tmp).length === 0) throw new Error(`clone produced an empty tree for ${shownUrl(ref.cloneUrl)}`);
   try {
-    setAside(dir);
+    setAside2(dir);
     renameSync4(done.tmp, dir);
   } catch (e) {
-    discard(done.tmp);
-    if (!existsSync11(join17(dir, ".git"))) throw new Error(`could not move the clone of ${shownUrl(ref.cloneUrl)} into ${dir}: ${e.message}`);
+    discard2(done.tmp);
+    if (!existsSync12(join18(dir, ".git"))) throw new Error(`could not move the clone of ${shownUrl(ref.cloneUrl)} into ${dir}: ${e.message}`);
   }
   remember(dir, remote);
   return dir;
@@ -16026,7 +16249,7 @@ init_cache_mode();
 init_exec2();
 init_fetch();
 init_forge_host();
-import { resolve as resolve7 } from "path";
+import { resolve as resolve8 } from "path";
 init_retry();
 init_text();
 init_trim();
@@ -16036,7 +16259,7 @@ function forgeKind(host, opts = {}) {
 }
 function forgeRef(ref, opts = {}) {
   if (!ref.isLocal) return ref;
-  const origin = originUrl(resolve7(ref.raw));
+  const origin = originUrl(resolve8(ref.raw));
   if (!origin) return ref;
   const remote = resolveRepo(origin.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1"), opts);
   return remote.host === "generic" || remote.isLocal ? ref : remote;
@@ -17086,8 +17309,8 @@ function rootElement(xml) {
   }
 }
 var NOT_THE_PAGE = /* @__PURE__ */ new Set(["self", "edit", "replies", "enclosure", "via", "related", "license"]);
-function itemUrl(block, base3, link = "link") {
-  const links = openTags(block, link).map(htmlAttributes);
+function itemUrl(block, base3, link2 = "link") {
+  const links = openTags(block, link2).map(htmlAttributes);
   const hrefOf = (attrs) => {
     const href2 = attrs.get("href");
     return href2 ? decodeEntities(href2).trim() : void 0;
@@ -17096,7 +17319,7 @@ function itemUrl(block, base3, link = "link") {
   const pick2 = links.find((a) => hrefOf(a) && (rels(a).length === 0 || rels(a).includes("alternate"))) ?? links.find((a) => hrefOf(a) && !rels(a).some((r) => NOT_THE_PAGE.has(r))) ?? links.find((a) => hrefOf(a));
   const href = pick2 && hrefOf(pick2);
   if (href) return resolveUrl2(href, base3);
-  const text = tagText(block, link);
+  const text = tagText(block, link2);
   if (text) return resolveUrl2(text, base3);
   const guid = elements(block, "guid", 1)[0];
   if (!guid || htmlAttributes(guid.attrs).get("ispermalink")?.toLowerCase() === "false") return void 0;
@@ -17867,8 +18090,8 @@ init_no_write();
 
 // src/run.ts
 init_no_write();
-import { join as join18 } from "path";
-import { mkdirSync as mkdirSync8, readFileSync as readFileSync14 } from "fs";
+import { join as join19 } from "path";
+import { mkdirSync as mkdirSync9, readFileSync as readFileSync14 } from "fs";
 function pad(n) {
   return String(n).padStart(2, "0");
 }
@@ -17876,13 +18099,13 @@ function runId(d = /* @__PURE__ */ new Date()) {
   return `run-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 function claimRunDir(parent, name = runId()) {
-  const first = join18(parent, name);
+  const first = join19(parent, name);
   if (isNoWrite()) return first;
   ensureDir(parent);
   for (let n = 1; ; n++) {
     const dir = n === 1 ? first : `${first}-${n}`;
     try {
-      mkdirSync8(dir);
+      mkdirSync9(dir);
       return dir;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
@@ -17900,18 +18123,18 @@ function readJsonSafe(path) {
   }
 }
 function readManifest(dir, file = "manifest.json") {
-  return readJsonSafe(join18(dir, file));
+  return readJsonSafe(join19(dir, file));
 }
 function writeManifest(dir, value, file = "manifest.json") {
-  return writeArtifact(join18(dir, file), `${JSON.stringify(value, null, 2)}
+  return writeArtifact(join19(dir, file), `${JSON.stringify(value, null, 2)}
 `);
 }
 
 // src/changed.ts
 init_fetch();
-import { createHash as createHash5 } from "crypto";
+import { createHash as createHash6 } from "crypto";
 function contentHash(body) {
-  return createHash5("sha256").update(body).digest("hex");
+  return createHash6("sha256").update(body).digest("hex");
 }
 var FINGERPRINT_MAX_BYTES = 64 * 1024 * 1024;
 function read2(url, opts, headers) {
@@ -18220,10 +18443,10 @@ async function handOffToLocal(seed, h) {
     const known = [linkDepth.get(canon), asked ? linkDepth.get(canonicalizeUrl(asked)) : void 0].filter((d) => d !== void 0);
     const depth = isSeed ? 0 : known.length ? Math.min(...known) : 1;
     const links = cleanLinks(doc.links);
-    for (const link of links) {
-      const c = canonicalizeUrl(link);
+    for (const link2 of links) {
+      const c = canonicalizeUrl(link2);
       if (depth + 1 < (linkDepth.get(c) ?? Number.POSITIVE_INFINITY)) linkDepth.set(c, depth + 1);
-      if (depth < maxDepth && !read3.has(c) && inScope(link)) queued.set(c, link);
+      if (depth < maxDepth && !read3.has(c) && inScope(link2)) queued.set(c, link2);
     }
     const page = {
       url,
@@ -18236,7 +18459,7 @@ async function handOffToLocal(seed, h) {
     pages.push(page);
     opts.onPage?.(page);
   };
-  const settle = async () => {
+  const settle2 = async () => {
     settled = true;
     for (const doc of held.splice(0)) await take(doc, false);
   };
@@ -18255,14 +18478,14 @@ async function handOffToLocal(seed, h) {
           notes.push(`the seed redirected to ${landed}, so the walk stays on ${moved}.`);
         }
         await take(doc, true);
-        await settle();
+        await settle2();
         return;
       }
       if (!settled) held.push(doc);
       else await take(doc, false);
     }
   });
-  if (!settled) await settle();
+  if (!settled) await settle2();
   if (!run.started) {
     if (opts.signal?.aborted || !run.status) return {};
     return { fallback: `Firecrawl Local at ${h.base} refused the crawl (HTTP ${run.status}${run.why ? `: ${run.why}` : ""}) \u2014 walked the site without it.` };
@@ -18403,15 +18626,15 @@ async function crawlSite(seed, opts = {}) {
   const authorizeUrl = (url) => authorizeHop(url, false);
   const authorizeSeed = (url) => authorizeHop(url, true);
   let settleSeed;
-  const seedSettled = new Promise((resolve10) => {
-    settleSeed = resolve10;
+  const seedSettled = new Promise((resolve11) => {
+    settleSeed = resolve11;
   });
   const authorizeSitemap = async (url) => {
     if (!sameOrigin(url, seedOrigin)) await seedSettled;
     return authorizeUrl(url);
   };
   let rerooted = false;
-  const settle = (got) => {
+  const settle2 = (got) => {
     if (got.status > 0) {
       if (section !== "/") section = sectionOf(got.finalUrl);
       const moved = originOf(got.finalUrl);
@@ -18486,7 +18709,7 @@ async function crawlSite(seed, opts = {}) {
       signal: opts.signal
     });
     if (got.retryAfterMs) backOffHost(got.finalUrl, Math.min(got.retryAfterMs, 6e4));
-    if (isSeed) settle(got);
+    if (isSeed) settle2(got);
     if (!got.text && opts.signal?.aborted) return { cancelled: true };
     if (!got.text) return { note: `${item.url}: ${got.note ?? "nothing readable"}` };
     return {
@@ -18564,7 +18787,7 @@ async function crawlSite(seed, opts = {}) {
     const next = [];
     const rootSeed = section === "/";
     if (sitemap && rootSeed) await takeSitemap(next);
-    for (const page of parents) for (const link of page.links) admit(link, page.depth + 1, next);
+    for (const page of parents) for (const link2 of page.links) admit(link2, page.depth + 1, next);
     if (sitemap && !rootSeed) await takeSitemap(next);
     wave = [...unread, ...leftover, ...next];
   }
@@ -19143,23 +19366,23 @@ var isAddress = (groups) => {
 var RAISED_PAIR = /(?<![\p{L}\p{N}.\u00B7\u2219])(\d+)[\u00B7\u2219](?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))(\d+)(?![\d\u00B7\u2219]|\.\d)/gu;
 var CALCULATED_AFTER = /^\s{0,3}(?:[=+*\u00F7\u2212]|\u00D7(?!\s?10))/;
 var CALCULATED_BEFORE = /(?:[\d)]\s{0,3}[=+\u2212]|[*\u00D7\u00F7])\s{0,3}$/;
-var RANGE_AFTER = /^\s?\u2013\s?\d+[\u00B7\u2219]\d/;
+var RANGE_AFTER = /^\s?(?:[\u2013\u00B1]|to\s)\s?\d{1,9}[\u00B7\u2219]\d/;
+var RANGE_BEFORE = /(?<![\p{L}\p{N}.\u00B7\u2219])\d{1,9}[\u00B7\u2219]\d{1,9}(?:\s?[\u2013\u00B1]|\sto)\s?$/u;
+var INTERVAL_AFTER = /^\s?[([,;]\s?(?:\d\d(?:[.\u00B7]\d)?\s?%\s?)?(?:(?:CI|CrI|UI|PI|IQR|range)[\s,:]{0,2})?\d{1,9}[\u00B7\u2219]\d{1,9}(?:\s?\u2013|\sto\s)\s?\d{1,9}[\u00B7\u2219]\d/;
+var QUANTITY_AFTER = /^\s?(?:[%\u2030\u00B0]|(?:years?|months?|weeks?|days?|hours?|minutes?|seconds?|kg|mg|\u03BCg|\u00B5g|ng|mL|ml|mmol|kPa|mm\s?Hg|million|billion|per)(?![\p{L}\p{N}]))/u;
+var QUANTITY_BEFORE = /(?:[$\u00A3\u20AC]|(?<![\p{L}\p{N}])(?:a?HR|a?OR|RR|SMD|SD|SE|IQR|[Rr]atio|[Rr]isk|[Mm]ean|[Mm]edian)\s?(?:(?:of|was|is)\s|[=:<>\u2264\u2265]\s?)?)$/u;
 function raisedPoints(text) {
   if (!/\d[\u00B7\u2219]\d/.test(text)) return text;
-  let sure = false;
-  const pairs = [];
-  for (const m of text.matchAll(RAISED_PAIR)) {
-    const end = m.index + m[0].length;
-    const after = text.slice(end, end + 12);
-    if (CALCULATED_AFTER.test(after) || CALCULATED_BEFORE.test(text.slice(Math.max(0, m.index - 8), m.index))) continue;
-    const [, whole2, decimals] = m;
-    pairs.push({ point: m.index + whole2.length });
-    sure ||= whole2 === "0" || /^0\d/.test(decimals) || /^\s?%/.test(after) || RANGE_AFTER.test(after);
-  }
-  if (!sure) return text;
   let out = "";
   let from = 0;
-  for (const { point } of pairs) {
+  for (const m of text.matchAll(RAISED_PAIR)) {
+    const [pair, whole2, decimals] = m;
+    const after = text.slice(m.index + pair.length, m.index + pair.length + 60);
+    const before = text.slice(Math.max(0, m.index - 30), m.index);
+    if (CALCULATED_AFTER.test(after) || CALCULATED_BEFORE.test(before)) continue;
+    const said = whole2 === "0" || /^0\d/.test(decimals) || [RANGE_AFTER, INTERVAL_AFTER, QUANTITY_AFTER].some((r) => r.test(after)) || [RANGE_BEFORE, QUANTITY_BEFORE].some((r) => r.test(before));
+    if (!said) continue;
+    const point = m.index + whole2.length;
     out += `${text.slice(from, point)}.`;
     from = point + 1;
   }
@@ -19199,7 +19422,7 @@ function blankTokens(text) {
   return out + text.slice(from);
 }
 function extractNumerals(text, max = Number.POSITIVE_INFINITY) {
-  const cleaned = normalizeNumeralText(blankTokens(unlink(stripInlineCode(text))));
+  const cleaned = normalizeNumeralText(blankTokens(unlink(raisedPoints(stripInlineCode(text)))));
   const out = [];
   for (const m of cleaned.matchAll(/\d[\d,\u00A0\u202F']*(?:\.\d+)?%?/g)) {
     const numeric = normalizeNumeralText(m[0]).replace(/[,\u00A0\u202F'%]/g, "");
@@ -19213,12 +19436,12 @@ function extractNumerals(text, max = Number.POSITIVE_INFINITY) {
 // src/orchestrate.ts
 init_brand();
 init_no_write();
-import { existsSync as existsSync12 } from "fs";
-import { join as join20, resolve as resolve8 } from "path";
+import { existsSync as existsSync13 } from "fs";
+import { join as join21, resolve as resolve9 } from "path";
 
 // src/orchestrate/templates.ts
 init_brand();
-import { join as join19 } from "path";
+import { join as join20 } from "path";
 var WORKFLOW_FORBIDDEN = ["Date.now(", "Math.random(", "new Date("];
 function oneWriterFooter(runAbs, opts = {}) {
   const forbidden = opts.writingCommands?.length ? ` Do not run any engine command that writes (${opts.writingCommands.map((c) => `\`${c}\``).join(", ")}).` : "";
@@ -19229,7 +19452,7 @@ Return ONLY the structured output specified above. Do NOT write, edit, or delete
 
 One sanctioned exception: ${opts.sanctioned}` : ""}
 
-Exception for oversized prose: if a note is too large to return, write ONLY to \`${join19(runAbs, "orchestration", "out")}/<role>-<batch>.md\` \u2014 a file namespaced to you alone \u2014 and return its path.
+Exception for oversized prose: if a note is too large to return, write ONLY to \`${join20(runAbs, "orchestration", "out")}/<role>-<batch>.md\` \u2014 a file namespaced to you alone \u2014 and return its path.
 `;
 }
 var SMALL_WORKLIST = 3;
@@ -19254,13 +19477,13 @@ function assertWorkflowSafe(script, phaseName) {
 }
 var OWN_CONSTANTS = /* @__PURE__ */ new Set(["meta", "RUN", "ENGINE", "WORKLIST", "AGENTS", "BATCHES", "SCHEMA", "contract", "results"]);
 var oneLine = (s) => s.replace(/[\r\n\u2028\u2029]+/g, " ");
-function emitWorkflowScript(phase, emission, runAbs, engineAbs, smallWorklist, constants4 = {}) {
+function emitWorkflowScript(phase, emission, runAbs, engineAbs, smallWorklist, constants5 = {}) {
   const cli = brand().cli;
-  const scriptPath = join19(runAbs, "orchestration", `${phase.name}.workflow.mjs`);
+  const scriptPath = join20(runAbs, "orchestration", `${phase.name}.workflow.mjs`);
   const meta = { name: `${cli}-${phase.name}`, description: emission.description(phase.items), phases: [{ title: emission.title }] };
   const batches = phaseBatches(phase, emission, smallWorklist);
   const hint = emission.applyHint(runAbs, engineAbs, phase);
-  for (const name of Object.keys(constants4)) {
+  for (const name of Object.keys(constants5)) {
     if (!/^[A-Za-z_$][\w$]*$/.test(name) || OWN_CONSTANTS.has(name)) {
       throw new Error(
         `workflow script for phase "${phase.name}": "${name}" is not a usable constant name \u2014 an identifier, other than ${[...OWN_CONSTANTS].join(", ")}.`
@@ -19274,7 +19497,7 @@ function emitWorkflowScript(phase, emission, runAbs, engineAbs, smallWorklist, c
     `// Workflow tool for a one-call parallel fan-out:`,
     `// Workflow({ scriptPath: ${JSON.stringify(scriptPath)} }).`,
     `// Any other host: dispatch one subagent per batch with`,
-    `// ${oneLine(join19(runAbs, "orchestration", "agents", `${emission.role}.md`))}, or follow RUNBOOK.md alone.`,
+    `// ${oneLine(join20(runAbs, "orchestration", "agents", `${emission.role}.md`))}, or follow RUNBOOK.md alone.`,
     `//`,
     `// Emitted by \`${cli} orchestrate\` from the CURRENT worklist. The worklist is the`,
     `// source of truth: if it changes, re-run \`${cli} orchestrate --phase ${oneLine(phase.name)}\``,
@@ -19292,7 +19515,7 @@ function emitWorkflowScript(phase, emission, runAbs, engineAbs, smallWorklist, c
     // read from disk by the subagent. A judge panel is the case that needs it:
     // each judge is handed the decision and its cited evidence verbatim,
     // precisely so it never has to open the run folder it is judging.
-    ...Object.entries(constants4).map(([name, value]) => `const ${name} = ${JSON.stringify(value)}`),
+    ...Object.entries(constants5).map(([name, value]) => `const ${name} = ${JSON.stringify(value)}`),
     ``,
     `function contract(role, extra) {`,
     `  return 'Read and follow the dispatch contract at ' + AGENTS + '/' + role + '.md VERBATIM.\\n'`,
@@ -19353,7 +19576,7 @@ function runbookMd(phases, defs, runAbs, engineAbs, cli, preamble = [], smallWor
         `Sequentially instead: play \`agents/${emission.role}.md\` yourself over ${shq(ph.ids.join(","))}.`,
         ``,
         `Optional \u2014 Claude Code: launch \`${ph.name}.workflow.mjs\` (emitted unless \`--eco\`) with the`,
-        `Workflow tool for one-call parallel fan-out \u2014 \`Workflow({ scriptPath: "${join19(runAbs, "orchestration", `${ph.name}.workflow.mjs`)}" })\`.`,
+        `Workflow tool for one-call parallel fan-out \u2014 \`Workflow({ scriptPath: "${join20(runAbs, "orchestration", `${ph.name}.workflow.mjs`)}" })\`.`,
         ``,
         `Then fold, as the sole writer:`,
         ``,
@@ -19369,9 +19592,9 @@ function runbookMd(phases, defs, runAbs, engineAbs, cli, preamble = [], smallWor
 // src/orchestrate.ts
 var BATCH_SIZE = 8;
 function listPhases(runDir, engineAbs, defs) {
-  const run = resolve8(runDir);
+  const run = resolve9(runDir);
   return defs.map((def) => {
-    const worklist = join20(run, def.worklist);
+    const worklist = join21(run, def.worklist);
     const parsed2 = readJsonSafe(worklist);
     const ids = def.ids(parsed2, run, engineAbs);
     const ready = ids !== void 0;
@@ -19388,8 +19611,8 @@ function listPhases(runDir, engineAbs, defs) {
   });
 }
 function orchestrateRun(runDir, engineAbs, defs, contracts, opts = {}) {
-  const run = resolve8(runDir);
-  if (!existsSync12(run)) {
+  const run = resolve9(runDir);
+  if (!existsSync13(run)) {
     return { exitCode: 2, written: [], notices: [], errors: [`run dir not found: ${run}`], phases: [] };
   }
   const phases = listPhases(run, engineAbs, defs);
@@ -19418,14 +19641,14 @@ function orchestrateRun(runDir, engineAbs, defs, contracts, opts = {}) {
     }
     selected = [ph];
   }
-  const orchDir = join20(run, "orchestration");
-  const agentsDir = join20(orchDir, "agents");
-  ensureDir(join20(orchDir, "out"));
+  const orchDir = join21(run, "orchestration");
+  const agentsDir = join21(orchDir, "agents");
+  ensureDir(join21(orchDir, "out"));
   ensureDir(agentsDir);
   const written = [];
   const notices = [];
   for (const [name, content] of Object.entries(contracts(run, engineAbs, phases))) {
-    written.push(writeArtifact(join20(agentsDir, `${name}.md`), content));
+    written.push(writeArtifact(join21(agentsDir, `${name}.md`), content));
   }
   if (!opts.eco) {
     for (const ph of selected) {
@@ -19439,10 +19662,10 @@ function orchestrateRun(runDir, engineAbs, defs, contracts, opts = {}) {
       if (ph.items <= floor) {
         notices.push(`phase "${ph.name}": only ${ph.items} item(s) \u2014 the sequential --eco path is equivalent and cheaper.`);
       }
-      written.push(writeArtifact(join20(orchDir, `${ph.name}.workflow.mjs`), emitWorkflowScript(ph, def, run, engineAbs, small, opts.constants)));
+      written.push(writeArtifact(join21(orchDir, `${ph.name}.workflow.mjs`), emitWorkflowScript(ph, def, run, engineAbs, small, opts.constants)));
     }
   }
-  written.push(writeArtifact(join20(orchDir, "RUNBOOK.md"), runbookMd(phases, defs, run, engineAbs, brand().cli, opts.runbookPreamble, small)));
+  written.push(writeArtifact(join21(orchDir, "RUNBOOK.md"), runbookMd(phases, defs, run, engineAbs, brand().cli, opts.runbookPreamble, small)));
   return { exitCode: 0, written, notices, errors: [], phases };
 }
 
@@ -19544,29 +19767,30 @@ function isOriginAllowed(origin, allowed = []) {
 
 // src/mcp/server.ts
 init_brand();
+init_redact();
 
 // src/mcp/resources.ts
 init_brand();
-import { existsSync as existsSync13, readdirSync as readdirSync9, readFileSync as readFileSync15, realpathSync as realpathSync3, statSync as statSync10 } from "fs";
-import { basename as basename6, dirname as dirname4, join as join21, relative, resolve as resolve9, sep as sep3 } from "path";
+import { existsSync as existsSync14, readdirSync as readdirSync10, readFileSync as readFileSync15, realpathSync as realpathSync4, statSync as statSync10 } from "fs";
+import { basename as basename8, dirname as dirname5, join as join22, relative, resolve as resolve10, sep as sep3 } from "path";
 import { fileURLToPath } from "url";
 var skillName = () => brand().name;
 var URI_SCHEME = "skill://";
 function resolveSkillRoot(moduleDir) {
-  const here = moduleDir ?? dirname4(fileURLToPath(import.meta.url));
+  const here = moduleDir ?? dirname5(fileURLToPath(import.meta.url));
   const name = brand().name;
-  const candidates2 = [resolve9(here, ".."), resolve9(here, "..", "skills", name), resolve9(here, "..", "..", "skills", name)];
-  return candidates2.find((dir) => existsSync13(join21(dir, "SKILL.md")));
+  const candidates2 = [resolve10(here, ".."), resolve10(here, "..", "skills", name), resolve10(here, "..", "..", "skills", name)];
+  return candidates2.find((dir) => existsSync14(join22(dir, "SKILL.md")));
 }
 function listResources(moduleDir) {
   const root = resolveSkillRoot(moduleDir);
   if (!root) return [];
   const out = [describe(root, "SKILL.md", `${skillName()}: the skill`)];
-  const refDir = join21(root, "references");
-  if (!existsSync13(refDir)) return out;
-  for (const file of readdirSync9(refDir).sort()) {
+  const refDir = join22(root, "references");
+  if (!existsSync14(refDir)) return out;
+  for (const file of readdirSync10(refDir).sort()) {
     if (!file.endsWith(".md")) continue;
-    out.push(describe(root, join21("references", file), `${skillName()} reference: ${basename6(file, ".md")}`));
+    out.push(describe(root, join22("references", file), `${skillName()} reference: ${basename8(file, ".md")}`));
   }
   return out;
 }
@@ -19578,15 +19802,15 @@ function readResource(uri, moduleDir) {
   if (!root) throw new ResourceError("no skill payload found next to this build \u2014 nothing to read");
   const rel = uri.slice(URI_SCHEME.length);
   if (!rel) throw new ResourceError("empty resource path");
-  const target = resolve9(root, rel);
+  const target = resolve10(root, rel);
   const served = relative(root, target).split(sep3).join("/");
   if (served !== "SKILL.md" && !/^references\/[^/]+\.md$/.test(served)) {
     throw new ResourceError(`not a resource this server serves: ${uri} (resources/list names them)`);
   }
-  const rootReal = realpathSync3(root);
+  const rootReal = realpathSync4(root);
   let targetReal;
   try {
-    targetReal = realpathSync3(target);
+    targetReal = realpathSync4(target);
   } catch {
     throw new ResourceError(`no such resource: ${uri}`);
   }
@@ -19605,7 +19829,7 @@ function describe(root, rel, fallbackTitle) {
     title: fallbackTitle,
     mimeType: "text/markdown"
   };
-  const summary = firstProse(join21(root, rel));
+  const summary = firstProse(join22(root, rel));
   if (summary) decl.description = summary;
   return decl;
 }
@@ -19822,7 +20046,7 @@ function createServer(adapter, opts = {}) {
         return;
       }
       if (e instanceof ToolError) {
-        reply({ result: { content: [{ type: "text", text: e.message }], isError: true } });
+        reply({ result: { content: [{ type: "text", text: redactUrls(e.message) }], isError: true } });
         return;
       }
       reply({ error: { code: ERR_INTERNAL, message: errMessage(e) } });
@@ -19863,11 +20087,11 @@ function toolSlots(max = MAX_IN_FLIGHT) {
   const waiting = [];
   return {
     acquire(signal) {
-      return new Promise((resolve10) => {
+      return new Promise((resolve11) => {
         const take = () => {
           active2++;
           let given = false;
-          resolve10(() => {
+          resolve11(() => {
             if (given) return;
             given = true;
             active2--;
@@ -19875,11 +20099,11 @@ function toolSlots(max = MAX_IN_FLIGHT) {
           });
         };
         if (active2 < max) return take();
-        if (signal?.aborted) return resolve10(void 0);
+        if (signal?.aborted) return resolve11(void 0);
         const leave = () => {
           const at = waiting.indexOf(wake);
           if (at >= 0) waiting.splice(at, 1);
-          resolve10(void 0);
+          resolve11(void 0);
         };
         const wake = () => {
           signal?.removeEventListener("abort", leave);
@@ -19999,7 +20223,7 @@ function reportInternal(send) {
 
 // src/mcp/http.ts
 init_brand();
-import { createHash as createHash6, timingSafeEqual } from "crypto";
+import { createHash as createHash7, timingSafeEqual } from "crypto";
 var MCP_PATH = "/mcp";
 var MAX_BODY_BYTES2 = 4 * 1024 * 1024;
 var REQUEST_TIMEOUT_MS2 = 6e4;
@@ -20026,14 +20250,14 @@ async function startHttpServer(adapter, opts = {}) {
   server.requestTimeout = REQUEST_TIMEOUT_MS2;
   server.headersTimeout = 6e4;
   server.keepAliveTimeout = 12e4;
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     server.once("error", reject);
     server.listen(opts.port ?? 0, bind, () => {
       server.removeListener("error", reject);
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : opts.port ?? 0;
       const host = bind.includes(":") ? `[${bind}]` : bind;
-      resolve10({
+      resolve11({
         server,
         port,
         url: `http://${host}:${port}${MCP_PATH}`,
@@ -20173,7 +20397,7 @@ data: ${JSON.stringify(m)}
 function bearerMatches(sent, token) {
   const m = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(sent ?? "");
   if (!m) return false;
-  const digest = (s) => createHash6("sha256").update(s).digest();
+  const digest = (s) => createHash7("sha256").update(s).digest();
   return timingSafeEqual(digest(m[1]), digest(token));
 }
 function header(req, name) {
@@ -20195,7 +20419,7 @@ function sendJson(res, status, body, origin, extra = {}) {
 }
 var DRAIN_LIMIT = MAX_BODY_BYTES2 * 8;
 function readBody(req) {
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     const chunks = [];
     let size = 0;
     let over = false;
@@ -20219,7 +20443,7 @@ function readBody(req) {
     });
     req.on("end", () => {
       if (over) reject(new Error("too large"));
-      else resolve10(Buffer.concat(chunks).toString("utf8"));
+      else resolve11(Buffer.concat(chunks).toString("utf8"));
     });
     req.on("error", reject);
     req.on("aborted", () => reject(new Error("client aborted the request")));

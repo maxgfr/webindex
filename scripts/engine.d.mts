@@ -632,6 +632,12 @@ interface VideoRunMeta extends VideoMeta {
     track?: string;
     /** The language the caller asked for, when it asked. */
     lang?: string;
+    /**
+     * Which page was asked for, as a hash (see pageHash): `webpageUrl` may be
+     * masked, and two pages then look alike. Absent for a file, and from the runs
+     * of earlier versions.
+     */
+    pageHash?: string;
     /** The file on this machine the run was read from (see fetchLocalRun); absent for a URL. */
     file?: string;
     fetchedAt: string;
@@ -658,11 +664,13 @@ type VideoRunResult = {
         segments: number;
     };
 };
-/** A run already on disk: its metadata and segments, or undefined when either is missing or unreadable. */
-declare function readVideoRun(dir: string): {
+/** What a run holds: its metadata and its segments. */
+interface VideoRun {
     meta: VideoRunMeta;
     segments: VideoSegment[];
-} | undefined;
+}
+/** A run already on disk: its metadata and segments, or undefined when either is missing or unreadable. */
+declare function readVideoRun(dir: string): VideoRun | undefined;
 /**
  * Read a video into `<root>/<key>/` — the YouTube id, else `<site>-<id>` —
  * or reuse the run already there —
@@ -670,8 +678,8 @@ declare function readVideoRun(dir: string): {
  * Never throws: a video with no transcript, or a run that cannot be written,
  * comes back as a reason.
  *
- * meta.json is written last, so a run cut short is never taken for a whole
- * one. Under NO_WRITE nothing is written, and nothing is collected either —
+ * The run is replaced whole, so one cut short is never taken for a whole one,
+ * nor for a part of the one before it. Under NO_WRITE nothing is written, and nothing is collected either —
  * the transcript comes back in `markdown`: a long-lived MCP server would
  * otherwise keep every transcript it ever read in memory.
  *
@@ -804,7 +812,7 @@ declare function localIdentity(path: string): {
  * (`<PREFIX>_VIDEO_ENGINES`, `<PREFIX>_WHISPER_MAX=0`): then no command runs.
  * Never throws.
  *
- * meta.json is written last and records the file (`file`), so localFileOf
+ * meta.json records the file (`file`), so localFileOf
  * finds it again for frames. Under NO_WRITE the transcript comes back in
  * `markdown` and nothing is written. A refresh that fails leaves the run there
  * was, and says so (see fetchVideoRun).
@@ -1578,6 +1586,12 @@ interface ProvidedBy {
     relayed?: boolean;
     /** The address the text was brought for: storeHostPage files it under that one only. */
     url?: string;
+    /**
+     * What was taken of the markup it brought: the article, or the whole page
+     * (`fullPage`). Absent for a text that came as text, kept as it was. A stored
+     * article answers no request for the whole page.
+     */
+    extracted?: "article" | "page";
 }
 interface HostPageOptions {
     format?: "text" | "markdown";
@@ -4646,7 +4660,8 @@ declare function cachedFetchAndExtract(url: string, opts?: {
  * Keep a host's text (readHostPage) where a fetched page is kept: later reads of
  * the URL through the cache get it, marked `provided`, for the TTL. It is filed
  * apart from this engine's own reads, so it never replaces one, and any later
- * successful read is preferred to it once it is newer. False when nothing was
+ * successful read is preferred to it once it is newer. The article of a page is
+ * kept apart from the whole of it (see ProvidedBy). False when nothing was
  * stored: no text, not a host's text, a check, a sign-in form or an error in the
  * page's place, one brought for another address than
  * `url` (or where its tool ended), or a cache this run may not write.
