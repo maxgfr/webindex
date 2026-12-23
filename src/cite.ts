@@ -674,10 +674,12 @@ const isAddress = (groups: string): boolean => {
 
 // The decimal point of the Lancet and of older British print, "0·94". The same
 // sign multiplies ("6 = 2·3"), joins the parts of a formula ("CuSO4·5H2O") and
-// writes a power ("2·10⁵"), so a pair is read as a decimal only where it can be
-// nothing else: it starts with a zero, its second half does ("1·02"), a percent
-// sign follows, or it ends a range ("1·12–1·60"). A text that writes one such
-// pair writes its decimals that way, and the others are read alike.
+// writes a power ("2·10⁵"), so each pair is read as a decimal only on what
+// stands in it or right beside it, never on how another pair of the text is
+// written: it starts with a zero, or its second half does ("1·02"); it is a side
+// of a range or of a margin ("1·12–1·60", "12·3 ± 1·4"), or the estimate before
+// one ("3·5 (95% CI 2·1–4·8)"); or it carries what only a quantity does: a
+// percent sign, a currency, a unit of time or mass, the name of a statistic.
 //
 // Never one of three factors ("3·5·7"), nor digits that end a word or a formula,
 // nor a side of a calculation, which a sign ("−0·94") or a power of ten
@@ -686,24 +688,31 @@ const RAISED_PAIR =
   /(?<![\p{L}\p{N}.\u00B7\u2219])(\d+)[\u00B7\u2219](?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))(\d+)(?![\d\u00B7\u2219]|\.\d)/gu;
 const CALCULATED_AFTER = /^\s{0,3}(?:[=+*\u00F7\u2212]|\u00D7(?!\s?10))/;
 const CALCULATED_BEFORE = /(?:[\d)]\s{0,3}[=+\u2212]|[*\u00D7\u00F7])\s{0,3}$/;
-const RANGE_AFTER = /^\s?\u2013\s?\d+[\u00B7\u2219]\d/;
+const RANGE_AFTER = /^\s?(?:[\u2013\u00B1]|to\s)\s?\d{1,9}[\u00B7\u2219]\d/;
+const RANGE_BEFORE = /(?<![\p{L}\p{N}.\u00B7\u2219])\d{1,9}[\u00B7\u2219]\d{1,9}(?:\s?[\u2013\u00B1]|\sto)\s?$/u;
+const INTERVAL_AFTER =
+  /^\s?[([,;]\s?(?:\d\d(?:[.\u00B7]\d)?\s?%\s?)?(?:(?:CI|CrI|UI|PI|IQR|range)[\s,:]{0,2})?\d{1,9}[\u00B7\u2219]\d{1,9}(?:\s?\u2013|\sto\s)\s?\d{1,9}[\u00B7\u2219]\d/;
+const QUANTITY_AFTER =
+  /^\s?(?:[%\u2030\u00B0]|(?:years?|months?|weeks?|days?|hours?|minutes?|seconds?|kg|mg|\u03BCg|\u00B5g|ng|mL|ml|mmol|kPa|mm\s?Hg|million|billion|per)(?![\p{L}\p{N}]))/u;
+const QUANTITY_BEFORE =
+  /(?:[$\u00A3\u20AC]|(?<![\p{L}\p{N}])(?:a?HR|a?OR|RR|SMD|SD|SE|IQR|[Rr]atio|[Rr]isk|[Mm]ean|[Mm]edian)\s?(?:(?:of|was|is)\s|[=:<>\u2264\u2265]\s?)?)$/u;
 
 function raisedPoints(text: string): string {
   if (!/\d[\u00B7\u2219]\d/.test(text)) return text;
-  let sure = false;
-  const pairs: { point: number }[] = [];
-  for (const m of text.matchAll(RAISED_PAIR)) {
-    const end = m.index + m[0].length;
-    const after = text.slice(end, end + 12);
-    if (CALCULATED_AFTER.test(after) || CALCULATED_BEFORE.test(text.slice(Math.max(0, m.index - 8), m.index))) continue;
-    const [, whole, decimals] = m as unknown as [string, string, string];
-    pairs.push({ point: m.index + whole.length });
-    sure ||= whole === "0" || /^0\d/.test(decimals) || /^\s?%/.test(after) || RANGE_AFTER.test(after);
-  }
-  if (!sure) return text;
   let out = "";
   let from = 0;
-  for (const { point } of pairs) {
+  for (const m of text.matchAll(RAISED_PAIR)) {
+    const [pair, whole, decimals] = m as unknown as [string, string, string];
+    const after = text.slice(m.index + pair.length, m.index + pair.length + 60);
+    const before = text.slice(Math.max(0, m.index - 30), m.index);
+    if (CALCULATED_AFTER.test(after) || CALCULATED_BEFORE.test(before)) continue;
+    const said =
+      whole === "0" ||
+      /^0\d/.test(decimals) ||
+      [RANGE_AFTER, INTERVAL_AFTER, QUANTITY_AFTER].some((r) => r.test(after)) ||
+      [RANGE_BEFORE, QUANTITY_BEFORE].some((r) => r.test(before));
+    if (!said) continue;
+    const point = m.index + whole.length;
     out += `${text.slice(from, point)}.`;
     from = point + 1;
   }
@@ -764,7 +773,8 @@ export function extractNumerals(text: string, max = Number.POSITIVE_INFINITY): s
   // Normalise BEFORE matching, not after: the token pattern below never allowed
   // a plain space, so "1 000 requests" used to match as "1" (dropped as a single
   // digit) and "000" — the figure vanished and a phantom took its place.
-  const cleaned = normalizeNumeralText(blankTokens(unlink(stripInlineCode(text))));
+  // Raised points before the brackets go: "3·5 [2·1–4·8]" is known by what is in them.
+  const cleaned = normalizeNumeralText(blankTokens(unlink(raisedPoints(stripInlineCode(text)))));
   const out: string[] = [];
   for (const m of cleaned.matchAll(/\d[\d,\u00A0\u202F']*(?:\.\d+)?%?/g)) {
     const numeric = normalizeNumeralText(m[0] as string).replace(/[,\u00A0\u202F'%]/g, "");

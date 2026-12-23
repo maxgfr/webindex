@@ -564,6 +564,17 @@ describe("figures as other scripts and countries write them", () => {
     expect(extractNumerals("12·3% of patients")).toEqual(["12.3"]);
   });
 
+  it("decides each raised dot on what stands beside it, not on the rest of the text", () => {
+    expect(extractNumerals("The product of 12·34 is 408. The rate is 0·8%.")).toEqual(["12", "34", "408", "0.8"]);
+    expect(extractNumerals("A grid of 12·16 cells covers 0·94 of it, or 12·3%.")).toEqual(["12", "16", "0.94", "12.3"]);
+    // What says so right beside it: a side of a range or a margin, an interval after it, a unit, a currency, a statistic's name.
+    expect(extractNumerals("from 21·12 to 48·15")).toEqual(["21.12", "48.15"]);
+    expect(extractNumerals("63·4 ± 11·2")).toEqual(["63.4", "11.2"]);
+    // A bracket holds no figure of the claim (it may be a citation), and still says what the one before it is.
+    expect(extractNumerals("13·5 [12·1 to 14·8], 23·5, 95% CI 22·1–24·8")).toEqual(["13.5", "23.5", "95", "22.1", "24.8"]);
+    expect(extractNumerals("aged 63·4 years, 12·5 mg, £13·50, median of 14·2, 15·5 per 1000")).toEqual(["63.4", "12.5", "13.50", "14.2", "15.5", "1000"]);
+  });
+
   it("does not ground a figure on a formula, nor lose one a formula holds", () => {
     const held = (claim: string, source: string) => extractNumerals(claim).every((n) => extractNumerals(source).includes(n));
     expect(held("The hazard ratio was 4.5", "Blue vitriol is CuSO4·5H2O")).toBe(false);
