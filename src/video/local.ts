@@ -5,10 +5,9 @@ import { pathToFileURL } from "node:url";
 import { envInt, envName } from "../brand.js";
 import { isNoWrite } from "../no-write.js";
 import { extractFrames, type FrameEffort, type FramesResult } from "./frames.js";
-import { restoreRun } from "./generation.js";
 import { assessTranscript, enabledTranscribers, everyRungOff, videoDeps, type VideoDeps, type VideoTranscript } from "./ladder.js";
 import { transcriptMarkdown } from "./markdown.js";
-import { readVideoRun, servesLang, type VideoRunMeta, type VideoRunResult, withOlderRun, writeRun } from "./run.js";
+import { readKept, readVideoRun, servesLang, type VideoRunMeta, type VideoRunResult, withOlderRun, writeRun } from "./run.js";
 import { mergeSegments, parseVtt, type VideoSegment } from "./vtt.js";
 import { DEFAULT_TIMEOUT_MS, PYAV_PIN, whisperEnv, whisperLanguage, whisperModel, whisperOff, whisperSegments } from "./whisper.js";
 import { type VideoChapter, type VideoMeta, type VideoRunner, withTempDir } from "./ytdlp.js";
@@ -214,9 +213,8 @@ async function readLocalRun(file: string, root: string, opts: LocalRunOptions): 
   const dir = join(root, key);
   const transcriptPath = join(dir, "TRANSCRIPT.md");
   if (!opts.refresh) {
-    await restoreRun(dir).catch(() => {});
-    const kept = readVideoRun(dir);
-    if (kept && existsSync(transcriptPath) && servesLang(kept.meta, opts.lang))
+    const kept = readKept(dir);
+    if (kept && servesLang(kept.meta, opts.lang))
       return { ok: true, id: key, dir, transcript: transcriptPath, reused: true, meta: kept.meta, segments: kept.segments.length };
   }
   // What may read the file, settled before anything runs on it.
@@ -271,7 +269,7 @@ async function readLocalRun(file: string, root: string, opts: LocalRunOptions): 
   const done = { ok: true as const, id: key, dir, transcript: transcriptPath, reused: false, meta: runMeta, segments: segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    await writeRun(dir, segments, markdown, runMeta);
+    writeRun(dir, segments, markdown, runMeta);
   } catch (e) {
     return { ok: false, id: key, reason: `cannot write the run in ${dir}: ${(e as Error).message}` };
   }

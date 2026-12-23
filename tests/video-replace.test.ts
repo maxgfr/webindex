@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -10,37 +9,43 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  extractFrames,
-  fetchVideoRun,
-  listVideoRuns,
-  readVideoRun,
-  resetVideoLadderCache,
-  searchVideoRuns,
-  setVideoDeps,
-  type VideoRunner,
-} from "../src/video.js";
+import { resetNoWrite, setNoWrite } from "../src/no-write.js";
+import { extractFrames, fetchVideoRun, readVideoRun, resetVideoLadderCache, searchVideoRuns, setVideoDeps, type VideoRunner } from "../src/video.js";
+import { writeRun } from "../src/video/run.js";
 
 // A run is replaced whole. Every step of a replacement that changes the disk
 // in `disk.root` goes through here, and past `disk.left` of them none does:
-// what a process killed at that instant leaves.
-const disk = vi.hoisted(() => ({ root: "", left: Number.POSITIVE_INFINITY, steps: 0 }));
+// what a process killed at that instant leaves. `disk.meanwhile` is what
+// happens elsewhere just before a step, or before a transcript is opened.
+type Elsewhere = ((step: number | "TRANSCRIPT.md") => void) | undefined;
+const disk = vi.hoisted(() => ({ root: "", left: Number.POSITIVE_INFINITY, steps: 0, meanwhile: undefined as Elsewhere }));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
+  const elsewhere = (step: number | "TRANSCRIPT.md") => {
+    const happens = disk.meanwhile;
+    disk.meanwhile = undefined;
+    happens?.(step);
+    disk.meanwhile ??= happens;
+  };
   const change = <A extends unknown[], R>(f: (...args: A) => R) =>
     function step(...args: A): R {
       if (!args.some((a) => typeof a === "string" && a.startsWith(disk.root))) return f(...args);
       if (disk.left-- <= 0) throw new Error("killed");
-      disk.steps++;
+      elsewhere(disk.steps++);
       return f(...args);
     };
   return {
     ...fs,
+    readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+      if (String(args[0]).endsWith("TRANSCRIPT.md")) elsewhere("TRANSCRIPT.md");
+      return fs.readFileSync(...args);
+    }) as typeof fs.readFileSync,
     writeFileSync: change(fs.writeFileSync),
     renameSync: change(fs.renameSync),
     rmSync: change(fs.rmSync),
@@ -55,7 +60,7 @@ vi.mock("node:fs", async (original) => {
 });
 
 const ZOO = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
-const WORDS: Record<string, string> = { en: "hello elephants over there", fr: "bonjour les elephants" };
+const WORDS: Record<string, string> = { en: "hello elephants over there", fr: "bonjour les elephants", de: "hallo elephants" };
 const ok = (stdout = "", stderr = "") => ({ ok: true, status: 0, stdout, stderr });
 /** The times of the pictures ffmpeg finds, and what happens elsewhere while it looks. */
 let shown: number[];
@@ -85,7 +90,7 @@ const run: VideoRunner = async (cmd, args) => {
 };
 
 let root: string;
-const alive = () => Object.assign(disk, { left: Number.POSITIVE_INFINITY, steps: 0 });
+const alive = () => Object.assign(disk, { left: Number.POSITIVE_INFINITY, steps: 0, meanwhile: undefined });
 beforeEach(() => {
   alive();
   root = realpathSync(mkdtempSync(join(tmpdir(), "video-replace-")));
@@ -96,6 +101,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   alive();
+  resetNoWrite();
   setVideoDeps();
   resetVideoLadderCache();
   rmSync(root, { recursive: true, force: true });
@@ -106,9 +112,8 @@ const read = async (lang: string) => {
   if (!r.ok) throw new Error(r.reason);
   return r;
 };
-/** A pid that was a process of this machine, and is none any more. */
-const gonePid = () => String(spawnSync(process.execPath, ["-e", ""]).pid);
-const place = (dir: string) => join(dirname(dir), ".replaced", basename(dir));
+/** A German reading of the same video, written by somebody else. */
+const german = (dir: string) => writeRun(dir, [{ start: 1, end: 5, text: WORDS.de! }], `[00:01] ${WORDS.de}\n`, { ...readVideoRun(dir)!.meta, track: "de" });
 /** The language each part of the run is in, as one word when they agree. */
 const languages = (dir: string): string => {
   const kept = readVideoRun(dir);
@@ -136,11 +141,17 @@ describe("replacing a run", () => {
       disk.left = n;
       await fetchVideoRun(ZOO, root, { lang: "fr", refresh: true }).catch(() => {});
       alive();
-      // The process that held the lock is gone.
-      if (existsSync(join(place(dir), "lock"))) writeFileSync(join(place(dir), "lock"), gonePid());
-      const found = languages(dir);
+      // Something is saved in the folder of the run before anybody opens it again.
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "later.txt"), "later");
+      // Read by one that may write nothing, then by one that may.
+      setNoWrite(true);
+      const found = readVideoRun(dir)?.meta.track;
       expect(["en", "fr"], `killed at step ${n + 1} of ${steps}`).toContain(found);
-      seen.push(found);
+      expect(readVideoRun(dir)!.segments[0]!.text).toContain(WORDS[found!]);
+      setNoWrite(false);
+      expect(languages(dir)).toBe(found);
+      seen.push(found!);
       // Searched meanwhile, then used and refreshed by the next process.
       expect(searchVideoRuns(root, "elephants"), `step ${n + 1}`).toHaveLength(1);
       expect(await fetchVideoRun(ZOO, root)).toMatchObject({ ok: true, reused: true, dir });
@@ -148,39 +159,79 @@ describe("replacing a run", () => {
       await read("fr");
       expect(languages(dir)).toBe("fr");
       expect(readFileSync(join(dir, "notes.txt"), "utf8")).toBe("mine");
+      expect(readFileSync(join(dir, "later.txt"), "utf8")).toBe("later");
       expect(readdirSync(root)).toEqual([basename(dir)]);
     }
     expect(new Set(seen)).toEqual(new Set(["en", "fr"]));
   }, 60_000);
 
-  it("is read whole between the two renames, by a reader that may write nothing", async () => {
-    const { dir } = await read("en");
-    mkdirSync(place(dir), { recursive: true });
-    renameSync(dir, join(place(dir), "old"));
-    expect(languages(dir)).toBe("en");
-    expect(listVideoRuns(root).map((r) => r.dir)).toEqual([dir]);
-    expect(existsSync(dir)).toBe(false);
-  });
-
-  it("waits for a process that is replacing it, and not for one that is gone", async () => {
-    const { dir } = await read("en");
-    const lock = join(place(dir), "lock");
-    mkdirSync(place(dir), { recursive: true });
-    writeFileSync(lock, String(process.pid));
-    let done = false;
-    const refresh = read("fr").then(() => {
-      done = true;
-    });
-    await new Promise((r) => setTimeout(r, 150));
-    expect(done).toBe(false);
-    expect(languages(dir)).toBe("en");
-    rmSync(lock);
-    await refresh;
-    expect(languages(dir)).toBe("fr");
-    mkdirSync(place(dir), { recursive: true });
-    writeFileSync(lock, gonePid());
+  /** Refresh in French, once per step of it, with `happens` just before that step. */
+  const atEachStep = async (happens: (dir: string) => void, then: (dir: string, r: Awaited<ReturnType<typeof fetchVideoRun>>) => void) => {
     await read("en");
-    expect(languages(dir)).toBe("en");
+    alive();
+    await read("fr");
+    const steps = disk.steps;
+    for (let n = 0; n < steps; n++) {
+      alive();
+      rmSync(root, { recursive: true, force: true });
+      mkdirSync(root);
+      const { dir } = await read("en");
+      writeFileSync(join(dir, "notes.txt"), "mine");
+      alive();
+      let done = false;
+      disk.meanwhile = (step) => {
+        if (step !== n || done) return;
+        done = true;
+        happens(dir);
+      };
+      const r = await fetchVideoRun(ZOO, root, { lang: "fr", refresh: true });
+      alive();
+      expect(done).toBe(true);
+      then(dir, r);
+      expect(readdirSync(dir).sort()).toEqual(["TRANSCRIPT.md", "meta.json", "notes.txt", "segments.json"]);
+      expect(readdirSync(root)).toEqual([basename(dir)]);
+    }
+  };
+
+  it("keeps what is saved in the folder of the run at any instant of a refresh", async () => {
+    await atEachStep(
+      (dir) => {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "notes.tmp"), "edited");
+        renameSync(join(dir, "notes.tmp"), join(dir, "notes.txt"));
+      },
+      (dir) => {
+        expect(languages(dir)).toBe("fr");
+        expect(readFileSync(join(dir, "notes.txt"), "utf8")).toBe("edited");
+      },
+    );
+  }, 60_000);
+
+  it("lets two processes replace it at once, at any instant of one another", async () => {
+    await atEachStep(german, (dir, r) => {
+      expect(r).toMatchObject({ ok: true });
+      expect(["fr", "de"]).toContain(languages(dir));
+      expect(readFileSync(join(dir, "notes.txt"), "utf8")).toBe("mine");
+    });
+  }, 60_000);
+
+  it("stops a writer that slept so long that another took it for dead", async () => {
+    const { dir } = await read("en");
+    alive();
+    let slept = false;
+    disk.meanwhile = () => {
+      const own = readdirSync(dir).find((n) => n.startsWith(".next-"));
+      if (!own || !existsSync(join(dir, own, "meta.json")) || slept) return;
+      slept = true;
+      utimesSync(join(dir, own), 1, 1);
+      german(dir);
+    };
+    expect(await fetchVideoRun(ZOO, root, { lang: "fr", refresh: true })).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("took this one for dead"),
+    });
+    expect(languages(dir)).toBe("de");
+    expect(readdirSync(dir).sort()).toEqual(["TRANSCRIPT.md", "meta.json", "segments.json"]);
   });
 
   it.skipIf(process.platform === "win32")("keeps whatever else the folder holds, links and private subfolders included", async () => {
@@ -236,7 +287,6 @@ describe("replacing a run", () => {
       disk.left = n;
       await extractFrames(dir).catch(() => {});
       alive();
-      if (existsSync(join(place(dir), "lock"))) writeFileSync(join(place(dir), "lock"), gonePid());
       // Used again by the next process, which finds the run where it was.
       expect(await fetchVideoRun(ZOO, root)).toMatchObject({ ok: true, reused: true, dir });
       const found = times(dir);

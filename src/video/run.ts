@@ -1,11 +1,11 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { env, envName, userTmpDir } from "../brand.js";
 import { isNoWrite } from "../no-write.js";
 import { openPrivateTmpDir } from "../private-dir.js";
 import { redactUrls } from "../redact.js";
 import { bm25Score, buildBm25Index, type Bm25Doc } from "../rank.js";
-import { readWhole, replaceRun, restoreRun, setAside } from "./generation.js";
+import { type RunFile, readWhole, replaceRun } from "./generation.js";
 import { transcribeVideo, videoDeps, type VideoLadderOptions, type VideoTranscriberId, type VideoTranscript } from "./ladder.js";
 import { formatStamp, transcriptMarkdown } from "./markdown.js";
 import { pageHash, videoSource, videoUrlAt } from "./url.js";
@@ -88,9 +88,17 @@ export function servesLang(meta: VideoRunMeta, lang: string | undefined): boolea
   return read !== undefined && baseLang(read) === baseLang(lang);
 }
 
+const parsed = <T>(json: string | undefined): T | undefined => {
+  try {
+    return json === undefined ? undefined : (JSON.parse(json) as T);
+  } catch {
+    return undefined;
+  }
+};
+
 const readJson = <T>(path: string): T | undefined => {
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as T;
+    return parsed<T>(readFileSync(path, "utf8"));
   } catch {
     return undefined;
   }
@@ -107,11 +115,11 @@ export function readVideoRun(dir: string): VideoRun | undefined {
   return readWhole(dir, readFiles);
 }
 
-const readMeta = (dir: string) => readJson<Partial<VideoRunMeta>>(join(dir, "meta.json"));
+const readMeta = (file: RunFile) => parsed<Partial<VideoRunMeta>>(file("meta.json"));
 
-function readFiles(dir: string): VideoRun | undefined {
-  const meta = readMeta(dir) as VideoRunMeta | undefined;
-  const segments = readJson<VideoSegment[]>(join(dir, "segments.json"));
+function readFiles(file: RunFile): VideoRun | undefined {
+  const meta = readMeta(file) as VideoRunMeta | undefined;
+  const segments = parsed<VideoSegment[]>(file("segments.json"));
   if (!meta?.id || !Array.isArray(segments)) return undefined;
   // A run written before addresses were masked (see VideoMeta) still holds a
   // signed one whole: it goes no further than its own files.
@@ -119,13 +127,21 @@ function readFiles(dir: string): VideoRun | undefined {
   return { meta: webpageUrl && webpageUrl !== meta.webpageUrl ? { ...meta, webpageUrl, signed: true } : meta, segments };
 }
 
+/** A run with its transcript as Markdown, both of one reading: what an answer is made of. Undefined when any of it is missing. */
+export function readKept(dir: string): (VideoRun & { markdown: string }) | undefined {
+  return readWhole(dir, (file) => {
+    const run = readFiles(file);
+    const markdown = file("TRANSCRIPT.md");
+    return run && markdown !== undefined ? { ...run, markdown } : undefined;
+  });
+}
+
 /** Write a run's three files, in place of those of an earlier reading: all of them, or none (see replaceRun). */
-export function writeRun(dir: string, segments: VideoSegment[], markdown: string, meta: VideoRunMeta): Promise<void> {
-  return replaceRun(dir, (next) => {
+export function writeRun(dir: string, segments: VideoSegment[], markdown: string, meta: VideoRunMeta): void {
+  replaceRun(dir, (next) => {
     writeFileSync(join(next, "segments.json"), `${JSON.stringify(segments, null, 1)}\n`);
     writeFileSync(join(next, "TRANSCRIPT.md"), markdown);
     writeFileSync(join(next, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
-    return [];
   });
 }
 
@@ -136,16 +152,19 @@ export const readOn = (meta: VideoRunMeta): string => (typeof meta.fetchedAt ===
  * What a failed refresh answers: why, and that the run in `dir`, read earlier,
  * is what is left to use. Unchanged when there is no such run.
  */
-export async function withOlderRun(r: VideoRunResult, dir: string | undefined): Promise<VideoRunResult> {
+export function withOlderRun(r: VideoRunResult, dir: string | undefined): VideoRunResult {
   if (r.ok || !dir) return r;
-  await restoreRun(dir).catch(() => {});
-  const run = readVideoRun(dir);
-  const transcript = join(dir, "TRANSCRIPT.md");
-  if (!run || !existsSync(transcript)) return r;
+  const run = readKept(dir);
+  if (!run) return r;
   return {
     ...r,
     reason: `${r.reason} — the refresh failed; what is kept is the older copy, read on ${readOn(run.meta)}`,
-    older: { dir, transcript, meta: run.meta, segments: run.segments.length },
+    older: {
+      dir,
+      transcript: join(dir, "TRANSCRIPT.md"),
+      meta: run.meta,
+      segments: run.segments.length,
+    },
   };
 }
 
@@ -164,11 +183,14 @@ export async function withOlderRun(r: VideoRunResult, dir: string | undefined): 
  * A refresh that fails deletes nothing: the run read earlier stays, and comes
  * back in `older` with its date in the reason.
  */
-export async function fetchVideoRun(url: string, root: string, opts: VideoLadderOptions & { refresh?: boolean } = {}): Promise<VideoRunResult> {
+export async function fetchVideoRun(
+  url: string,
+  root: string,
+  opts: VideoLadderOptions & { refresh?: boolean } = {},
+): Promise<VideoRunResult> {
   const r = await readRun(url, root, opts);
   if (r.ok || !opts.refresh) return r;
-  if (r.id) return withOlderRun(r, join(root, r.id));
-  return withOlderRun(r, runOfPage(root, url));
+  return withOlderRun(r, r.id ? join(root, r.id) : runOfPage(root, url));
 }
 
 /**
@@ -195,20 +217,24 @@ export function runOfPage(root: string, url: string): string | undefined {
 }
 
 /** fetchVideoRun, without what is left of an earlier read when a refresh fails: a corpus says of each video what this read gave. */
-export async function readRun(url: string, root: string, opts: VideoLadderOptions & { refresh?: boolean } = {}): Promise<VideoRunResult> {
+export async function readRun(
+  url: string,
+  root: string,
+  opts: VideoLadderOptions & { refresh?: boolean } = {},
+): Promise<VideoRunResult> {
   const source = videoSource(url, { anySite: !opts.knownHostsOnly });
   if (!source) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}` };
-  const kept = async (key: string): Promise<VideoRunResult | undefined> => {
+  const kept = (key: string): VideoRunResult | undefined => {
     if (opts.refresh) return undefined;
     const dir = join(root, key);
-    await restoreRun(dir).catch(() => {});
-    const run = readVideoRun(dir);
-    if (!run || !existsSync(join(dir, "TRANSCRIPT.md")) || !servesLang(run.meta, opts.lang)) return undefined;
-    return { ok: true, id: key, dir, transcript: join(dir, "TRANSCRIPT.md"), reused: true, meta: run.meta, segments: run.segments.length };
+    const run = readKept(dir);
+    if (!run || !servesLang(run.meta, opts.lang)) return undefined;
+    const done = { ok: true as const, id: key, dir, transcript: join(dir, "TRANSCRIPT.md"), reused: true, meta: run.meta, segments: run.segments.length };
+    return done;
   };
   // A known host's URL names its run: no yt-dlp at all for a video already read.
   if (source.key) {
-    const reused = await kept(source.key);
+    const reused = kept(source.key);
     if (reused) return reused;
   }
   // Any other page is probed first — once, the ladder reuses the probe — to learn its key.
@@ -216,7 +242,7 @@ export async function readRun(url: string, root: string, opts: VideoLadderOption
   if (!source.key) {
     const probe = await probeVideo(source.url, videoDeps(opts.deps).run, opts.signal, opts.knownHostsOnly);
     if ("error" in probe) return { ok: false, reason: probe.error };
-    const reused = await kept(probe.meta.key ?? probe.meta.id);
+    const reused = kept(probe.meta.key ?? probe.meta.id);
     if (reused) return reused;
     probed = probe;
   }
@@ -238,7 +264,7 @@ export async function readRun(url: string, root: string, opts: VideoLadderOption
   const done = { ok: true as const, id, dir, transcript: transcriptPath, reused: false, meta, segments: t.segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    await writeRun(dir, t.segments, markdown, meta);
+    writeRun(dir, t.segments, markdown, meta);
   } catch (e) {
     return { ok: false, id, reason: `cannot write the run in ${dir}: ${(e as Error).message}` };
   }
@@ -290,10 +316,10 @@ function passageGroups(segments: VideoSegment[], chapterStarts: number[]): Video
 
 export { videoUrlAt };
 
-/** What a directory holds, by name and in a stable order, a run that is set aside at this instant included. */
+/** What a directory holds, by name and in a stable order. */
 function childNames(dir: string): string[] {
   try {
-    return [...new Set([...readdirSync(dir), ...setAside(dir)])].sort();
+    return readdirSync(dir).sort();
   } catch {
     return [];
   }

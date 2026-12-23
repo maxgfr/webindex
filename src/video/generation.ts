@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import {
-  chmodSync,
   constants,
   copyFileSync,
   existsSync,
@@ -9,232 +8,213 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
-  realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
-  type Stats,
   statSync,
-  symlinkSync,
-  writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { isNoWrite } from "../no-write.js";
 
-// A run is a folder of files that only mean something together: a transcript,
-// its segments and its metadata; frames, and the two files that describe them.
-// Written one by one, a process killed between two of them, or two processes at
-// once, left the segments of one reading under the metadata of another, and an
-// answer cited words nobody said.
+// The files of a run only mean something together: a transcript, its segments
+// and its metadata; pictures, and the two files that describe them. Written one
+// by one, a process killed between two of them, or two processes at once, left
+// the segments of one reading under the metadata of another, and an answer
+// cited words nobody said.
 //
-// So nothing is ever changed inside a run. The next generation of the folder is
-// built whole beside it, whatever else the folder holds linked into it, and
-// takes its place by a rename. Every place this happens in is `.replaced/<run>/`,
-// next to the run: `new-…` while it is built, `old` for the generation it
-// replaces. Renaming one folder over another is two steps; between them the run
-// is the one in `old`, and that is where a reader finds it.
-const PLACE = ".replaced";
+// So what is new is written whole in a folder of its own inside the run, which
+// one rename then calls `.next`. From that instant the run is the new one: a
+// file is looked for in `.next` first. Its files are then moved to their places,
+// by this process or by the next one that opens the run, and `.next` goes.
+//
+// Nothing is locked, for nothing needs to be: the rename fails while another
+// `.next` stands, each move can be made by anybody, twice, or finished later,
+// and no step touches a file the engine did not write. The folder of the run,
+// and what its owner keeps in it, never move.
+const NEXT = ".next";
+/** The frames.json the pictures of `.next` replace, kept until those it lists are gone. */
+const BEFORE = ".before.json";
+const INDEX = "frames.json";
 
-const lstat = (path: string): Stats | undefined => lstatSync(path, { throwIfNoEntry: false });
+/** A file of a run by its name, or undefined when there is none. */
+export type RunFile = (name: string) => string | undefined;
 
-/** Where a run is, and where it is replaced. A link that stands for one is followed: what it leads to is replaced. */
-function placeOf(dir: string): { at: string; place: string; old: string } {
-  let at = resolve(dir);
+const lstat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
+
+const codeOf = (e: unknown) => (e as NodeJS.ErrnoException).code ?? "";
+
+function textOf(path: string): string | undefined {
   try {
-    at = realpathSync(at);
-  } catch {
-    // Not there: for a moment, or at all.
-  }
-  const place = join(dirname(at), PLACE, basename(at));
-  return { at, place, old: join(place, "old") };
-}
-
-/** Which folder stands at `dir`, or undefined when none that can be looked into does. */
-const identity = (dir: string): bigint | undefined => {
-  try {
-    const s = statSync(dir, { bigint: true });
-    return s.isDirectory() ? s.ino : undefined;
+    return readFileSync(path, "utf8");
   } catch {
     return undefined;
   }
-};
+}
 
-/** What `read` gets from the run in `dir`, every file of it from one generation, whoever is replacing it meanwhile. */
-export function readWhole<T>(dir: string, read: (dir: string) => T | undefined): T | undefined {
-  const { at, old } = placeOf(dir);
-  for (let tries = 0; tries < 5; tries++) {
-    const from = [at, old].find((d) => identity(d) !== undefined);
-    // Asked one after the other, a run that takes its place in between is seen in neither.
-    if (!from && tries) return undefined;
-    if (!from) continue;
-    const before = identity(from);
-    const got = read(from);
-    if (before !== undefined && identity(from) === before) return got;
+/** The names this engine gives a frame, and no other (see extractFrames). */
+const FRAME_FILE = /^frames\/\d{4,}_(?:\d+-)?\d{2}-\d{2}\.jpg$/;
+
+/** The pictures the index at `path` lists, under a name of ours. */
+export function listedFrames(path: string): string[] {
+  let listed: unknown;
+  try {
+    listed = JSON.parse(textOf(path) ?? "");
+  } catch {
+    return [];
+  }
+  const files = (Array.isArray(listed) ? listed : []).map((f) => (f as { file?: unknown } | null)?.file);
+  return [...new Set(files)].filter((f): f is string => typeof f === "string" && FRAME_FILE.test(f));
+}
+
+/** What a folder holds, in the order it is moved: subfolders first, so that an index never lists what is not there yet, and meta.json last. */
+function entriesOf(dir: string) {
+  const rank = (e: { name: string; isDirectory(): boolean }) => (e.isDirectory() ? 0 : e.name === "meta.json" ? 2 : 1);
+  try {
+    return readdirSync(dir, { withFileTypes: true }).sort((a, b) => rank(a) - rank(b));
+  } catch (e) {
+    if (codeOf(e) === "ENOENT") return [];
+    throw e;
+  }
+}
+
+function moveAll(from: string, to: string): void {
+  for (const e of entriesOf(from)) {
+    const [source, target] = [join(from, e.name), join(to, e.name)];
+    if (e.name === BEFORE) continue;
+    if (e.isDirectory()) {
+      mkdirSync(target, { recursive: true });
+      moveAll(source, target);
+      removeEmpty(source);
+    } else move(source, target);
+  }
+}
+
+function move(source: string, target: string): void {
+  for (let tries = 0; ; tries++) {
+    try {
+      renameSync(source, target);
+      return;
+    } catch (e) {
+      // Another process moved it meanwhile, and may have put its own there since.
+      if (!lstat(source)) return;
+      if (tries > 20) throw e;
+    }
+  }
+}
+
+function removeEmpty(dir: string): void {
+  try {
+    rmdirSync(dir);
+  } catch {
+    // Gone, or not empty: another process put its own `.next` there.
+  }
+}
+
+/** Put the files of a `.next` in their places, whoever wrote it. */
+function settle(dir: string): void {
+  const next = join(dir, NEXT);
+  if (!existsSync(next)) return;
+  const [index, before] = [join(dir, INDEX), join(next, BEFORE)];
+  if (existsSync(join(next, INDEX)) && existsSync(index) && !existsSync(before)) {
+    try {
+      linkSync(index, before);
+    } catch (e) {
+      // Kept by another process meanwhile; or a disk that has no links.
+      if (codeOf(e) !== "EEXIST" && !existsSync(before)) copyFileSync(index, before, constants.COPYFILE_EXCL);
+    }
+  }
+  moveAll(next, dir);
+  for (const f of listedFrames(before)) if (!listedFrames(index).includes(f) && lstat(join(dir, f))?.isFile()) rmSync(join(dir, f), { force: true });
+  rmSync(before, { force: true });
+  removeEmpty(next);
+}
+
+/** Which generation stands in `dir`: what changes whenever a transcript is replaced. */
+function generation(dir: string): string {
+  const stamp = (name: string) => {
+    try {
+      const s = statSync(join(dir, name), { bigint: true });
+      return `${s.ino}@${s.mtimeNs}`;
+    } catch {
+      return "";
+    }
+  };
+  return `${stamp(NEXT)} ${stamp("meta.json")}`;
+}
+
+/** What `read` makes of the run in `dir`, every file it asks for being of one generation, whoever replaces it meanwhile. */
+export function readWhole<T>(dir: string, read: (file: RunFile) => T | undefined): T | undefined {
+  for (let tries = 0; tries < 50; tries++) {
+    try {
+      if (!isNoWrite()) settle(dir);
+    } catch {
+      // Not ours to write in: read where it is.
+    }
+    const before = generation(dir);
+    const got = read((name) => textOf(join(dir, NEXT, name)) ?? textOf(join(dir, name)));
+    if (generation(dir) === before) return got;
   }
   return undefined;
 }
 
-/** The names under `root` whose folder is set aside: a process died between the two renames of a replacement. */
-export function setAside(root: string): string[] {
-  try {
-    return readdirSync(join(root, PLACE)).filter((name) => !existsSync(join(root, name)) && identity(join(root, PLACE, name, "old")) !== undefined);
-  } catch {
-    return [];
+/** Why `next` cannot take its place in `dir`: something else than a file is where one of its files goes. */
+function refuse(next: string, dir: string, within = ""): void {
+  for (const e of entriesOf(next)) {
+    const there = lstat(join(dir, e.name));
+    if (there && there.isDirectory() !== e.isDirectory())
+      throw new Error(`${within}${e.name} is ${there.isDirectory() ? "a directory" : "not a directory"}: move it away first`);
+    if (e.isDirectory()) refuse(join(next, e.name), join(dir, e.name), `${within}${e.name}/`);
   }
 }
 
-const ABANDONED_AFTER_MS = 60_000;
+// Longer than any run takes to write: past it, whoever wrote was killed.
+const ABANDONED_AFTER_MS = 10 * 60_000;
 
-/** Whether whoever wrote this lock is gone: its process is, or it is far older than any replacement takes. */
-function abandoned(lock: string): boolean {
-  try {
-    if (Date.now() - statSync(lock).mtimeMs > ABANDONED_AFTER_MS) return true;
-    process.kill(Number(readFileSync(lock, "utf8")), 0);
-    return false;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "ESRCH";
+/** Remove what processes that died had begun to write. Out of its name first: one that was only asleep then finds nothing left to put in place. */
+function sweep(dir: string): void {
+  for (const e of entriesOf(dir)) {
+    if (!e.name.startsWith(`${NEXT}-`) || Date.now() - (lstat(join(dir, e.name))?.mtimeMs ?? Date.now()) < ABANDONED_AFTER_MS) continue;
+    const gone = join(dir, `${NEXT}-${randomUUID()}`);
+    try {
+      renameSync(join(dir, e.name), gone);
+      rmSync(gone, { recursive: true, force: true });
+    } catch {
+      // For the next time.
+    }
   }
 }
 
 /**
- * Do `work` while no other process replaces the same run. Within this one,
- * `work` does not yield, so nothing else can either. Two that both take over an
- * abandoned lock at the same instant can still meet: every step being a rename
- * of a whole folder, one of them then fails and says so.
+ * Replace files of the run in `dir`, whole: `make` writes the new ones in
+ * `next`, and those they take the place of go. When it throws, or the process
+ * dies wherever it is, the run is the one there was or the new one.
  */
-async function alone<T>(place: string, work: () => T): Promise<T> {
-  const lock = join(place, "lock");
-  for (let missed = 0; ; ) {
-    try {
-      mkdirSync(place, { recursive: true });
-      writeFileSync(lock, String(process.pid), { flag: "wx" });
-      break;
-    } catch (e) {
-      // Somebody holds it, or was done and took the empty folder away under this
-      // one's feet: tried again. Nobody there time after time is another matter.
-      missed = existsSync(lock) ? 0 : missed + 1;
-      if (missed > 40 || !["EEXIST", "ENOENT", "EINVAL", "EPERM"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
-    }
-    if (abandoned(lock)) rmSync(lock, { force: true });
-    else await new Promise((r) => setTimeout(r, 25));
-  }
+export function replaceRun(dir: string, make: (next: string) => void): void {
+  mkdirSync(dir, { recursive: true });
+  const next = join(dir, `${NEXT}-${randomUUID()}`);
   try {
-    return work();
-  } finally {
-    rmSync(lock, { force: true });
-    try {
-      rmdirSync(place);
-      rmdirSync(dirname(place));
-    } catch {
-      // In use, or holding what could not be removed.
-    }
-  }
-}
-
-/** Let every folder under `dir` be emptied. */
-function unlock(dir: string): void {
-  chmodSync(dir, 0o700);
-  for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) unlock(join(dir, e.name));
-}
-
-/** Remove a generation nobody reads any more. Never throws: at worst it is left in `.replaced`, for the next time. */
-function discard(dir: string): void {
-  try {
-    rmSync(dir, { recursive: true, force: true });
-  } catch {
-    try {
-      // A subfolder its owner made read-only. Its folders are this generation's own, and its files have another name in the next.
-      unlock(dir);
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // Tried.
-    }
-  }
-}
-
-/** What a process that died in the middle left, settled: the run it had set aside is put back, and what it was building goes. */
-function settle(at: string, place: string, old: string): void {
-  if (!existsSync(at) && identity(old) !== undefined) renameSync(old, at);
-  for (const name of readdirSync(place)) if (name !== "lock") discard(join(place, name));
-}
-
-/** Give `to` every entry of `from` it has no file of its own for, but those in `without` (paths within the run). */
-function carry(from: string, to: string, without: ReadonlySet<string>, within = ""): void {
-  for (const name of readdirSync(from)) {
-    if (without.has(within + name)) continue;
-    const [source, target] = [join(from, name), join(to, name)];
-    const entry = lstat(source);
-    const there = lstat(target);
-    if (!entry) continue;
-    if (there && there.isDirectory() !== entry.isDirectory())
-      throw new Error(`${within}${name} is ${entry.isDirectory() ? "" : "not "}a directory: move it away first`);
-    if (entry.isDirectory()) {
-      if (!there) mkdirSync(target);
-      carry(source, target, without, `${within}${name}/`);
-      chmodSync(target, entry.mode & 0o7777);
-    } else if (!there) link(source, target, entry);
-  }
-}
-
-/** The same file under a second name; a copy of it where the disk has no links. */
-function link(source: string, target: string, entry: Stats): void {
-  if (entry.isSymbolicLink()) {
-    symlinkSync(readlinkSync(source), target);
-    return;
-  }
-  try {
-    linkSync(source, target);
-  } catch (e) {
-    if (!entry.isFile()) throw e;
-    copyFileSync(source, target, constants.COPYFILE_EXCL);
-  }
-}
-
-/**
- * Replace the run in `dir`, whole. `make` writes the files that change in
- * `next`, given the run as it is `now` (none the first time), and returns the
- * paths of those that go; everything else the folder holds is kept. When it
- * throws, or the process dies wherever it is, the run is the one there was.
- */
-export async function replaceRun(dir: string, make: (next: string, now: string | undefined) => readonly string[]): Promise<void> {
-  const { at, place, old } = placeOf(dir);
-  await alone(place, () => {
-    settle(at, place, old);
-    const next = join(place, `new-${randomUUID()}`);
-    try {
-      mkdirSync(next);
-      const now = existsSync(at) ? at : undefined;
-      const without = new Set(make(next, now));
-      if (!now) return renameSync(next, at);
-      carry(now, next, without);
-      chmodSync(next, statSync(now).mode & 0o7777);
-      renameSync(now, old);
+    sweep(dir);
+    settle(dir);
+    mkdirSync(next);
+    make(next);
+    refuse(next, dir);
+    for (let tries = 0; ; tries++) {
       try {
-        renameSync(next, at);
+        renameSync(next, join(dir, NEXT));
+        break;
       } catch (e) {
-        renameSync(old, at);
-        throw e;
+        // Another process has just put its own there: that one first.
+        if (tries > 50 || !existsSync(next)) throw e;
+        settle(dir);
       }
-      try {
-        // What somebody put in the folder in the meantime.
-        carry(old, at, without);
-      } catch {
-        // The run is in place, and whole.
-      }
-      // Out of its name first: half removed, it is no run to go back to.
-      const gone = join(place, "gone");
-      renameSync(old, gone);
-      discard(gone);
-    } finally {
-      discard(next);
     }
-  });
-}
-
-/** Put back the run a process that died had set aside, before anybody is given a path in it. */
-export async function restoreRun(dir: string): Promise<void> {
-  const { at, place, old } = placeOf(dir);
-  if (existsSync(at) || !existsSync(old) || isNoWrite()) return;
-  await alone(place, () => settle(at, place, old));
+    settle(dir);
+  } catch (e) {
+    if (codeOf(e) === "ENOENT" && !existsSync(next) && !existsSync(join(dir, NEXT)))
+      throw new Error("another process took this one for dead and removed what it was writing: the run is as that one left it, try again");
+    throw e;
+  } finally {
+    rmSync(next, { recursive: true, force: true });
+    removeEmpty(dir);
+  }
 }

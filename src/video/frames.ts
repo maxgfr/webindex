@@ -4,7 +4,7 @@ import { isNoWrite } from "../no-write.js";
 import { withRunLock } from "../run-lock.js";
 import { alignFrames, framesMarkdown, type FrameKind, type VideoFrame } from "./align.js";
 import { DHASH_SAME, dhashStream, hamming } from "./dhash.js";
-import { replaceRun, restoreRun } from "./generation.js";
+import { listedFrames, replaceRun } from "./generation.js";
 import { videoDeps, type VideoDeps } from "./ladder.js";
 import { formatStamp } from "./markdown.js";
 import { readVideoRun, type VideoRun } from "./run.js";
@@ -81,22 +81,7 @@ interface Candidate {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const fileStamp = (t: number) => formatStamp(t).replace(/:/g, "-");
-/** The names this module gives a frame, and no other: see `placed` below. */
-const FRAME_FILE = /^frames\/\d{4,}_(?:\d+-)?\d{2}-\d{2}\.jpg$/;
-
 const lstat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
-
-/** The frames an earlier extraction wrote: those its frames.json lists, under a name of ours, that are still files. */
-function earlierFrames(runDir: string): string[] {
-  let listed: unknown;
-  try {
-    listed = JSON.parse(readFileSync(join(runDir, "frames.json"), "utf8"));
-  } catch {
-    return [];
-  }
-  const files = (Array.isArray(listed) ? listed : []).map((f) => (f as { file?: unknown } | null)?.file);
-  return [...new Set(files)].filter((f): f is string => typeof f === "string" && FRAME_FILE.test(f) && lstat(join(runDir, f))?.isFile() === true);
-}
 
 /** Why frames cannot be put in `runDir`, when they cannot: what a link leads to is not this run's to write in, nor is a folder its owner closed. */
 function framesRefused(runDir: string): string | undefined {
@@ -120,26 +105,20 @@ function framesRefused(runDir: string): string | undefined {
  * refresh may have replaced the one there was when the extraction began. Throws
  * what went wrong, and the run is then as it was.
  */
-function replaceFrames(
-  runDir: string,
-  staged: string,
-  files: string[],
-  describe: (run: VideoRun) => { frames: VideoFrame[]; markdown: string },
-): Promise<void> {
-  return replaceRun(runDir, (next, now) => {
-    const run = now && readVideoRun(now);
+function replaceFrames(runDir: string, staged: string, files: string[], describe: (run: VideoRun) => { frames: VideoFrame[]; markdown: string }): void {
+  replaceRun(runDir, (next) => {
+    const run = readVideoRun(runDir);
     if (!run) throw new Error("the run is no longer there");
-    const refused = framesRefused(now);
+    const refused = framesRefused(runDir);
     if (refused) throw new Error(refused);
-    const earlier = earlierFrames(now);
-    const taken = files.find((f) => lstat(join(now, f)) && !earlier.includes(f));
+    const earlier = listedFrames(join(runDir, "frames.json"));
+    const taken = files.find((f) => lstat(join(runDir, f)) && !earlier.includes(f));
     if (taken) throw new Error(`${join(runDir, taken)} is already there, and no extraction listed it: move it away first`);
     mkdirSync(join(next, "frames"));
     for (const f of files) copyFileSync(join(staged, basename(f)), join(next, f), constants.COPYFILE_EXCL);
     const { frames, markdown } = describe(run);
     writeFileSync(join(next, "frames.json"), `${JSON.stringify(frames, null, 2)}\n`);
     writeFileSync(join(next, "FRAMES.md"), markdown);
-    return earlier;
   });
 }
 
@@ -174,7 +153,6 @@ export async function extractFrames(
   // nothing honest to print instead of them. Said first, since under it no
   // run was written for the check below to find either.
   if (isNoWrite()) return { ok: false, reason: "frames are image files, and nothing may be written (NO_WRITE)" };
-  await restoreRun(runDir).catch(() => {});
   const run = readVideoRun(runDir);
   if (!run) return { ok: false, reason: `no video run in ${runDir} — fetch the video first` };
   const deps = videoDeps(opts.deps);
@@ -294,7 +272,7 @@ export async function extractFrames(
     const markdown = join(runDir, "FRAMES.md");
     try {
       let frames: VideoFrame[] = [];
-      await replaceFrames(
+      replaceFrames(
         runDir,
         staged,
         placed.map((p) => p.file),
