@@ -17605,7 +17605,7 @@ import { basename as basename8, extname as extname2, isAbsolute as isAbsolute7, 
 import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "url";
 
 // src/version.ts
-var ENGINE_VERSION = "1.43.0";
+var ENGINE_VERSION = "1.43.1";
 
 // src/cli.ts
 init_doc();

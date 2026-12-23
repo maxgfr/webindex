@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.43.1](https://github.com/maxgfr/webindex/compare/v1.43.0...v1.43.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* start a page's text at its article, after the share bar ([7ae93a2](https://github.com/maxgfr/webindex/commit/7ae93a24782bf500d35fd28aa351e67660d4e30d))
+
 # [1.43.0](https://github.com/maxgfr/webindex/compare/v1.42.6...v1.43.0) (2026-12-23)
 
 
