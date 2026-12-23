@@ -650,7 +650,10 @@ type VideoRunResult = {
     reused: boolean;
     meta: VideoRunMeta;
     segments: number;
-    /** The transcript itself, when nothing was written (NO_WRITE): `transcript` then names a file that does not exist. */
+    /**
+     * The transcript itself: when it was asked for, or when nothing was written
+     * (NO_WRITE), and `transcript` then names a file that does not exist.
+     */
     markdown?: string;
 } | {
     ok: false;
@@ -662,6 +665,7 @@ type VideoRunResult = {
         transcript: string;
         meta: VideoRunMeta;
         segments: number;
+        markdown?: string;
     };
 };
 /** What a run holds: its metadata and its segments. */
@@ -685,9 +689,13 @@ declare function readVideoRun(dir: string): VideoRun | undefined;
  *
  * A refresh that fails deletes nothing: the run read earlier stays, and comes
  * back in `older` with its date in the reason.
+ *
+ * With `markdown`, the transcript comes back too. A caller that shows it asks
+ * for it here: opened afterwards, the file may be that of a later reading.
  */
 declare function fetchVideoRun(url: string, root: string, opts?: VideoLadderOptions & {
     refresh?: boolean;
+    markdown?: boolean;
 }): Promise<VideoRunResult>;
 /** One passage a search found: where it is, a link that opens the video there, and its text. */
 interface VideoHit {
@@ -4661,7 +4669,8 @@ declare function cachedFetchAndExtract(url: string, opts?: {
  * the URL through the cache get it, marked `provided`, for the TTL. It is filed
  * apart from this engine's own reads, so it never replaces one, and any later
  * successful read is preferred to it once it is newer. The article of a page is
- * kept apart from the whole of it (see ProvidedBy). False when nothing was
+ * kept apart from the whole of it (see ProvidedBy), and a text that does not say
+ * which it is never replaces the whole. False when nothing was
  * stored: no text, not a host's text, a check, a sign-in form or an error in the
  * page's place, one brought for another address than
  * `url` (or where its tool ended), or a cache this run may not write.

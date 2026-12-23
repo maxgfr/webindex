@@ -1145,7 +1145,7 @@ function cmdLine(bin, args) {
   return [bin, ...args].map((s) => `"${s.replace(/"/g, '""')}"`).join(" ");
 }
 function runWithInput(cmd, args, input, timeoutMs, opts = {}) {
-  return new Promise((resolve15) => {
+  return new Promise((resolve14) => {
     let child;
     try {
       const bin = binaryName(cmd);
@@ -1153,7 +1153,7 @@ function runWithInput(cmd, args, input, timeoutMs, opts = {}) {
       const common = { stdio: ["pipe", "pipe", "pipe"], ...opts.env ? { env: opts.env } : {} };
       child = viaShell ? spawn2(cmdLine(bin, args), { ...common, shell: true, windowsHide: true }) : spawn2(bin, args, common);
     } catch (e) {
-      resolve15({ ok: false, stdout: "", error: e.message });
+      resolve14({ ok: false, stdout: "", error: e.message });
       return;
     }
     const chunks = [];
@@ -1172,7 +1172,7 @@ ${stderrTail}` : stderrHead + stderrTail).trim();
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve15(r);
+      resolve14(r);
     };
     const timer = setTimeout(
       () => {
@@ -2804,20 +2804,31 @@ var init_pdf = __esm({
 });
 
 // src/redact.ts
-function redactValue(name2, value) {
+function redactValue(name2, value, signs, depth) {
   const key = decoded(name2);
-  if (SECRET.test(key)) return NUMBERED.test(key) && /^\d{1,6}$/.test(value) ? value : "REDACTED";
-  if (!/%3A%2F%2F/i.test(value)) return value;
+  if (SECRET.test(key)) {
+    if (NUMBERED.test(key) && /^\d{1,6}$/.test(value)) return value;
+    return SIGNATURE_LIKE.test(key) && PLAIN.test(decoded(value)) && !signs(key) ? value : "REDACTED";
+  }
+  return redactInside(value, depth);
+}
+function redactInside(value, depth) {
+  if (!/%(?:3F|23|2F%2F|25)/i.test(value)) return value;
+  if (depth >= DEPTH) return "REDACTED";
   const inner = decoded(value);
-  const kept = redactUrls(inner);
+  let kept;
+  if (/:\/\//.test(inner)) kept = redactAt(inner, depth + 1);
+  else if (/[?#]|^\/\//.test(inner)) kept = redactOne(inner, /\s/.test(inner) ? PARAM : PARAM_WHOLE, depth + 1);
+  else kept = redactInside(inner, depth + 1);
   return kept === inner ? value : encodeURIComponent(kept);
 }
+function redactOne(url, param, depth) {
+  let added;
+  const signs = (name2) => (added ??= addedBySigning(url)).some((adds) => adds.test(name2));
+  return url.replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#]*@/i, "$1").replace(/(=(?:[a-z][a-z0-9+.-]{0,30}:)?\/\/)[^/?#&;\s]*@/gi, "$1").replace(param, (_whole, lead, name2, value) => `${lead}${name2}=${redactValue(name2, value, signs, depth)}`);
+}
 function redactUrls(text) {
-  const param = WHOLE.test(text) ? PARAM_WHOLE : PARAM;
-  return text.replace(
-    URLS,
-    (url) => url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1").replace(param, (_whole, lead, name2, value) => `${lead}${name2}=${redactValue(name2, value)}`)
-  );
+  return redactAt(text, 0);
 }
 function mapStrings(value, change2) {
   if (typeof value === "string") return change2(value);
@@ -2829,27 +2840,37 @@ function readFrom(url, kept) {
   const shown2 = redactUrls(url);
   return shown2 === url ? kept : mapStrings(kept, (s) => s === shown2 ? url : s);
 }
-function withoutSignature(url) {
+function addedBySigning(url) {
   const names = [...url.matchAll(PARAM_WHOLE)].map((m) => decoded(m[2]));
-  const added = SIGNING.filter(({ whole: whole2 }) => whole2.every((part) => names.some((n) => part.test(n)))).map(({ adds }) => adds);
+  return SIGNING.filter(({ whole: whole2 }) => whole2.every((part) => names.some((n) => part.test(n)))).map(({ adds }) => adds);
+}
+function withoutSignature(url) {
+  const added = addedBySigning(url);
   return url.replace(AKAMAI, "$1").replace(PARAM_WHOLE, (all, lead, name2) => added.some((adds) => adds.test(decoded(name2))) ? `${lead}${name2}=` : all);
 }
-var URLS, WHOLE, PARAM, PARAM_WHOLE, SECRET, NUMBERED, decoded, AS_IT_CAME, shownRead, SIGNING, AKAMAI;
+var URLS, WHOLE, PARAM, PARAM_WHOLE, SECRET, NUMBERED, SIGNATURE_LIKE, PLAIN, decoded, DEPTH, redactAt, AS_IT_CAME, shownRead, SIGNING, AKAMAI;
 var init_redact = __esm({
   "src/redact.ts"() {
     "use strict";
     URLS = /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s"'<>`\\]+/gi;
     WHOLE = /^[a-z][a-z0-9+.-]{0,30}:\/\/\S+$/i;
-    PARAM = /([?&#;])([^=&#;?\s]+)=([^&#;\s)\]]+)/g;
-    PARAM_WHOLE = /([?&#;])([^=&#;?\s]+)=([^&#;\s]+)/g;
+    PARAM = /([?&#;])([^=&#;?\s]+)=((?:[^&#;\s)\]?]|\?(?![^=&#;?\s]+=))+)/g;
+    PARAM_WHOLE = /([?&#;])([^=&#;?\s]+)=((?:[^&#;\s?]|\?(?![^=&#;?\s]+=))+)/g;
     SECRET = /^x-(?:amz|goog|ms|oss|cos)-|(?:^|[-_.])(?:sig|sign|signature|hmac|token|auth|authorization|key|secret|password|passwd|pwd|pass|jwt|session|sid|credentials?|policy|ticket|hdn\w*)(?:$|[-_.])|(?:token|secret|signature|password|apikey|accesskey|keyid|sessionid|authkey)$/i;
     NUMBERED = /^(?:key|session|sid|ticket)$/i;
+    SIGNATURE_LIKE = /^(?!x-)(?:.*[-_.])?(?:sig|sign|signature|hmac|policy)(?:[-_.]id)?$/i;
+    PLAIN = /^(?:[A-Z]?[a-z]{1,15}|[A-Z]{1,5}|\d{1,8})(?:[-_.+ ](?:[A-Z]?[a-z]{1,15}|\d{1,8})){0,5}$/;
     decoded = (s) => {
       try {
         return decodeURIComponent(s);
       } catch {
-        return s;
+        return s.replace(/%[0-7][0-9a-f]/gi, decodeURIComponent);
       }
+    };
+    DEPTH = 5;
+    redactAt = (text, depth) => {
+      const param = WHOLE.test(text) ? PARAM_WHOLE : PARAM;
+      return text.replace(URLS, (url) => redactOne(url, param, depth));
     };
     AS_IT_CAME = /* @__PURE__ */ new Set(["text", "html", "links", "pending", "etag", "lastModified"]);
     shownRead = (read3) => mapStrings(read3, redactUrls);
@@ -2935,8 +2956,8 @@ function fnvMix(s) {
     lo = (lo ^ s.charCodeAt(i)) >>> 0;
     const bP = (lo & 65535) * FNV_PRIME_LOW;
     const aP = (lo >>> 16) * FNV_PRIME_LOW + (bP >>> 16);
-    const carry2 = aP >>> 16;
-    hi = carry2 + Math.imul(hi, FNV_PRIME_LOW) + (lo << 8) >>> 0;
+    const carry = aP >>> 16;
+    hi = carry + Math.imul(hi, FNV_PRIME_LOW) + (lo << 8) >>> 0;
     lo = ((aP & 65535) << 16 | bP & 65535) >>> 0;
   }
   laneHi = hi;
@@ -3169,7 +3190,7 @@ function sh(cmd, args, opts = {}) {
 function shAsync(cmd, args, opts = {}) {
   const timeoutMs = Math.min(opts.timeoutMs ?? defaultTimeoutMs(), MAX_TIMER_MS);
   if (opts.signal?.aborted) return Promise.resolve({ ok: false, status: 130, stdout: "", stderr: "aborted" });
-  return new Promise((resolve15) => {
+  return new Promise((resolve14) => {
     let settled = false;
     let timer;
     let onAbort;
@@ -3178,7 +3199,7 @@ function shAsync(cmd, args, opts = {}) {
       settled = true;
       clearTimeout(timer);
       if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
-      resolve15(r);
+      resolve14(r);
     };
     let child;
     try {
@@ -3320,9 +3341,9 @@ async function probeVideo(url, run = defaultVideoRunner, signal, knownOnly = fal
   if (r.missing) return { error: "install yt-dlp (https://github.com/yt-dlp/yt-dlp) to read videos", missing: true };
   if (!r.ok) return { error: classifyYtdlpError(r.stderr, siteOfUrl(url)) };
   try {
-    const parsed2 = JSON.parse(r.stdout);
-    if (parsed2?._type === "playlist") return { error: "a list of videos, not one \u2014 name one of them, or read it as a playlist" };
-    const meta = parsed2 ? videoMetaFromInfo(parsed2, url) : void 0;
+    const parsed3 = JSON.parse(r.stdout);
+    if (parsed3?._type === "playlist") return { error: "a list of videos, not one \u2014 name one of them, or read it as a playlist" };
+    const meta = parsed3 ? videoMetaFromInfo(parsed3, url) : void 0;
     return meta ? { meta, info: r.stdout } : { error: "no video at this URL (yt-dlp found none)" };
   } catch {
     return { error: "yt-dlp returned unreadable metadata" };
@@ -3594,8 +3615,8 @@ function whisperModel() {
 }
 function whisperSegments(json2) {
   try {
-    const parsed2 = JSON.parse(json2);
-    return (parsed2.segments ?? []).map((s) => ({
+    const parsed3 = JSON.parse(json2);
+    return (parsed3.segments ?? []).map((s) => ({
       start: Number(s.start),
       end: Number(s.end),
       text: String(s.text ?? "").replace(/\s+/g, " ").trim()
@@ -4754,7 +4775,6 @@ var init_rank = __esm({
 // src/video/generation.ts
 import { randomUUID } from "crypto";
 import {
-  chmodSync as chmodSync2,
   constants,
   copyFileSync,
   existsSync as existsSync4,
@@ -4763,187 +4783,174 @@ import {
   mkdirSync as mkdirSync4,
   readdirSync as readdirSync3,
   readFileSync as readFileSync10,
-  readlinkSync,
-  realpathSync,
   renameSync as renameSync2,
   rmdirSync,
   rmSync as rmSync3,
-  statSync,
-  symlinkSync,
-  writeFileSync as writeFileSync6
+  statSync
 } from "fs";
-import { basename, dirname as dirname2, join as join11, resolve } from "path";
-function placeOf(dir) {
-  let at = resolve(dir);
+import { join as join11 } from "path";
+function textOf(path) {
   try {
-    at = realpathSync(at);
+    return readFileSync10(path, "utf8");
   } catch {
+    return void 0;
   }
-  const place = join11(dirname2(at), PLACE, basename(at));
-  return { at, place, old: join11(place, "old") };
 }
-function readWhole(dir, read3) {
-  const { at, old } = placeOf(dir);
-  for (let tries2 = 0; tries2 < 5; tries2++) {
-    const from = [at, old].find((d) => identity(d) !== void 0);
-    if (!from && tries2) return void 0;
-    if (!from) continue;
-    const before = identity(from);
-    const got = read3(from);
-    if (before !== void 0 && identity(from) === before) return got;
-  }
-  return void 0;
-}
-function setAside(root) {
+function listedFrames(path) {
+  let listed;
   try {
-    return readdirSync3(join11(root, PLACE)).filter((name2) => !existsSync4(join11(root, name2)) && identity(join11(root, PLACE, name2, "old")) !== void 0);
+    listed = JSON.parse(textOf(path) ?? "");
   } catch {
     return [];
   }
+  const files = (Array.isArray(listed) ? listed : []).map((f) => f?.file);
+  return [...new Set(files)].filter((f) => typeof f === "string" && FRAME_FILE.test(f));
 }
-function abandoned(lock) {
+function entriesOf(dir) {
+  const rank2 = (e) => e.isDirectory() ? 0 : e.name === "meta.json" ? 2 : 1;
   try {
-    if (Date.now() - statSync(lock).mtimeMs > ABANDONED_AFTER_MS) return true;
-    process.kill(Number(readFileSync10(lock, "utf8")), 0);
-    return false;
+    return readdirSync3(dir, { withFileTypes: true }).sort((a, b) => rank2(a) - rank2(b));
   } catch (e) {
-    return e.code === "ESRCH";
+    if (codeOf(e) === "ENOENT") return [];
+    throw e;
   }
 }
-async function alone(place, work) {
-  const lock = join11(place, "lock");
-  for (let missed = 0; ; ) {
+function moveAll(from, to) {
+  for (const e of entriesOf(from)) {
+    const [source2, target] = [join11(from, e.name), join11(to, e.name)];
+    if (e.name === BEFORE) continue;
+    if (e.isDirectory()) {
+      mkdirSync4(target, { recursive: true });
+      moveAll(source2, target);
+      removeEmpty(source2);
+    } else move(source2, target);
+  }
+}
+function move(source2, target) {
+  for (let tries2 = 0; ; tries2++) {
     try {
-      mkdirSync4(place, { recursive: true });
-      writeFileSync6(lock, String(process.pid), { flag: "wx" });
-      break;
+      renameSync2(source2, target);
+      return;
     } catch (e) {
-      missed = existsSync4(lock) ? 0 : missed + 1;
-      if (missed > 40 || !["EEXIST", "ENOENT", "EINVAL", "EPERM"].includes(e.code ?? "")) throw e;
-    }
-    if (abandoned(lock)) rmSync3(lock, { force: true });
-    else await new Promise((r) => setTimeout(r, 25));
-  }
-  try {
-    return work();
-  } finally {
-    rmSync3(lock, { force: true });
-    try {
-      rmdirSync(place);
-      rmdirSync(dirname2(place));
-    } catch {
+      if (!lstat(source2)) return;
+      if (tries2 > 20) throw e;
     }
   }
 }
-function unlock(dir) {
-  chmodSync2(dir, 448);
-  for (const e of readdirSync3(dir, { withFileTypes: true })) if (e.isDirectory()) unlock(join11(dir, e.name));
-}
-function discard(dir) {
+function removeEmpty(dir) {
   try {
-    rmSync3(dir, { recursive: true, force: true });
+    rmdirSync(dir);
   } catch {
+  }
+}
+function settle(dir) {
+  const next = join11(dir, NEXT);
+  if (!existsSync4(next)) return;
+  const [index, before] = [join11(dir, INDEX), join11(next, BEFORE)];
+  if (existsSync4(join11(next, INDEX)) && existsSync4(index) && !existsSync4(before)) {
     try {
-      unlock(dir);
-      rmSync3(dir, { recursive: true, force: true });
+      linkSync(index, before);
+    } catch (e) {
+      if (codeOf(e) !== "EEXIST" && !existsSync4(before)) copyFileSync(index, before, constants.COPYFILE_EXCL);
+    }
+  }
+  moveAll(next, dir);
+  for (const f of listedFrames(before)) if (!listedFrames(index).includes(f) && lstat(join11(dir, f))?.isFile()) rmSync3(join11(dir, f), { force: true });
+  rmSync3(before, { force: true });
+  removeEmpty(next);
+}
+function generation(dir) {
+  const stamp = (name2) => {
+    try {
+      const s = statSync(join11(dir, name2), { bigint: true });
+      return `${s.ino}@${s.mtimeNs}`;
+    } catch {
+      return "";
+    }
+  };
+  return `${stamp(NEXT)} ${stamp("meta.json")}`;
+}
+function readWhole(dir, read3) {
+  for (let tries2 = 0; tries2 < 50; tries2++) {
+    try {
+      if (!isNoWrite()) settle(dir);
+    } catch {
+    }
+    const before = generation(dir);
+    const got = read3((name2) => textOf(join11(dir, NEXT, name2)) ?? textOf(join11(dir, name2)));
+    if (generation(dir) === before) return got;
+  }
+  return void 0;
+}
+function refuse(next, dir, within = "") {
+  for (const e of entriesOf(next)) {
+    const there = lstat(join11(dir, e.name));
+    if (there && there.isDirectory() !== e.isDirectory())
+      throw new Error(`${within}${e.name} is ${there.isDirectory() ? "a directory" : "not a directory"}: move it away first`);
+    if (e.isDirectory()) refuse(join11(next, e.name), join11(dir, e.name), `${within}${e.name}/`);
+  }
+}
+function sweep(dir) {
+  for (const e of entriesOf(dir)) {
+    if (!e.name.startsWith(`${NEXT}-`) || Date.now() - (lstat(join11(dir, e.name))?.mtimeMs ?? Date.now()) < ABANDONED_AFTER_MS) continue;
+    const gone = join11(dir, `${NEXT}-${randomUUID()}`);
+    try {
+      renameSync2(join11(dir, e.name), gone);
+      rmSync3(gone, { recursive: true, force: true });
     } catch {
     }
   }
 }
-function settle(at, place, old) {
-  if (!existsSync4(at) && identity(old) !== void 0) renameSync2(old, at);
-  for (const name2 of readdirSync3(place)) if (name2 !== "lock") discard(join11(place, name2));
-}
-function carry(from, to, without, within = "") {
-  for (const name2 of readdirSync3(from)) {
-    if (without.has(within + name2)) continue;
-    const [source2, target] = [join11(from, name2), join11(to, name2)];
-    const entry = lstat(source2);
-    const there = lstat(target);
-    if (!entry) continue;
-    if (there && there.isDirectory() !== entry.isDirectory())
-      throw new Error(`${within}${name2} is ${entry.isDirectory() ? "" : "not "}a directory: move it away first`);
-    if (entry.isDirectory()) {
-      if (!there) mkdirSync4(target);
-      carry(source2, target, without, `${within}${name2}/`);
-      chmodSync2(target, entry.mode & 4095);
-    } else if (!there) link(source2, target, entry);
-  }
-}
-function link(source2, target, entry) {
-  if (entry.isSymbolicLink()) {
-    symlinkSync(readlinkSync(source2), target);
-    return;
-  }
+function replaceRun(dir, make) {
+  mkdirSync4(dir, { recursive: true });
+  const next = join11(dir, `${NEXT}-${randomUUID()}`);
   try {
-    linkSync(source2, target);
+    sweep(dir);
+    settle(dir);
+    mkdirSync4(next);
+    make(next);
+    refuse(next, dir);
+    for (let tries2 = 0; ; tries2++) {
+      try {
+        renameSync2(next, join11(dir, NEXT));
+        break;
+      } catch (e) {
+        if (tries2 > 50 || !existsSync4(next)) throw e;
+        settle(dir);
+      }
+    }
+    settle(dir);
   } catch (e) {
-    if (!entry.isFile()) throw e;
-    copyFileSync(source2, target, constants.COPYFILE_EXCL);
+    if (codeOf(e) === "ENOENT" && !existsSync4(next) && !existsSync4(join11(dir, NEXT)))
+      throw new Error("another process took this one for dead and removed what it was writing: the run is as that one left it, try again");
+    throw e;
+  } finally {
+    rmSync3(next, { recursive: true, force: true });
+    removeEmpty(dir);
   }
 }
-async function replaceRun(dir, make) {
-  const { at, place, old } = placeOf(dir);
-  await alone(place, () => {
-    settle(at, place, old);
-    const next = join11(place, `new-${randomUUID()}`);
-    try {
-      mkdirSync4(next);
-      const now = existsSync4(at) ? at : void 0;
-      const without = new Set(make(next, now));
-      if (!now) return renameSync2(next, at);
-      carry(now, next, without);
-      chmodSync2(next, statSync(now).mode & 4095);
-      renameSync2(now, old);
-      try {
-        renameSync2(next, at);
-      } catch (e) {
-        renameSync2(old, at);
-        throw e;
-      }
-      try {
-        carry(old, at, without);
-      } catch {
-      }
-      const gone = join11(place, "gone");
-      renameSync2(old, gone);
-      discard(gone);
-    } finally {
-      discard(next);
-    }
-  });
-}
-async function restoreRun(dir) {
-  const { at, place, old } = placeOf(dir);
-  if (existsSync4(at) || !existsSync4(old) || isNoWrite()) return;
-  await alone(place, () => settle(at, place, old));
-}
-var PLACE, lstat, identity, ABANDONED_AFTER_MS;
+var NEXT, BEFORE, INDEX, lstat, codeOf, FRAME_FILE, ABANDONED_AFTER_MS;
 var init_generation = __esm({
   "src/video/generation.ts"() {
     "use strict";
     init_no_write();
-    PLACE = ".replaced";
+    NEXT = ".next";
+    BEFORE = ".before.json";
+    INDEX = "frames.json";
     lstat = (path) => lstatSync2(path, { throwIfNoEntry: false });
-    identity = (dir) => {
-      try {
-        const s = statSync(dir, { bigint: true });
-        return s.isDirectory() ? s.ino : void 0;
-      } catch {
-        return void 0;
-      }
-    };
-    ABANDONED_AFTER_MS = 6e4;
+    codeOf = (e) => e.code ?? "";
+    FRAME_FILE = /^frames\/\d{4,}_(?:\d+-)?\d{2}-\d{2}\.jpg$/;
+    ABANDONED_AFTER_MS = 10 * 6e4;
   }
 });
 
 // src/video/run.ts
-import { existsSync as existsSync5, readdirSync as readdirSync4, readFileSync as readFileSync11, writeFileSync as writeFileSync7 } from "fs";
-import { join as join12, resolve as resolve2 } from "path";
+import { readdirSync as readdirSync4, readFileSync as readFileSync11, writeFileSync as writeFileSync6 } from "fs";
+import { join as join12, resolve } from "path";
 function videoRoot(out) {
   const named2 = (out?.trim() ? out : void 0) ?? env("VIDEO_DIR");
-  if (named2 !== void 0 || typeof process.getuid !== "function") return resolve2(named2 ?? userTmpDir("video"));
-  const dir = resolve2(userTmpDir("video"));
+  if (named2 !== void 0 || typeof process.getuid !== "function") return resolve(named2 ?? userTmpDir("video"));
+  const dir = resolve(userTmpDir("video"));
   const { refused } = openPrivateTmpDir(dir, !isNoWrite());
   if (refused) throw new Error(`the video directory is not used: ${refused}. Remove it, or set ${envName("VIDEO_DIR")} to a directory only you can write.`);
   return dir;
@@ -4956,41 +4963,49 @@ function servesLang(meta, lang) {
 function readVideoRun(dir) {
   return readWhole(dir, readFiles);
 }
-function readFiles(dir) {
-  const meta = readMeta(dir);
-  const segments = readJson(join12(dir, "segments.json"));
+function readFiles(file) {
+  const meta = readMeta(file);
+  const segments = parsed(file("segments.json"));
   if (!meta?.id || !Array.isArray(segments)) return void 0;
   const webpageUrl = redactUrls(String(meta.webpageUrl ?? ""));
   return { meta: webpageUrl && webpageUrl !== meta.webpageUrl ? { ...meta, webpageUrl, signed: true } : meta, segments };
 }
-function writeRun(dir, segments, markdown, meta) {
-  return replaceRun(dir, (next) => {
-    writeFileSync7(join12(next, "segments.json"), `${JSON.stringify(segments, null, 1)}
-`);
-    writeFileSync7(join12(next, "TRANSCRIPT.md"), markdown);
-    writeFileSync7(join12(next, "meta.json"), `${JSON.stringify(meta, null, 2)}
-`);
-    return [];
+function readKept(dir) {
+  return readWhole(dir, (file) => {
+    const run = readFiles(file);
+    const markdown = file("TRANSCRIPT.md");
+    return run && markdown !== void 0 ? { ...run, markdown } : void 0;
   });
 }
-async function withOlderRun(r, dir) {
-  if (r.ok || !dir) return r;
-  await restoreRun(dir).catch(() => {
+function writeRun(dir, segments, markdown, meta) {
+  replaceRun(dir, (next) => {
+    writeFileSync6(join12(next, "segments.json"), `${JSON.stringify(segments, null, 1)}
+`);
+    writeFileSync6(join12(next, "TRANSCRIPT.md"), markdown);
+    writeFileSync6(join12(next, "meta.json"), `${JSON.stringify(meta, null, 2)}
+`);
   });
-  const run = readVideoRun(dir);
-  const transcript = join12(dir, "TRANSCRIPT.md");
-  if (!run || !existsSync5(transcript)) return r;
+}
+function withOlderRun(r, dir, opts = {}) {
+  if (r.ok || !dir) return r;
+  const run = readKept(dir);
+  if (!run) return r;
   return {
     ...r,
     reason: `${r.reason} \u2014 the refresh failed; what is kept is the older copy, read on ${readOn(run.meta)}`,
-    older: { dir, transcript, meta: run.meta, segments: run.segments.length }
+    older: {
+      dir,
+      transcript: join12(dir, "TRANSCRIPT.md"),
+      meta: run.meta,
+      segments: run.segments.length,
+      ...opts.markdown ? { markdown: run.markdown } : {}
+    }
   };
 }
 async function fetchVideoRun(url, root, opts = {}) {
   const r = await readRun(url, root, opts);
   if (r.ok || !opts.refresh) return r;
-  if (r.id) return withOlderRun(r, join12(root, r.id));
-  return withOlderRun(r, runOfPage(root, url));
+  return withOlderRun(r, r.id ? join12(root, r.id) : runOfPage(root, url), opts);
 }
 function runOfPage(root, url) {
   const page = videoSource(url, { anySite: true })?.url;
@@ -5009,24 +5024,23 @@ function runOfPage(root, url) {
 async function readRun(url, root, opts = {}) {
   const source2 = videoSource(url, { anySite: !opts.knownHostsOnly });
   if (!source2) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}` };
-  const kept = async (key) => {
+  const kept = (key) => {
     if (opts.refresh) return void 0;
     const dir2 = join12(root, key);
-    await restoreRun(dir2).catch(() => {
-    });
-    const run = readVideoRun(dir2);
-    if (!run || !existsSync5(join12(dir2, "TRANSCRIPT.md")) || !servesLang(run.meta, opts.lang)) return void 0;
-    return { ok: true, id: key, dir: dir2, transcript: join12(dir2, "TRANSCRIPT.md"), reused: true, meta: run.meta, segments: run.segments.length };
+    const run = readKept(dir2);
+    if (!run || !servesLang(run.meta, opts.lang)) return void 0;
+    const done2 = { ok: true, id: key, dir: dir2, transcript: join12(dir2, "TRANSCRIPT.md"), reused: true, meta: run.meta, segments: run.segments.length };
+    return opts.markdown ? { ...done2, markdown: run.markdown } : done2;
   };
   if (source2.key) {
-    const reused = await kept(source2.key);
+    const reused = kept(source2.key);
     if (reused) return reused;
   }
   let probed3;
   if (!source2.key) {
     const probe = await probeVideo(source2.url, videoDeps(opts.deps).run, opts.signal, opts.knownHostsOnly);
     if ("error" in probe) return { ok: false, reason: probe.error };
-    const reused = await kept(probe.meta.key ?? probe.meta.id);
+    const reused = kept(probe.meta.key ?? probe.meta.id);
     if (reused) return reused;
     probed3 = probe;
   }
@@ -5047,11 +5061,11 @@ async function readRun(url, root, opts = {}) {
   const done = { ok: true, id, dir, transcript: transcriptPath, reused: false, meta, segments: t.segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    await writeRun(dir, t.segments, markdown, meta);
+    writeRun(dir, t.segments, markdown, meta);
   } catch (e) {
     return { ok: false, id, reason: `cannot write the run in ${dir}: ${e.message}` };
   }
-  return done;
+  return opts.markdown ? { ...done, markdown } : done;
 }
 function passageGroups(segments, chapterStarts2) {
   const out = [];
@@ -5072,7 +5086,7 @@ function passageGroups(segments, chapterStarts2) {
 }
 function childNames(dir) {
   try {
-    return [.../* @__PURE__ */ new Set([...readdirSync4(dir), ...setAside(dir)])].sort();
+    return readdirSync4(dir).sort();
   } catch {
     return [];
   }
@@ -5143,7 +5157,7 @@ function searchVideoRuns(dir, query, opts = {}) {
     };
   });
 }
-var baseLang2, readJson, readMeta, readOn, PASSAGE_S, chapterAt;
+var baseLang2, parsed, readJson, readMeta, readOn, PASSAGE_S, chapterAt;
 var init_run = __esm({
   "src/video/run.ts"() {
     "use strict";
@@ -5158,14 +5172,21 @@ var init_run = __esm({
     init_url2();
     init_ytdlp();
     baseLang2 = (tag) => tag.toLowerCase().replace(/-orig$/, "").split(/[-_]/)[0];
-    readJson = (path) => {
+    parsed = (json2) => {
       try {
-        return JSON.parse(readFileSync11(path, "utf8"));
+        return json2 === void 0 ? void 0 : JSON.parse(json2);
       } catch {
         return void 0;
       }
     };
-    readMeta = (dir) => readJson(join12(dir, "meta.json"));
+    readJson = (path) => {
+      try {
+        return parsed(readFileSync11(path, "utf8"));
+      } catch {
+        return void 0;
+      }
+    };
+    readMeta = (file) => parsed(file("meta.json"));
     readOn = (meta) => typeof meta.fetchedAt === "string" ? meta.fetchedAt.slice(0, 10) : "a day it does not say";
     PASSAGE_S = 45;
     chapterAt = (chapters, t) => [...chapters].sort((a, b) => b.start - a.start).find((c) => c.start <= t + 0.5)?.title;
@@ -5263,8 +5284,8 @@ var init_dhash = __esm({
 });
 
 // src/video/frames.ts
-import { accessSync, constants as constants2, copyFileSync as copyFileSync2, existsSync as existsSync6, lstatSync as lstatSync3, mkdirSync as mkdirSync5, readdirSync as readdirSync5, readFileSync as readFileSync12, writeFileSync as writeFileSync8 } from "fs";
-import { basename as basename2, join as join13, resolve as resolve3 } from "path";
+import { accessSync, constants as constants2, copyFileSync as copyFileSync2, existsSync as existsSync5, lstatSync as lstatSync3, mkdirSync as mkdirSync5, readdirSync as readdirSync5, readFileSync as readFileSync12, writeFileSync as writeFileSync7 } from "fs";
+import { basename, join as join13, resolve as resolve2 } from "path";
 function parseShowinfo(stderr) {
   const out = [];
   for (const m of stderr.matchAll(/\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:(-?[\d.]+)/g)) out[Number(m[1])] = Number(m[2]);
@@ -5289,16 +5310,6 @@ function capFrames(frames, max) {
   }
   return kept;
 }
-function earlierFrames(runDir) {
-  let listed;
-  try {
-    listed = JSON.parse(readFileSync12(join13(runDir, "frames.json"), "utf8"));
-  } catch {
-    return [];
-  }
-  const files = (Array.isArray(listed) ? listed : []).map((f) => f?.file);
-  return [...new Set(files)].filter((f) => typeof f === "string" && FRAME_FILE.test(f) && lstat2(join13(runDir, f))?.isFile() === true);
-}
 function framesRefused(runDir) {
   const path = join13(runDir, "frames");
   const at = lstat2(path);
@@ -5312,27 +5323,24 @@ function framesRefused(runDir) {
   }
 }
 function replaceFrames(runDir, staged, files, describe2) {
-  return replaceRun(runDir, (next, now) => {
-    const run = now && readVideoRun(now);
+  replaceRun(runDir, (next) => {
+    const run = readVideoRun(runDir);
     if (!run) throw new Error("the run is no longer there");
-    const refused = framesRefused(now);
+    const refused = framesRefused(runDir);
     if (refused) throw new Error(refused);
-    const earlier = earlierFrames(now);
-    const taken = files.find((f) => lstat2(join13(now, f)) && !earlier.includes(f));
+    const earlier = listedFrames(join13(runDir, "frames.json"));
+    const taken = files.find((f) => lstat2(join13(runDir, f)) && !earlier.includes(f));
     if (taken) throw new Error(`${join13(runDir, taken)} is already there, and no extraction listed it: move it away first`);
     mkdirSync5(join13(next, "frames"));
-    for (const f of files) copyFileSync2(join13(staged, basename2(f)), join13(next, f), constants2.COPYFILE_EXCL);
+    for (const f of files) copyFileSync2(join13(staged, basename(f)), join13(next, f), constants2.COPYFILE_EXCL);
     const { frames, markdown } = describe2(run);
-    writeFileSync8(join13(next, "frames.json"), `${JSON.stringify(frames, null, 2)}
+    writeFileSync7(join13(next, "frames.json"), `${JSON.stringify(frames, null, 2)}
 `);
-    writeFileSync8(join13(next, "FRAMES.md"), markdown);
-    return earlier;
+    writeFileSync7(join13(next, "FRAMES.md"), markdown);
   });
 }
 async function extractFrames(runDir, opts = {}) {
   if (isNoWrite()) return { ok: false, reason: "frames are image files, and nothing may be written (NO_WRITE)" };
-  await restoreRun(runDir).catch(() => {
-  });
   const run = readVideoRun(runDir);
   if (!run) return { ok: false, reason: `no video run in ${runDir} \u2014 fetch the video first` };
   const deps = videoDeps(opts.deps);
@@ -5341,8 +5349,8 @@ async function extractFrames(runDir, opts = {}) {
   if (refused) return { ok: false, reason: `cannot write the frames in ${runDir}: ${refused}` };
   const effort = opts.effort ?? "med";
   const { meta } = run;
-  const local2 = opts.file === void 0 ? void 0 : resolve3(opts.file);
-  if (local2 !== void 0 && !existsSync6(local2)) return { ok: false, reason: `no video file at ${local2}` };
+  const local2 = opts.file === void 0 ? void 0 : resolve2(opts.file);
+  if (local2 !== void 0 && !existsSync5(local2)) return { ok: false, reason: `no video file at ${local2}` };
   const source2 = local2 === void 0 ? videoSource(opts.url ?? meta.webpageUrl, { anySite: !opts.knownHostsOnly }) : void 0;
   if (local2 === void 0 && opts.url === void 0 && meta.signed) return { ok: false, reason: "the run was read from a signed link: pass the URL again" };
   if (local2 === void 0 && !source2) return { ok: false, reason: `the run in ${runDir} names no page this may download the video from` };
@@ -5388,7 +5396,7 @@ async function extractFrames(runDir, opts = {}) {
     const single = async (time, kind) => {
       const path = join13(tmp, `${kind}-${candidates2.length}.jpg`);
       await ffmpeg(["-loglevel", "error", "-ss", time.toFixed(2), "-i", input, "-frames:v", "1", "-vf", JPEG_FILTER, "-q:v", "3", "-y", path]);
-      if (existsSync6(path)) candidates2.push({ path, time, kind });
+      if (existsSync5(path)) candidates2.push({ path, time, kind });
     };
     const last = duration > 1 ? duration - 0.5 : Number.POSITIVE_INFINITY;
     for (const c of meta.chapters ?? []) await single(Math.min(c.start + 1, last), "chapter");
@@ -5404,7 +5412,7 @@ async function extractFrames(runDir, opts = {}) {
     candidates2.forEach((c, i) => copyFileSync2(c.path, join13(candDir, `${String(i + 1).padStart(4, "0")}.jpg`)));
     const raw = join13(tmp, "hash.raw");
     await ffmpeg(["-loglevel", "error", "-i", join13(candDir, "%04d.jpg"), "-vf", "scale=9:8,format=gray", "-f", "rawvideo", "-y", raw]);
-    const hashes = existsSync6(raw) ? dhashStream(readFileSync12(raw)) : [];
+    const hashes = existsSync5(raw) ? dhashStream(readFileSync12(raw)) : [];
     const kept = [];
     for (const [i, c] of candidates2.entries()) {
       const hash = hashes.length === candidates2.length ? hashes[i] : void 0;
@@ -5426,7 +5434,7 @@ async function extractFrames(runDir, opts = {}) {
     const markdown = join13(runDir, "FRAMES.md");
     try {
       let frames = [];
-      await replaceFrames(
+      replaceFrames(
         runDir,
         staged,
         placed.map((p) => p.file),
@@ -5440,9 +5448,9 @@ async function extractFrames(runDir, opts = {}) {
       return { ok: false, reason: `cannot write the frames in ${runDir}: ${e.message}` };
     }
   };
-  return withRunLock(`frames:${resolve3(runDir)}`, () => withTempDir("frames", extract));
+  return withRunLock(`frames:${resolve2(runDir)}`, () => withTempDir("frames", extract));
 }
-var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp, FRAME_FILE, lstat2;
+var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp, lstat2;
 var init_frames = __esm({
   "src/video/frames.ts"() {
     "use strict";
@@ -5465,15 +5473,14 @@ var init_frames = __esm({
     JPEG_FILTER = "scale='min(1280,iw)':-2:out_range=full,format=yuvj420p";
     plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
     fileStamp = (t) => formatStamp(t).replace(/:/g, "-");
-    FRAME_FILE = /^frames\/\d{4,}_(?:\d+-)?\d{2}-\d{2}\.jpg$/;
     lstat2 = (path) => lstatSync3(path, { throwIfNoEntry: false });
   }
 });
 
 // src/video/local.ts
 import { createHash as createHash3 } from "crypto";
-import { existsSync as existsSync7, readdirSync as readdirSync6, readFileSync as readFileSync13, statSync as statSync2 } from "fs";
-import { basename as basename3, dirname as dirname3, extname, join as join14, resolve as resolve4 } from "path";
+import { existsSync as existsSync6, readdirSync as readdirSync6, readFileSync as readFileSync13, statSync as statSync2 } from "fs";
+import { basename as basename2, dirname as dirname2, extname, join as join14, resolve as resolve3 } from "path";
 import { pathToFileURL } from "url";
 var init_local = __esm({
   "src/video/local.ts"() {
@@ -5481,7 +5488,6 @@ var init_local = __esm({
     init_brand();
     init_no_write();
     init_frames();
-    init_generation();
     init_ladder3();
     init_markdown();
     init_run();
@@ -5523,7 +5529,7 @@ var init_pool = __esm({
 });
 
 // src/video/list.ts
-import { basename as basename4, join as join15 } from "path";
+import { basename as basename3, join as join15 } from "path";
 function listingUrl(url) {
   const u = new URL(url);
   if (youtubeListKind(url) === "channel" && /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/?$/.test(u.pathname)) {
@@ -5607,7 +5613,7 @@ async function fetchVideoCorpus(url, root, opts = {}) {
     const older = r.ok || r.id || v.key ? void 0 : runOfPage(root, v.url);
     const base2 = {
       label: `V${i + 1}`,
-      id: r.id ?? v.key ?? (older ? basename4(older) : v.id),
+      id: r.id ?? v.key ?? (older ? basename3(older) : v.id),
       title: r.ok ? r.meta.title : v.title,
       ...v.duration !== void 0 ? { duration: v.duration } : {}
     };
@@ -5997,11 +6003,11 @@ function withoutNul(html) {
   return html.includes(NUL) ? html.split(NUL).join("\uFFFD") : html;
 }
 function flank(marker, core, start, end) {
-  const link2 = core.includes("](");
+  const link = core.includes("](");
   const movable = (i) => {
     const c = core[i];
     if (!(c === " " || FLANK_PUNCT.test(c)) || MARKUP_CHARS.includes(c) || core[i - 1] === "\\") return false;
-    return c === "(" || c === ")" ? !link2 : !(c === "!" && core[i + 1] === "[");
+    return c === "(" || c === ")" ? !link : !(c === "!" && core[i + 1] === "[");
   };
   let from = 0;
   let to = core.length;
@@ -6560,7 +6566,7 @@ function unmask(payload, key) {
 }
 async function connectWebSocket(url, opts = {}) {
   const { request } = await import("http");
-  return new Promise((resolve15, reject) => {
+  return new Promise((resolve14, reject) => {
     let u;
     try {
       u = new URL(url);
@@ -6595,7 +6601,7 @@ async function connectWebSocket(url, opts = {}) {
         socket.destroy();
         return settle3(() => reject(new Error("WebSocket handshake failed: bad Accept")));
       }
-      settle3(() => resolve15(new WsClient(socket, opts, head)));
+      settle3(() => resolve14(new WsClient(socket, opts, head)));
     });
     req.on("response", (res) => {
       res.resume();
@@ -6731,14 +6737,14 @@ var init_ws = __esm({
           this.closing = true;
           this.writeClose(code, reason);
         }
-        await new Promise((resolve15) => {
+        await new Promise((resolve14) => {
           const timer = setTimeout(() => {
             this.socket.destroy();
             this.finish(code, reason);
           }, this.closeTimeoutMs);
           this.once("close", () => {
             clearTimeout(timer);
-            resolve15();
+            resolve14();
           });
         });
       }
@@ -6890,12 +6896,12 @@ ${method}`;
         if (this.isClosed) return Promise.reject(new Error(`CDP connection closed (${method})`));
         const id = ++this.nextId;
         const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
-        return new Promise((resolve15, reject) => {
+        return new Promise((resolve14, reject) => {
           const timer = setTimeout(() => {
             this.pending.delete(id);
             reject(new Error(`CDP command timed out: ${method} (${timeoutMs} ms)`));
           }, timeoutMs);
-          this.pending.set(id, { method, resolve: resolve15, reject, timer });
+          this.pending.set(id, { method, resolve: resolve14, reject, timer });
           try {
             this.ws.send(JSON.stringify({ id, method, params, sessionId: opts.sessionId }));
           } catch (e) {
@@ -6921,7 +6927,7 @@ ${method}`;
       /** Resolve with the params of the next matching event; reject on timeout or when the socket closes. */
       once(method, opts = {}) {
         const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
-        return new Promise((resolve15, reject) => {
+        return new Promise((resolve14, reject) => {
           const cleanup = () => {
             clearTimeout(timer);
             this.off(method, handler, opts.sessionId);
@@ -6930,7 +6936,7 @@ ${method}`;
           const handler = (params) => {
             if (opts.predicate && !opts.predicate(params)) return;
             cleanup();
-            resolve15(params);
+            resolve14(params);
           };
           const onClose = () => {
             cleanup();
@@ -7398,7 +7404,7 @@ function standIn(text, signs = {}) {
   if (speaks(text, SHELL)) return { status: 0, what: "a page that asks for JavaScript or cookies" };
   return void 0;
 }
-var MAX_CHARS, opens, LEAD, LINK, ONLY_LINKS, HOST_FIRST, TITLED, BARE_HOST, bare, tries, HUMAN, CHECK, isCheckSpeaking, PLACE2, ACCOUNT, SECRET2, COME_IN, SIGN_IN, ASKS_SECRET, COME_IN_TO_READ, DEAD, REASON, REFUSED, REACH, TARGET, TOOL, TOOL_MAX_CHARS, SHELL, TITLE_SHARE, statusIn;
+var MAX_CHARS, opens, LEAD, LINK, ONLY_LINKS, HOST_FIRST, TITLED, BARE_HOST, bare, tries, HUMAN, CHECK, isCheckSpeaking, PLACE, ACCOUNT, SECRET2, COME_IN, SIGN_IN, ASKS_SECRET, COME_IN_TO_READ, DEAD, REASON, REFUSED, REACH, TARGET, TOOL, TOOL_MAX_CHARS, SHELL, TITLE_SHARE, statusIn;
 var init_stand_in = __esm({
   "src/stand-in.ts"() {
     "use strict";
@@ -7480,7 +7486,7 @@ var init_stand_in = __esm({
       )
     };
     isCheckSpeaking = (text, beside = "nothing") => speaks(text, CHECK, beside === "nothing" ? 1 : 2);
-    PLACE2 = "(?:page|url|link|address|site|website|article|document|file|content|resource|request)";
+    PLACE = "(?:page|url|link|address|site|website|article|document|file|content|resource|request)";
     ACCOUNT = "(?:e-?mail|user ?name|user id|login|identifiant|adresse e-?mail|benutzername|usuario|correo(?: electronico)?|phone)(?:(?: address)?(?: or (?:e-?mail|user ?name|phone)(?: address| number)?)?)?";
     SECRET2 = "(?:password|pass ?code|mot de passe|passwort|kennwort|contrasena|senha|parola d'ordine)";
     COME_IN = "(?:sign|log) ?(?:in|on)|se connecter|connexion|connectez-vous|identifiez-vous|anmelden|einloggen|iniciar sesion|inicia sesion|accedi|entrar";
@@ -7509,9 +7515,9 @@ var init_stand_in = __esm({
     DEAD = {
       says: opens(
         "(?:oops|whoops|sorry|error|http|status)?[\\s!,.:-]*(?:error )?(?:code )?(?:404|410)(?: error)?(?:[\\s:.,!\u2014\u2013-]+(?:error|not found|gone|page not found|file not found|oops)[\\s\\S]{0,20})?\\W*$",
-        `(?:oops|whoops|sorry)?[\\s!,.:-]*(?:${PLACE2} )?(?:not found|gone)(?: \\(?(?:404|410)\\)?)?\\W*$`,
-        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?(?:the|this|that) (?:requested )?${PLACE2}\\b.{0,80}?(?:(?:could not|couldn't|can't|cannot|can not|was not|wasn't) (?:be )?found|(?:does not|doesn't|no longer) exists?|(?:is|has been|was|may have been) (?:no longer available|removed|deleted|moved))(?: (?:on|at|or|from) .{0,60})?\\W*$`,
-        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?we (?:can't|cannot|couldn't|could not|can not) find (?:the|that|this|a) ${PLACE2}`,
+        `(?:oops|whoops|sorry)?[\\s!,.:-]*(?:${PLACE} )?(?:not found|gone)(?: \\(?(?:404|410)\\)?)?\\W*$`,
+        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?(?:the|this|that) (?:requested )?${PLACE}\\b.{0,80}?(?:(?:could not|couldn't|can't|cannot|can not|was not|wasn't) (?:be )?found|(?:does not|doesn't|no longer) exists?|(?:is|has been|was|may have been) (?:no longer available|removed|deleted|moved))(?: (?:on|at|or|from) .{0,60})?\\W*$`,
+        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?we (?:can't|cannot|couldn't|could not|can not) find (?:the|that|this|a) ${PLACE}`,
         "page (?:introuvable|non trouvee)|(?:la|cette) page\\b.{0,60}(?:n'existe pas|n'existe plus|introuvable)|erreur 404",
         "seite (?:wurde )?nicht gefunden|die (?:angeforderte )?seite\\b.{0,60}(?:nicht gefunden|existiert nicht)|fehler 404",
         "pagina no encontrada|la pagina\\b.{0,60}no (?:existe|se encuentra)|pagina non trovata|pagina nao encontrada"
@@ -7545,7 +7551,7 @@ var init_stand_in = __esm({
       )
     };
     REACH = "(?:fetch|access|retrieve|open|read|load|browse|get|view|visit|reach|connect to|scrape|download|crawl)(?:ing)?";
-    TARGET = `(?:.{0,40}\\b${PLACE2}s?\\b|it\\b|https?:\\/\\/)`;
+    TARGET = `(?:.{0,40}\\b${PLACE}s?\\b|it\\b|https?:\\/\\/)`;
     TOOL = {
       says: opens(
         `(?:(?:i'm |i am |we're |we are )?(?:very |so )?sorry,?(?: but)? |unfortunately,? |i apologi[sz]e,?(?: but)? |it (?:seems|looks like|appears)(?: that)? )*(?:i|we)(?:'m| am|'re| are| was| were)? (?:currently )?(?:unable|not able|can't|cannot|couldn't|could not|can not|failed|wasn't able|weren't able|do not have|don't have)(?: to| the ability to| access to)?(?: directly| successfully)? (?:${REACH}|web|internet)?\\s?${TARGET}`,
@@ -7781,8 +7787,8 @@ function readObstacle(read3) {
   return void 0;
 }
 function signInPage(asked, res) {
-  const from = parsed(asked);
-  const to = parsed(res.url);
+  const from = parsed2(asked);
+  const to = parsed2(res.url);
   if (!from || !to || isDoor(from)) return void 0;
   const refused = res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 410 && !TRANSIENT.has(res.status);
   const password = PASSWORD_FIELD.test(res.body ?? "");
@@ -7818,7 +7824,7 @@ async function unknownDoi(url, opts = {}) {
   }
   return missing ? doi : void 0;
 }
-var TRANSIENT, paidNote, DOOR, SIGN_IN_PATH, SIGN_IN_WORD, SIGN_IN_HOST, PASSWORD_FIELD, SIGN_IN_PAGE_MAX, readsLong, parsed, isDoor, signInNote, NEVER_REGISTERED, REGISTRY_TIMEOUT_MS, KEPT, answers;
+var TRANSIENT, paidNote, DOOR, SIGN_IN_PATH, SIGN_IN_WORD, SIGN_IN_HOST, PASSWORD_FIELD, SIGN_IN_PAGE_MAX, readsLong, parsed2, isDoor, signInNote, NEVER_REGISTERED, REGISTRY_TIMEOUT_MS, KEPT, answers;
 var init_obstacle = __esm({
   "src/obstacle.ts"() {
     "use strict";
@@ -7834,7 +7840,7 @@ var init_obstacle = __esm({
     PASSWORD_FIELD = /<input\b[^<>]*\btype\s*=\s*["']?password\b/i;
     SIGN_IN_PAGE_MAX = 5e3;
     readsLong = (html) => html.length > SIGN_IN_PAGE_MAX && collapsedLength(dropElements(html, METADATA_HIDDEN), 0, void 0, true) > SIGN_IN_PAGE_MAX;
-    parsed = (u) => {
+    parsed2 = (u) => {
       try {
         return new URL(u);
       } catch {
@@ -7903,14 +7909,14 @@ var init_mode = __esm({
 });
 
 // src/cache.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync6, readFileSync as readFileSync14, readdirSync as readdirSync7, rmSync as rmSync4, statSync as statSync3 } from "fs";
+import { existsSync as existsSync7, mkdirSync as mkdirSync6, readFileSync as readFileSync14, readdirSync as readdirSync7, rmSync as rmSync4, statSync as statSync3 } from "fs";
 import { createHash as createHash5 } from "crypto";
 import { join as join16 } from "path";
 function cacheDir() {
   return namedCacheDir() ?? userTmpDir("cache");
 }
 function cachePath(url, acceptLanguage = "", extractor = "native", variant = "") {
-  const canon = canonicalizeUrl(url);
+  const canon = canonicalizeUrl(url) + (extractor === "browser" ? ROUTE.exec(url.trim())?.[1] ?? "" : "");
   const domain = domainOf(url).replace(/[^a-z0-9.-]/gi, "_") || "url";
   const ns = extractor === "browser" ? "browser\0no-overlays" : extractor === "firecrawl" ? "firecrawl\0shaped" : extractor;
   const key = `${canon}\0${acceptLanguage}\0${ns}${variant ? `\0${variant}` : ""}`;
@@ -7940,7 +7946,7 @@ function namespaceFor(result, predicted) {
   if (predicted === VIDEO_CACHE_NS && result.documentType !== "video") return result.extractor ?? "native";
   return result.documentType ?? (predicted === PDF_CACHE_NS || predicted === DOC_CACHE_NS || predicted === VIDEO_CACHE_NS ? predicted : result.extractor ?? "native");
 }
-function readAnyNamespace(read3, namespaces = WRITTEN_NAMESPACES, variants = PLAIN) {
+function readAnyNamespace(read3, namespaces = WRITTEN_NAMESPACES, variants = PLAIN2) {
   const found = [];
   for (const ns of namespaces) {
     for (const variant of new Set(variants.map((v) => variantKey(ns, v)))) {
@@ -8004,7 +8010,7 @@ function cacheReader(url, acceptLanguage = "") {
 }
 function readCacheMeta(url, acceptLanguage, extractor, variant) {
   const { meta, body } = entryPaths(url, acceptLanguage, extractor, variant);
-  if (!existsSync8(meta)) return void 0;
+  if (!existsSync7(meta)) return void 0;
   try {
     const entry = JSON.parse(readFileSync14(meta, "utf8"));
     return typeof entry.cachedAt === "number" ? { entry, body } : void 0;
@@ -8014,7 +8020,7 @@ function readCacheMeta(url, acceptLanguage, extractor, variant) {
 }
 function readCacheBody({ entry, body }) {
   try {
-    const text = existsSync8(body) ? readFileSync14(body, "utf8") : entry.text;
+    const text = existsSync7(body) ? readFileSync14(body, "utf8") : entry.text;
     if (!text?.trim()) return void 0;
     const { bodyHash, ...rest } = entry;
     if (bodyHash !== void 0 && bodyHash !== hashBody(text)) return void 0;
@@ -8181,7 +8187,7 @@ function cacheStats(now = Date.now()) {
   const out = { dir, entries: 0, bytes: 0, fresh: 0, stale: 0, ttlMs: ttlMs() };
   const { refused } = openCacheDir(false);
   if (refused) return { ...out, refused };
-  if (!existsSync8(dir)) return out;
+  if (!existsSync7(dir)) return out;
   let oldest = Number.POSITIVE_INFINITY;
   let newest = 0;
   for (const name2 of readdirSync7(dir)) {
@@ -8209,7 +8215,7 @@ function cacheStats(now = Date.now()) {
 }
 function cacheClean(all = false, now = Date.now()) {
   const dir = cacheDir();
-  if (isNoWrite() || !openCacheDir(false).dir || !existsSync8(dir)) return 0;
+  if (isNoWrite() || !openCacheDir(false).dir || !existsSync7(dir)) return 0;
   const names = readdirSync7(dir);
   const present = new Set(names);
   const remove = (name2) => {
@@ -8220,7 +8226,7 @@ function cacheClean(all = false, now = Date.now()) {
       return false;
     }
   };
-  const abandoned2 = (name2) => {
+  const abandoned = (name2) => {
     try {
       return all || now - statSync3(join16(dir, name2)).mtimeMs > ORPHAN_GRACE_MS;
     } catch {
@@ -8236,13 +8242,13 @@ function cacheClean(all = false, now = Date.now()) {
       if (!entry || !all && isCacheFresh(entry, now) || !remove(name2)) continue;
       remove(`${own.stem}.body`);
       removed++;
-    } else if (own.kind === "body" ? !present.has(`${own.stem}.json`) && abandoned2(name2) : abandoned2(name2)) {
+    } else if (own.kind === "body" ? !present.has(`${own.stem}.json`) && abandoned(name2) : abandoned(name2)) {
       remove(name2);
     }
   }
   return removed;
 }
-var DEFAULT_TTL_MS, namedCacheDir, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, HOST_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
+var DEFAULT_TTL_MS, namedCacheDir, ROUTE, TEXT_VARIANTS, MARKDOWN_VARIANTS, PLAIN2, sameFormat, PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, HOST_CACHE_NS, DOCUMENT_NAMESPACES, WRITTEN_NAMESPACES, hashBody, ensured, announced, wouldRescue, wouldRender, WRITER_TMP, ORPHAN_GRACE_MS;
 var init_cache = __esm({
   "src/cache.ts"() {
     "use strict";
@@ -8265,9 +8271,10 @@ var init_cache = __esm({
     init_cache_mode();
     DEFAULT_TTL_MS = 24 * 60 * 60 * 1e3;
     namedCacheDir = () => env("CACHE_DIR") ?? brand().cacheDir;
+    ROUTE = /^[^#]*(#(?:[!/]|(?!:~:)[^=&#]+=).*)$/s;
     TEXT_VARIANTS = ["", "consent", "full"];
     MARKDOWN_VARIANTS = ["md", "consent-md", "full-md"];
-    PLAIN = [""];
+    PLAIN2 = [""];
     sameFormat = (variant) => MARKDOWN_VARIANTS.includes(variant) ? MARKDOWN_VARIANTS : TEXT_VARIANTS;
     PDF_CACHE_NS = "pdf";
     DOC_CACHE_NS = "doc";
@@ -8304,18 +8311,18 @@ import {
   accessSync as accessSync2,
   closeSync,
   constants as constants3,
-  existsSync as existsSync9,
+  existsSync as existsSync8,
   lstatSync as lstatSync4,
   mkdirSync as mkdirSync7,
   openSync,
   readFileSync as readFileSync15,
-  realpathSync as realpathSync2,
+  realpathSync,
   rmSync as rmSync5,
   statSync as statSync4,
-  writeFileSync as writeFileSync9
+  writeFileSync as writeFileSync8
 } from "fs";
 import { homedir } from "os";
-import { delimiter, dirname as dirname4, join as join17, resolve as resolve5, sep } from "path";
+import { delimiter, dirname as dirname3, join as join17, resolve as resolve4, sep } from "path";
 function renderAsset(template) {
   return template.replaceAll("{{CLI}}", brand().cli);
 }
@@ -8334,8 +8341,8 @@ function ensureComposeMaterialized() {
 }
 function untrustedStack() {
   const assets = composeAssets();
-  const searxngDir = resolve5(dirname4(assets[1].path));
-  const hint = (p, why) => p === searxngDir || resolve5(p).startsWith(`${searxngDir}${sep}`) ? `${why} (a SearXNG container started by an earlier version took ${searxngDir} over \u2014 its entrypoint chowned its config mount; remove that directory, with sudo if need be, and retry)` : why;
+  const searxngDir = resolve4(dirname3(assets[1].path));
+  const hint = (p, why) => p === searxngDir || resolve4(p).startsWith(`${searxngDir}${sep}`) ? `${why} (a SearXNG container started by an earlier version took ${searxngDir} over \u2014 its entrypoint chowned its config mount; remove that directory, with sudo if need be, and retry)` : why;
   for (const a of assets) {
     let body;
     let unreadable = false;
@@ -8351,12 +8358,12 @@ function untrustedStack() {
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
   if (uid === void 0) return void 0;
-  const root = resolve5(cacheDir());
+  const root = resolve4(cacheDir());
   const chosen = !!(env("CACHE_DIR") ?? brand().cacheDir);
-  const top = chosen ? root : dirname4(root);
+  const top = chosen ? root : dirname3(root);
   const paths = /* @__PURE__ */ new Set();
   for (const a of assets) {
-    for (let p = resolve5(a.path); p !== top && p !== dirname4(p); p = dirname4(p)) paths.add(p);
+    for (let p = resolve4(a.path); p !== top && p !== dirname3(p); p = dirname3(p)) paths.add(p);
   }
   for (const p of [top, ...paths]) {
     try {
@@ -8372,9 +8379,9 @@ function untrustedStack() {
 }
 function writeIfChanged(path, content) {
   try {
-    if (existsSync9(path) && readFileSync15(path, "utf8") === content) return;
-    mkdirSync7(dirname4(path), { recursive: true, mode: 448 });
-    writeFileSync9(path, content);
+    if (existsSync8(path) && readFileSync15(path, "utf8") === content) return;
+    mkdirSync7(dirname3(path), { recursive: true, mode: 448 });
+    writeFileSync8(path, content);
   } catch {
   }
 }
@@ -8444,7 +8451,7 @@ function stackControl(service, action, deps = {}) {
   const distrust = untrustedStack();
   if (distrust) {
     return {
-      message: `${tag}: refusing to run docker against the stack in ${dirname4(file)} \u2014 ${distrust}. Set ${envName("CACHE_DIR")} to a directory only you can write.`,
+      message: `${tag}: refusing to run docker against the stack in ${dirname3(file)} \u2014 ${distrust}. Set ${envName("CACHE_DIR")} to a directory only you can write.`,
       code: 1
     };
   }
@@ -8605,7 +8612,7 @@ function localControl(action, tag, deps) {
   });
   if (!started.pid) return { message: `${tag}: could not start firecrawl-local${started.error ? ` \u2014 ${started.error}` : ""}.`, code: 1 };
   try {
-    writeFileSync9(files.pid, `${started.pid}
+    writeFileSync8(files.pid, `${started.pid}
 `, { mode: 384 });
   } catch {
   }
@@ -8698,7 +8705,7 @@ async function startLocalOnce(deps, opts) {
   const pid = started.pid;
   if (claim === "ours") {
     try {
-      writeFileSync9(files.pid, `${pid}
+      writeFileSync8(files.pid, `${pid}
 ${opts.auto ? "auto\n" : ""}`, { mode: 384 });
     } catch {
     }
@@ -8774,7 +8781,7 @@ function installCommand() {
 }
 function cargoBinDir() {
   const root = process.env.CARGO_INSTALL_ROOT?.trim() || process.env.CARGO_HOME?.trim() || join17(homedir(), ".cargo");
-  return resolve5(root, "bin");
+  return resolve4(root, "bin");
 }
 function updateFacts(deps) {
   const validated = FIRECRAWL_LOCAL_VERSION;
@@ -8789,10 +8796,10 @@ function updateFacts(deps) {
   const bin = cargoBinDir();
   let real;
   try {
-    real = realpathSync2(found.path);
+    real = realpathSync(found.path);
   } catch {
   }
-  if (resolve5(dirname4(found.path)) !== bin && (real === void 0 || dirname4(real) !== bin)) {
+  if (resolve4(dirname3(found.path)) !== bin && (real === void 0 || dirname3(real) !== bin)) {
     facts.manual = `${found.path} was not installed by cargo (not in ${bin})`;
     return facts;
   }
@@ -8812,7 +8819,7 @@ function readUpdateAttempt(path) {
 }
 function writeUpdateAttempt(path, attempt) {
   try {
-    writeFileSync9(path, `${JSON.stringify(attempt)}
+    writeFileSync8(path, `${JSON.stringify(attempt)}
 `, { mode: 384 });
   } catch {
   }
@@ -8917,7 +8924,7 @@ function firecrawlLocalUpdateState(opts = {}, deps = {}) {
   else if (facts.cmp === void 0) state = "unknown";
   else if (facts.cmp > 0) state = "ahead";
   else if (facts.cmp === 0) state = "current";
-  else if (existsSync9(files.updateLock) && updateRunning(files.updateLock)) state = "updating";
+  else if (existsSync8(files.updateLock) && updateRunning(files.updateLock)) state = "updating";
   else if (lastAttempt?.ok === false && Date.now() - lastAttempt.at < UPDATE_RETRY_MS) state = "update-failed";
   else state = "update-available";
   const restartCmp = opts.running && facts.installed ? compareVersions(opts.running, facts.installed) : void 0;
@@ -9961,13 +9968,13 @@ function scanInline(s, literals, depth = 0) {
       continue;
     }
     if ((c === "[" || c === "!" && s[i + 1] === "[") && depth < 4) {
-      const link2 = linkAt(s, i);
-      if (link2) {
-        if (!link2.image) {
-          const label = scanInline(link2.label, literals, depth + 1);
+      const link = linkAt(s, i);
+      if (link) {
+        if (!link.image) {
+          const label = scanInline(link.label, literals, depth + 1);
           if (label.trim()) out += (lastLinkEnd === i && out && !/\s$/.test(out) ? " " : "") + label;
         }
-        i = lastLinkEnd = link2.end;
+        i = lastLinkEnd = link.end;
         continue;
       }
     }
@@ -10129,10 +10136,10 @@ function linksOf(line) {
   let rest = "";
   for (let i = 0; i < line.length; ) {
     if (line[i] === "[" || line[i] === "!" && line[i + 1] === "[") {
-      const link2 = linkAt(line, i);
-      if (link2) {
-        labels.push(link2.image ? "" : inlineText(link2.label));
-        i = link2.end;
+      const link = linkAt(line, i);
+      if (link) {
+        labels.push(link.image ? "" : inlineText(link.label));
+        i = link.end;
         continue;
       }
     }
@@ -10363,8 +10370,8 @@ function extractJsonLd(html) {
     const type = (htmlAttributes(m[0]).get("type") ?? "").split(";")[0].trim().toLowerCase();
     if (type === "application/ld+json") {
       const raw = html.slice(open2.lastIndex, c.index).replace(/^\s*<!--/, "").replace(/-->\s*$/, "").trim();
-      const parsed2 = raw ? parseJsonLd(raw) : void 0;
-      if (parsed2 !== void 0 && !nestsDeeper(parsed2, MAX_JSONLD_DEPTH)) flattenJsonLd(parsed2, out);
+      const parsed3 = raw ? parseJsonLd(raw) : void 0;
+      if (parsed3 !== void 0 && !nestsDeeper(parsed3, MAX_JSONLD_DEPTH)) flattenJsonLd(parsed3, out);
     }
     open2.lastIndex = c.index + c[0].length;
   }
@@ -10963,11 +10970,11 @@ function dialHost(host) {
 }
 async function http(method, port, host, path, timeoutMs = REQUEST_TIMEOUT_MS) {
   const { request } = await import("http");
-  return new Promise((resolve15, reject) => {
+  return new Promise((resolve14, reject) => {
     const req = request({ host: dialHost(host), port, path, method, timeout: timeoutMs }, (res) => {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
-      res.on("end", () => resolve15({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+      res.on("end", () => resolve14({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
       res.on("error", reject);
     });
     req.on("timeout", () => req.destroy(new Error(`DevTools request ${method} ${path} timed out after ${timeoutMs} ms`)));
@@ -11023,7 +11030,7 @@ var init_discovery = __esm({
 });
 
 // src/cli-kit.ts
-import { basename as basename5 } from "path";
+import { basename as basename4 } from "path";
 function parseArgs(argv, spec) {
   const commands = new Set(spec.commands);
   const valueFlags = new Set(spec.valueFlags);
@@ -11131,7 +11138,7 @@ function helpCoversFlag(help, flag) {
 }
 function isInvokedDirectly(argv1 = process.argv[1], cli = brand().cli) {
   if (!argv1) return false;
-  return basename5(argv1).replace(/\.(mjs|cjs|js)$/, "") === cli;
+  return basename4(argv1).replace(/\.(mjs|cjs|js)$/, "") === cli;
 }
 var EXIT_OK, EXIT_FAILURE, EXIT_USAGE, EXIT_HUMAN, UsageError;
 var init_cli_kit = __esm({
@@ -11150,9 +11157,9 @@ var init_cli_kit = __esm({
 });
 
 // src/browser/profile.ts
-import { chmodSync as chmodSync3, copyFileSync as copyFileSync3, existsSync as existsSync10, lstatSync as lstatSync5, mkdirSync as mkdirSync8, readdirSync as readdirSync8, readFileSync as readFileSync16, realpathSync as realpathSync3, rmSync as rmSync6, statSync as statSync6, writeFileSync as writeFileSync10 } from "fs";
+import { chmodSync as chmodSync2, copyFileSync as copyFileSync3, existsSync as existsSync9, lstatSync as lstatSync5, mkdirSync as mkdirSync8, readdirSync as readdirSync8, readFileSync as readFileSync16, realpathSync as realpathSync2, rmSync as rmSync6, statSync as statSync6, writeFileSync as writeFileSync9 } from "fs";
 import { homedir as homedir3 } from "os";
-import { basename as basename6, join as join18, resolve as resolve6, sep as sep2 } from "path";
+import { basename as basename5, join as join18, resolve as resolve5, sep as sep2 } from "path";
 function browserHome() {
   return env("BROWSER_DIR") ?? brand().browserDir ?? join18(homedir3(), `.${brand().name}`, "browser");
 }
@@ -11178,32 +11185,32 @@ function readProfileKind(name2 = "default") {
 }
 function writeProfileKind(name2, kind) {
   ensurePrivateDir(profileDir(name2));
-  writeFileSync10(profileKindFile(name2), `${kind}
+  writeFileSync9(profileKindFile(name2), `${kind}
 `, { mode: 384 });
 }
 function profileKeychainFile(name2 = "default") {
   return join18(profileDir(name2), `.${brand().name}-keychain`);
 }
 function hasSystemKeyring(platform = process.platform, home = homedir3(), environment = process.env) {
-  if (platform === "darwin") return MAC_KEYCHAINS.some((parts) => existsSync10(join18(home, ...parts)));
+  if (platform === "darwin") return MAC_KEYCHAINS.some((parts) => existsSync9(join18(home, ...parts)));
   if (platform !== "linux") return true;
   if (environment.DBUS_SESSION_BUS_ADDRESS) return true;
-  return !!environment.XDG_RUNTIME_DIR && existsSync10(join18(environment.XDG_RUNTIME_DIR, "bus"));
+  return !!environment.XDG_RUNTIME_DIR && existsSync9(join18(environment.XDG_RUNTIME_DIR, "bus"));
 }
 function keyringArgs(name2, platform, hasKeyring, home = homedir3()) {
   if (platform === "linux") return hasKeyring ? [] : ["--password-store=basic"];
   if (platform !== "darwin") return [];
   const file = profileKeychainFile(name2);
   const flag = ["--use-mock-keychain"];
-  if (existsSync10(file)) return flag;
+  if (existsSync9(file)) return flag;
   if (hasKeyring) return [];
   const dir = profileDir(name2);
-  if (existsSync10(join18(dir, "Local State")) && !realish(dir).startsWith(realish(home) + sep2)) {
+  if (existsSync9(join18(dir, "Local State")) && !realish(dir).startsWith(realish(home) + sep2)) {
     throw new UsageError(
       `the profile "${name2}" (${dir}) holds logins encrypted with a macOS keychain, and HOME=${home} has none: run with the HOME it was made in, or use another profile (\`--profile\`)`
     );
   }
-  writeFileSync10(file, "mock\n", { mode: 384 });
+  writeFileSync9(file, "mock\n", { mode: 384 });
   return flag;
 }
 function ensurePrivateDir(path) {
@@ -11220,15 +11227,15 @@ function ensurePrivateDir(path) {
   }
   if (process.platform === "win32") return;
   if (st.mode & 18) throw new Error(`${path} is writable by other users`);
-  if (st.mode & 63) chmodSync3(path, 448);
+  if (st.mode & 63) chmodSync2(path, 448);
 }
 function realish(path) {
-  const p = resolve6(path);
+  const p = resolve5(path);
   try {
-    return realpathSync3(p);
+    return realpathSync2(p);
   } catch {
-    const parent = resolve6(p, "..");
-    return parent === p ? p : join18(realish(parent), basename6(p));
+    const parent = resolve5(p, "..");
+    return parent === p ? p : join18(realish(parent), basename5(p));
   }
 }
 function assertInsideHome(path) {
@@ -11239,7 +11246,7 @@ function assertInsideHome(path) {
 }
 function resetProfile(name2 = "default") {
   const dir = profileDir(name2);
-  if (!existsSync10(dir)) return;
+  if (!existsSync9(dir)) return;
   assertInsideHome(dir);
   rmSync6(dir, { recursive: true, force: true });
 }
@@ -11248,7 +11255,7 @@ function userDataDir(source2, opts) {
   const table = USER_DATA[platform];
   if (!table) throw new Error(`unsupported platform "${platform}" for importing a browser profile`);
   const parts = Object.hasOwn(table, source2) ? table[source2] : void 0;
-  if (!parts) return resolve6(source2);
+  if (!parts) return resolve5(source2);
   if (platform === "win32") {
     const local2 = opts.localAppData ?? process.env.LOCALAPPDATA;
     if (!local2) throw new Error("LOCALAPPDATA is not set, so the browser profile cannot be located");
@@ -11267,7 +11274,7 @@ function copyTree(from, to, rel, tally) {
       copyTree(src, dst, childRel, tally);
     } else if (entry.isFile()) {
       copyFileSync3(src, dst);
-      chmodSync3(dst, 384);
+      chmodSync2(dst, 384);
       tally.files++;
       tally.bytes += statSync6(dst).size;
     }
@@ -11276,9 +11283,9 @@ function copyTree(from, to, rel, tally) {
 function importProfile(source2, opts = {}) {
   const to = profileDir(opts.name ?? "default");
   const from = userDataDir(source2, opts);
-  if (!existsSync10(from)) throw new Error(`browser profile not found at ${from}`);
-  const hasState = existsSync10(join18(from, "Local State"));
-  const hasDefault = existsSync10(join18(from, "Default"));
+  if (!existsSync9(from)) throw new Error(`browser profile not found at ${from}`);
+  const hasState = existsSync9(join18(from, "Local State"));
+  const hasDefault = existsSync9(join18(from, "Default"));
   if (!hasState && !hasDefault) throw new Error(`${from} has no Local State or Default profile to import`);
   const lockNames = (opts.platform ?? process.platform) === "win32" ? ["SingletonLock", "lockfile"] : ["SingletonLock"];
   const locked = lockNames.some((n) => {
@@ -11293,7 +11300,7 @@ function importProfile(source2, opts = {}) {
   if (locked && !opts.force) {
     throw new Error(`the browser using ${from} appears to be running: close it, or pass force to import anyway`);
   }
-  if (existsSync10(to) && readdirSync8(to).length > 0) {
+  if (existsSync9(to) && readdirSync8(to).length > 0) {
     if (!opts.force) throw new Error(`${to} already holds a profile: pass force to replace it`);
     const a = realish(from);
     const b = realish(to);
@@ -11308,7 +11315,7 @@ function importProfile(source2, opts = {}) {
   ensurePrivateDir(to);
   if (hasState) {
     copyFileSync3(join18(from, "Local State"), join18(to, "Local State"));
-    chmodSync3(join18(to, "Local State"), 384);
+    chmodSync2(join18(to, "Local State"), 384);
     tally.files++;
     tally.bytes += statSync6(join18(to, "Local State")).size;
   }
@@ -11372,7 +11379,7 @@ var init_profile = __esm({
 
 // src/browser/state.ts
 import { randomUUID as randomUUID2 } from "crypto";
-import { appendFileSync, closeSync as closeSync2, existsSync as existsSync11, linkSync as linkSync2, openSync as openSync2, readFileSync as readFileSync17, renameSync as renameSync3, rmSync as rmSync7, statSync as statSync7, unlinkSync as unlinkSync2, writeSync } from "fs";
+import { appendFileSync, closeSync as closeSync2, existsSync as existsSync10, linkSync as linkSync2, openSync as openSync2, readFileSync as readFileSync17, renameSync as renameSync3, rmSync as rmSync7, statSync as statSync7, unlinkSync as unlinkSync2, writeSync } from "fs";
 import { join as join19 } from "path";
 function checkTargetId(id) {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(id)) throw new Error(`invalid target id: ${JSON.stringify(id)}`);
@@ -11442,7 +11449,7 @@ function appendNetwork(targetId, entries, o) {
   if (isNoWrite() || entries.length === 0) return;
   ensurePrivateDir(join19(homeOf(o), "network"));
   const lines = entries.map((e) => JSON.stringify(e));
-  const existing = existsSync11(file) ? readFileSync17(file, "utf8").split("\n").filter(Boolean) : [];
+  const existing = existsSync10(file) ? readFileSync17(file, "utf8").split("\n").filter(Boolean) : [];
   if (existing.length + lines.length <= NETWORK_CAP) {
     appendFileSync(file, `${lines.join("\n")}
 `, { mode: FILE_MODE });
@@ -11631,7 +11638,7 @@ var init_deps = __esm({
 });
 
 // src/browser/extensions.ts
-import { existsSync as existsSync12, statSync as statSync8 } from "fs";
+import { existsSync as existsSync11, statSync as statSync8 } from "fs";
 import { isAbsolute as isAbsolute3, join as join20 } from "path";
 function extensionDirs(raw) {
   const name2 = envName("BROWSER_EXTENSIONS");
@@ -11643,7 +11650,7 @@ function extensionDirs(raw) {
     } catch {
     }
     if (!isDir) throw new UsageError(`${name2}: no such directory: ${dir}`);
-    if (!existsSync12(join20(dir, "manifest.json"))) {
+    if (!existsSync11(join20(dir, "manifest.json"))) {
       throw new UsageError(`${name2}: ${dir} has no manifest.json \u2014 name the unpacked extension's own folder, the one that holds manifest.json`);
     }
     return dir;
@@ -12685,14 +12692,14 @@ var init_session = __esm({
           },
           /** Whether such an event has come, whatever was waited for. */
           saw: (match) => seen.some(match),
-          until: (match, timeoutMs, what, cancelledWhat) => new Promise((resolve15, reject) => {
+          until: (match, timeoutMs, what, cancelledWhat) => new Promise((resolve14, reject) => {
             const timer = setTimeout(() => {
               wake = void 0;
               reject(new NavigationTimeoutError(`${what} within ${timeoutMs} ms`));
             }, timeoutMs);
             wake = () => {
               const hit = seen.find(match);
-              if (hit) resolve15(hit);
+              if (hit) resolve14(hit);
               else if (cancelled) reject(new Error(`${cancelledWhat} was cancelled: the page asked to confirm leaving it (beforeunload), and that was declined`));
               else if (closed) reject(new Error("the browser connection closed while waiting for the page to load"));
               else if (gone) reject(new CdpError("Page.navigate", SESSION_GONE, "the tab went away while the page was loading"));
@@ -13248,7 +13255,7 @@ function pump() {
 async function acquire(limit, signal, cancelled) {
   if (queue.length === 0 && active < limit) active++;
   else {
-    await new Promise((resolve15, reject) => {
+    await new Promise((resolve14, reject) => {
       const onAbort = () => {
         queue.splice(queue.indexOf(waiter), 1);
         reject(cancelled());
@@ -13257,7 +13264,7 @@ async function acquire(limit, signal, cancelled) {
         limit,
         go: () => {
           signal?.removeEventListener("abort", onAbort);
-          resolve15();
+          resolve14();
         }
       };
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -13593,12 +13600,12 @@ function sleep(ms, signal) {
   return signal ? sleepUnlessAborted(ms, signal) : new Promise((r) => setTimeout(r, ms));
 }
 function sleepUnlessAborted(ms, signal) {
-  return new Promise((resolve15) => {
-    if (signal?.aborted) return resolve15();
+  return new Promise((resolve14) => {
+    if (signal?.aborted) return resolve14();
     const done = () => {
       clearTimeout(t);
       signal?.removeEventListener("abort", done);
-      resolve15();
+      resolve14();
     };
     const t = setTimeout(done, ms);
     signal?.addEventListener("abort", done, { once: true });
@@ -14026,7 +14033,7 @@ function blockKind(open2) {
 function textProfile(html) {
   const at = [];
   const len = [];
-  const link2 = [];
+  const link = [];
   const prose = [];
   let inA = false;
   let inP = false;
@@ -14041,7 +14048,7 @@ function textProfile(html) {
     else if (inP) para += n;
     at.push(m.index);
     len.push(total);
-    link2.push(linked);
+    link.push(linked);
     prose.push(para);
     last = m.index + m[0].length;
     const name2 = tagName(m[0]);
@@ -14064,7 +14071,7 @@ function textProfile(html) {
     if (!at.length) return { len: 0, link: 0, prose: 0 };
     const i = index(from);
     const j = index(to);
-    return { len: len[j] - len[i], link: link2[j] - link2[i], prose: prose[j] - prose[i] };
+    return { len: len[j] - len[i], link: link[j] - link[i], prose: prose[j] - prose[i] };
   };
 }
 function headlineProse(clean3, stats, lists, minProse) {
@@ -15605,8 +15612,8 @@ function watchDialogs(page) {
   let url;
   let wake = () => {
   };
-  const opened = new Promise((resolve15) => {
-    wake = resolve15;
+  const opened = new Promise((resolve14) => {
+    wake = resolve14;
   });
   const handler = (p) => {
     if (!seen) {
@@ -16033,9 +16040,9 @@ async function handleDialog(session, accept, promptText, opts = {}) {
   });
   return finish(session, "dialog", void 0, p);
 }
-async function history(session, action, move, opts) {
+async function history(session, action, move2, opts) {
   const before = await session.loaderId();
-  const nav = await move(opts.timeoutMs !== void 0 ? { timeoutMs: opts.timeoutMs } : {});
+  const nav = await move2(opts.timeoutMs !== void 0 ? { timeoutMs: opts.timeoutMs } : {});
   await settle2(session, settleOpts(opts));
   return finish(session, action, void 0, { navigated: nav.loaderId !== before, ...nav.note ? { note: nav.note } : {} });
 }
@@ -16548,8 +16555,8 @@ __export(cli_exports, {
   statusText: () => statusText,
   tabLines: () => tabLines
 });
-import { existsSync as existsSync17, mkdirSync as mkdirSync10, statSync as statSync12 } from "fs";
-import { dirname as dirname7, join as join29, resolve as resolve12 } from "path";
+import { existsSync as existsSync16, mkdirSync as mkdirSync10, statSync as statSync12 } from "fs";
+import { dirname as dirname7, join as join29, resolve as resolve11 } from "path";
 function arity(ctx, min, max = min) {
   if (ctx.args.length < min || ctx.args.length > max) throw usageError(ctx.action);
 }
@@ -16980,8 +16987,8 @@ note: ${r.note}` : text };
         const ref2 = refArg(ctx);
         const cwd = ctx.deps.cwd ?? process.cwd();
         const files = ctx.args.slice(1).map((f) => {
-          const path = resolve12(cwd, f);
-          if (!existsSync17(path) || !statSync12(path).isFile()) throw new UsageError(`no such file: ${path}`);
+          const path = resolve11(cwd, f);
+          if (!existsSync16(path) || !statSync12(path).isFile()) throw new UsageError(`no such file: ${path}`);
           return path;
         });
         return mutate(ctx, (s, o) => upload(s, ref2, files, o));
@@ -17058,7 +17065,7 @@ note: ${r.note}` : text };
         if (isNoWrite()) throw new Error(`nothing may be written (${envName("NO_WRITE")}), and a screenshot is a file`);
         const stamp = new Date(browserDeps(ctx.deps.browser).now()).toISOString().replace(/[:.]/g, "-");
         const shots = userTmpDir("browser");
-        const path = ctx.flags.out !== void 0 ? resolve12(ctx.deps.cwd ?? process.cwd(), ctx.flags.out) : join29(shots, `shot-${stamp}.png`);
+        const path = ctx.flags.out !== void 0 ? resolve11(ctx.deps.cwd ?? process.cwd(), ctx.flags.out) : join29(shots, `shot-${stamp}.png`);
         const format = /\.jpe?g$/i.test(path) ? "jpeg" : "png";
         const ref2 = ctx.args[0];
         const { selector, full } = ctx.flags;
@@ -17161,7 +17168,7 @@ note: ${r.note}` : text };
           arity(ctx, 1);
           await assertProfileIdle(ctx, name2);
           const path = profileDir(name2);
-          const existed = existsSync17(path);
+          const existed = existsSync16(path);
           resetProfile(name2);
           return { json: { ok: true, path, removed: existed }, text: existed ? `removed ${path}: the next launch starts logged out` : `no profile at ${path}` };
         }
@@ -17298,7 +17305,7 @@ async function finishRepin(root) {
       const previous = new Set(existing.map((r) => r.databaseId));
       gh(["workflow", "run", workflow, "--ref", "main"]);
       for (let attempt = 0; attempt < 30 && !run; attempt++) {
-        await new Promise((resolve15) => setTimeout(resolve15, 2e3));
+        await new Promise((resolve14) => setTimeout(resolve14, 2e3));
         existing = runs();
         run = existing.find((r) => !previous.has(r.databaseId) && r.event === "workflow_dispatch");
       }
@@ -17570,9 +17577,9 @@ async function repinSkill(root, config) {
 // src/cli.ts
 init_brand();
 init_charset();
-import { existsSync as existsSync18, mkdirSync as mkdirSync11, readFileSync as readFileSync22, readSync, realpathSync as realpathSync6, statSync as statSync13 } from "fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync22, readSync, realpathSync as realpathSync6, statSync as statSync13 } from "fs";
 import { isIP as isIP2 } from "net";
-import { basename as basename9, extname as extname2, isAbsolute as isAbsolute7, join as join31, relative as relative4, resolve as resolve14, sep as sep5 } from "path";
+import { basename as basename8, extname as extname2, isAbsolute as isAbsolute7, join as join31, relative as relative4, resolve as resolve13, sep as sep5 } from "path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "url";
 
 // src/version.ts
@@ -17903,8 +17910,8 @@ function rootElement(xml) {
   }
 }
 var NOT_THE_PAGE = /* @__PURE__ */ new Set(["self", "edit", "replies", "enclosure", "via", "related", "license"]);
-function itemUrl(block, base2, link2 = "link") {
-  const links = openTags(block, link2).map(htmlAttributes);
+function itemUrl(block, base2, link = "link") {
+  const links = openTags(block, link).map(htmlAttributes);
   const hrefOf = (attrs) => {
     const href2 = attrs.get("href");
     return href2 ? decodeEntities(href2).trim() : void 0;
@@ -17913,7 +17920,7 @@ function itemUrl(block, base2, link2 = "link") {
   const pick2 = links.find((a) => hrefOf(a) && (rels(a).length === 0 || rels(a).includes("alternate"))) ?? links.find((a) => hrefOf(a) && !rels(a).some((r) => NOT_THE_PAGE.has(r))) ?? links.find((a) => hrefOf(a));
   const href = pick2 && hrefOf(pick2);
   if (href) return resolveUrl2(href, base2);
-  const text = tagText(block, link2);
+  const text = tagText(block, link);
   if (text) return resolveUrl2(text, base2);
   const guid = elements(block, "guid", 1)[0];
   if (!guid || htmlAttributes(guid.attrs).get("ispermalink")?.toLowerCase() === "false") return void 0;
@@ -18120,9 +18127,9 @@ async function fetchSitemap(url, opts = {}) {
     opts.onDocument?.(next, fetched);
     if (doc.note) notes.push(doc.note);
     if (!doc.text?.trim()) continue;
-    const parsed2 = parseSitemap(doc.text);
-    for (const u of parsed2.urls) out.urls.push(u);
-    for (const s of parsed2.sitemaps) {
+    const parsed3 = parseSitemap(doc.text);
+    for (const u of parsed3.urls) out.urls.push(u);
+    for (const s of parsed3.sitemaps) {
       if (children.has(s)) continue;
       children.add(s);
       out.sitemaps.push(s);
@@ -18546,10 +18553,10 @@ async function handOffToLocal(seed, h) {
     const known = [linkDepth.get(canon), asked ? linkDepth.get(canonicalizeUrl(asked)) : void 0].filter((d) => d !== void 0);
     const depth = isSeed ? 0 : known.length ? Math.min(...known) : 1;
     const links = cleanLinks(doc.links);
-    for (const link2 of links) {
-      const c = canonicalizeUrl(link2);
+    for (const link of links) {
+      const c = canonicalizeUrl(link);
       if (depth + 1 < (linkDepth.get(c) ?? Number.POSITIVE_INFINITY)) linkDepth.set(c, depth + 1);
-      if (depth < maxDepth && !read3.has(c) && inScope(link2)) queued.set(c, link2);
+      if (depth < maxDepth && !read3.has(c) && inScope(link)) queued.set(c, link);
     }
     const page = {
       url,
@@ -18729,8 +18736,8 @@ async function crawlSite(seed, opts = {}) {
   const authorizeUrl = (url) => authorizeHop(url, false);
   const authorizeSeed = (url) => authorizeHop(url, true);
   let settleSeed;
-  const seedSettled = new Promise((resolve15) => {
-    settleSeed = resolve15;
+  const seedSettled = new Promise((resolve14) => {
+    settleSeed = resolve14;
   });
   const authorizeSitemap = async (url) => {
     if (!sameOrigin(url, seedOrigin)) await seedSettled;
@@ -18890,7 +18897,7 @@ async function crawlSite(seed, opts = {}) {
     const next = [];
     const rootSeed = section === "/";
     if (sitemap && rootSeed) await takeSitemap(next);
-    for (const page of parents) for (const link2 of page.links) admit(link2, page.depth + 1, next);
+    for (const page of parents) for (const link of page.links) admit(link, page.depth + 1, next);
     if (sitemap && !rootSeed) await takeSitemap(next);
     wave = [...unread, ...leftover, ...next];
   }
@@ -18980,14 +18987,21 @@ async function hasChanged(url, previous, opts = {}) {
 
 // src/skillkit/usage.ts
 import { lstatSync as lstatSync6, readdirSync as readdirSync9, readFileSync as readFileSync18, statSync as statSync9 } from "fs";
-import { dirname as dirname5, join as join23, relative, resolve as resolve7 } from "path";
+import { dirname as dirname4, join as join23, relative, resolve as resolve6 } from "path";
 var DECL = /^(?:export\s+)?(?:async\s+)?(?:function|const|let|class|interface|enum)\s+([A-Za-z_$][\w$]*)|^(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*=/gm;
 var USES_ENGINE = /(?:import|export)\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["']((?:\.{1,2}\/)*(?:engine\.js|vendor\/[^"']+-engine\.mjs))["']/g;
 function engineExports(dts) {
-  const block = /export\s*\{([^}]*)\}\s*;?\s*$/.exec(dts);
-  if (!block) return /* @__PURE__ */ new Set();
+  const lists = [];
+  for (let end = dts.length; ; ) {
+    const open2 = dts.lastIndexOf("{", end - 1);
+    const list = /^\{([^{}]*)\}\s*;?\s*$/.exec(dts.slice(Math.max(0, open2), end))?.[1];
+    const lead = /(?:^|[\s;}])(export(?:\s+type)?\s*)$/.exec(dts.slice(Math.max(0, open2 - 40), Math.max(0, open2)))?.[1];
+    if (list === void 0 || lead === void 0) break;
+    lists.push(list);
+    end = open2 - lead.length;
+  }
   return new Set(
-    block[1].split(",").map(
+    lists.reverse().flatMap((list) => list.split(",")).map(
       (s) => s.trim().replace(/^type\s+/, "").split(/\s+as\s+/).pop()
     ).filter((s) => Boolean(s))
   );
@@ -19041,7 +19055,7 @@ function auditEngineUsage(root, config, dts, engineName) {
         } else {
           let shim = "";
           try {
-            shim = readFileSync18(resolve7(dirname5(file), spec.replace(/\.js$/, ".ts")), "utf8");
+            shim = readFileSync18(resolve6(dirname4(file), spec.replace(/\.js$/, ".ts")), "utf8");
           } catch {
             continue;
           }
@@ -19061,7 +19075,7 @@ function auditEngineUsage(root, config, dts, engineName) {
 
 // src/skillkit/bundle.ts
 init_cli_kit();
-import { existsSync as existsSync13, readdirSync as readdirSync10, readFileSync as readFileSync19 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync10, readFileSync as readFileSync19 } from "fs";
 import { join as join24 } from "path";
 var DESC_MAX = 1e3;
 function auditSkillBundle(root, config, cli) {
@@ -19070,11 +19084,11 @@ function auditSkillBundle(root, config, cli) {
   const name2 = config.name;
   const skillDir = join24(root, "skills", name2);
   check(
-    !existsSync13(join24(root, "SKILL.md")),
-    existsSync13(join24(root, "SKILL.md")) ? `a SKILL.md exists at the repo ROOT \u2014 \`skills add\` would install it alone, dropping the engine. Move it to skills/${name2}/SKILL.md` : "no root SKILL.md"
+    !existsSync12(join24(root, "SKILL.md")),
+    existsSync12(join24(root, "SKILL.md")) ? `a SKILL.md exists at the repo ROOT \u2014 \`skills add\` would install it alone, dropping the engine. Move it to skills/${name2}/SKILL.md` : "no root SKILL.md"
   );
   const skillMd = join24(skillDir, "SKILL.md");
-  if (!existsSync13(skillMd)) {
+  if (!existsSync12(skillMd)) {
     check(false, `missing skills/${name2}/SKILL.md \u2014 the skill package has no SKILL.md`);
     return out;
   }
@@ -19102,12 +19116,12 @@ function auditSkillBundle(root, config, cli) {
     );
   }
   const refsDir = join24(skillDir, "references");
-  if (existsSync13(refsDir)) {
+  if (existsSync12(refsDir)) {
     const files = readdirSync10(refsDir).filter((f) => f.endsWith(".md"));
     for (const m of new Set(raw.match(/references\/[\w.-]+\.md/g) ?? [])) {
       check(
-        existsSync13(join24(skillDir, m)),
-        existsSync13(join24(skillDir, m)) ? `mentioned ${m} exists` : `${m} is mentioned in SKILL.md but missing from the package`
+        existsSync12(join24(skillDir, m)),
+        existsSync12(join24(skillDir, m)) ? `mentioned ${m} exists` : `${m} is mentioned in SKILL.md but missing from the package`
       );
     }
     for (const f of files) {
@@ -19120,8 +19134,8 @@ function auditSkillBundle(root, config, cli) {
   const bundleRel = `scripts/${name2}.mjs`;
   const rootBundle = join24(root, bundleRel);
   const pkgBundle = join24(skillDir, bundleRel);
-  if (!existsSync13(rootBundle)) check(false, `missing ${bundleRel} at the repo root \u2014 run the build`);
-  else if (!existsSync13(pkgBundle)) check(false, `missing skills/${name2}/${bundleRel} \u2014 run \`skill copy\``);
+  if (!existsSync12(rootBundle)) check(false, `missing ${bundleRel} at the repo root \u2014 run the build`);
+  else if (!existsSync12(pkgBundle)) check(false, `missing skills/${name2}/${bundleRel} \u2014 run \`skill copy\``);
   else {
     const same = readFileSync19(rootBundle).equals(readFileSync19(pkgBundle));
     check(
@@ -19132,7 +19146,7 @@ function auditSkillBundle(root, config, cli) {
   if (!cli) return out;
   const universe = /* @__PURE__ */ new Set([...cli.valueFlags, ...cli.boolFlags, "help", "version", ...config.allowedForeignFlags]);
   const docs = [["SKILL.md", raw]];
-  if (existsSync13(refsDir)) {
+  if (existsSync12(refsDir)) {
     for (const f of readdirSync10(refsDir).filter((f2) => f2.endsWith(".md"))) docs.push([`references/${f}`, readFileSync19(join24(refsDir, f), "utf8")]);
   }
   let unknown = 0;
@@ -19155,7 +19169,7 @@ function auditSkillBundle(root, config, cli) {
 
 // src/skillkit/scaffold.ts
 init_no_write();
-import { existsSync as existsSync14 } from "fs";
+import { existsSync as existsSync13 } from "fs";
 import { join as join25 } from "path";
 var enginesJson = (engine, repo, minRef) => JSON.stringify(
   {
@@ -19272,7 +19286,7 @@ TODO
     ".gitignore": gitignore
   };
   const written = [];
-  const exists = opts.exists ?? existsSync14;
+  const exists = opts.exists ?? existsSync13;
   for (const [rel, content] of Object.entries(files)) {
     const path = join25(root, rel);
     if (exists(path)) {
@@ -19514,8 +19528,8 @@ async function searchViaKeyless(engine, query, opts = {}) {
       return { hits: [], note: `${spec.label} ${why}.`, throttled, ...r.status === 403 ? { blocked: true } : {}, status: r.status };
     }
     const before = hits.length;
-    const parsed2 = spec.parse(r.body, limit * 2);
-    if (parsed2.length === 0 && looksLikeChallenge(r.body)) {
+    const parsed3 = spec.parse(r.body, limit * 2);
+    if (parsed3.length === 0 && looksLikeChallenge(r.body)) {
       if (p > 0) break;
       return {
         hits: [],
@@ -19525,12 +19539,12 @@ async function searchViaKeyless(engine, query, opts = {}) {
         status: r.status
       };
     }
-    const unread = parsed2.length === 0 ? unreadPage(url, r.url, r.body) : void 0;
+    const unread = parsed3.length === 0 ? unreadPage(url, r.url, r.body) : void 0;
     if (unread) {
       if (p > 0) break;
       return { hits: [], note: `${spec.label} ${unread}`, status: r.status };
     }
-    for (const f of parsed2) {
+    for (const f of parsed3) {
       const key = canonicalizeUrl(f.url);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -19825,14 +19839,14 @@ init_private_dir();
 init_text();
 init_shared();
 import { createHash as createHash7, randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync15, mkdirSync as mkdirSync9, readdirSync as readdirSync11, renameSync as renameSync4, rmSync as rmSync8, rmdirSync as rmdirSync2, statSync as statSync10 } from "fs";
-import { basename as basename7, isAbsolute as isAbsolute4, join as join26, resolve as resolve8 } from "path";
+import { existsSync as existsSync14, mkdirSync as mkdirSync9, readdirSync as readdirSync11, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync8, rmdirSync as rmdirSync2, statSync as statSync10 } from "fs";
+import { basename as basename6, dirname as dirname5, isAbsolute as isAbsolute4, join as join26, resolve as resolve7 } from "path";
 function resolveRepo(raw, opts = {}) {
   const trimmed = raw.trim();
   if (trimmed && opts.local !== false) {
-    const asPath = resolve8(trimmed);
-    if (existsSync15(asPath) && statSync10(asPath).isDirectory()) {
-      return { raw: trimmed, host: "local", isLocal: true, slug: `local-${slugify(`${basename7(asPath)}-${asPath}`)}` };
+    const asPath = resolve7(trimmed);
+    if (existsSync14(asPath) && statSync10(asPath).isDirectory()) {
+      return { raw: trimmed, host: "local", isLocal: true, slug: `local-${slugify(`${basename6(asPath)}-${asPath}`)}` };
     }
   }
   const p = filePath(trimmed);
@@ -19840,7 +19854,7 @@ function resolveRepo(raw, opts = {}) {
     return {
       raw: trimmed,
       host: "file",
-      ...basename7(p) ? { repo: basename7(p) } : {},
+      ...basename6(p) ? { repo: basename6(p) } : {},
       cloneUrl: trimmed,
       isLocal: false,
       slug: `file-${repoSlug(p)}`
@@ -19942,7 +19956,7 @@ init_cache_mode();
 init_exec2();
 init_fetch();
 init_forge_host();
-import { resolve as resolve9 } from "path";
+import { resolve as resolve8 } from "path";
 init_retry();
 init_text();
 init_trim();
@@ -19952,7 +19966,7 @@ function forgeKind(host, opts = {}) {
 }
 function forgeRef(ref2, opts = {}) {
   if (!ref2.isLocal) return ref2;
-  const origin = originUrl(resolve9(ref2.raw));
+  const origin = originUrl(resolve8(ref2.raw));
   if (!origin) return ref2;
   const remote = resolveRepo(origin.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1"), opts);
   return remote.host === "generic" || remote.isLocal ? ref2 : remote;
@@ -20754,14 +20768,14 @@ function capResponse(text, tool2, maxBytes, artifact, advice = {}) {
 }
 function structuredContentFor(text, capped, hasSchema) {
   if (capped || !hasSchema) return void 0;
-  let parsed2;
+  let parsed3;
   try {
-    parsed2 = JSON.parse(text);
+    parsed3 = JSON.parse(text);
   } catch {
     return void 0;
   }
-  if (parsed2 === null || typeof parsed2 !== "object" || Array.isArray(parsed2)) return void 0;
-  return parsed2;
+  if (parsed3 === null || typeof parsed3 !== "object" || Array.isArray(parsed3)) return void 0;
+  return parsed3;
 }
 var LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 function isOriginAllowed(origin, allowed = []) {
@@ -20777,26 +20791,26 @@ init_redact();
 
 // src/mcp/resources.ts
 init_brand();
-import { existsSync as existsSync16, readdirSync as readdirSync12, readFileSync as readFileSync20, realpathSync as realpathSync4, statSync as statSync11 } from "fs";
-import { basename as basename8, dirname as dirname6, join as join27, relative as relative2, resolve as resolve10, sep as sep3 } from "path";
+import { existsSync as existsSync15, readdirSync as readdirSync12, readFileSync as readFileSync20, realpathSync as realpathSync4, statSync as statSync11 } from "fs";
+import { basename as basename7, dirname as dirname6, join as join27, relative as relative2, resolve as resolve9, sep as sep3 } from "path";
 import { fileURLToPath } from "url";
 var skillName = () => brand().name;
 var URI_SCHEME = "skill://";
 function resolveSkillRoot(moduleDir) {
   const here = moduleDir ?? dirname6(fileURLToPath(import.meta.url));
   const name2 = brand().name;
-  const candidates2 = [resolve10(here, ".."), resolve10(here, "..", "skills", name2), resolve10(here, "..", "..", "skills", name2)];
-  return candidates2.find((dir) => existsSync16(join27(dir, "SKILL.md")));
+  const candidates2 = [resolve9(here, ".."), resolve9(here, "..", "skills", name2), resolve9(here, "..", "..", "skills", name2)];
+  return candidates2.find((dir) => existsSync15(join27(dir, "SKILL.md")));
 }
 function listResources(moduleDir) {
   const root = resolveSkillRoot(moduleDir);
   if (!root) return [];
   const out = [describe(root, "SKILL.md", `${skillName()}: the skill`)];
   const refDir = join27(root, "references");
-  if (!existsSync16(refDir)) return out;
+  if (!existsSync15(refDir)) return out;
   for (const file of readdirSync12(refDir).sort()) {
     if (!file.endsWith(".md")) continue;
-    out.push(describe(root, join27("references", file), `${skillName()} reference: ${basename8(file, ".md")}`));
+    out.push(describe(root, join27("references", file), `${skillName()} reference: ${basename7(file, ".md")}`));
   }
   return out;
 }
@@ -20808,7 +20822,7 @@ function readResource(uri, moduleDir) {
   if (!root) throw new ResourceError("no skill payload found next to this build \u2014 nothing to read");
   const rel = uri.slice(URI_SCHEME.length);
   if (!rel) throw new ResourceError("empty resource path");
-  const target = resolve10(root, rel);
+  const target = resolve9(root, rel);
   const served = relative2(root, target).split(sep3).join("/");
   if (served !== "SKILL.md" && !/^references\/[^/]+\.md$/.test(served)) {
     throw new ResourceError(`not a resource this server serves: ${uri} (resources/list names them)`);
@@ -21093,11 +21107,11 @@ function toolSlots(max = MAX_IN_FLIGHT) {
   const waiting = [];
   return {
     acquire(signal) {
-      return new Promise((resolve15) => {
+      return new Promise((resolve14) => {
         const take = () => {
           active2++;
           let given = false;
-          resolve15(() => {
+          resolve14(() => {
             if (given) return;
             given = true;
             active2--;
@@ -21105,11 +21119,11 @@ function toolSlots(max = MAX_IN_FLIGHT) {
           });
         };
         if (active2 < max) return take();
-        if (signal?.aborted) return resolve15(void 0);
+        if (signal?.aborted) return resolve14(void 0);
         const leave = () => {
           const at = waiting.indexOf(wake);
           if (at >= 0) waiting.splice(at, 1);
-          resolve15(void 0);
+          resolve14(void 0);
         };
         const wake = () => {
           signal?.removeEventListener("abort", leave);
@@ -21186,20 +21200,20 @@ async function runStdioServer(adapter, opts = {}) {
     for await (const line of rl) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      let parsed2;
+      let parsed3;
       try {
-        parsed2 = JSON.parse(trimmed);
+        parsed3 = JSON.parse(trimmed);
       } catch {
         send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
         continue;
       }
-      if (Array.isArray(parsed2)) {
-        const refusal2 = batchRefusal(parsed2, negotiated);
+      if (Array.isArray(parsed3)) {
+        const refusal2 = batchRefusal(parsed3, negotiated);
         if (refusal2) {
           send({ jsonrpc: "2.0", id: null, error: { code: ERR_INVALID_REQUEST, message: refusal2 } });
           continue;
         }
-        const batch = parsed2;
+        const batch = parsed3;
         track3(
           (async () => {
             const out = [];
@@ -21209,11 +21223,11 @@ async function runStdioServer(adapter, opts = {}) {
         );
         continue;
       }
-      if (parsed2 === null || typeof parsed2 !== "object") {
+      if (parsed3 === null || typeof parsed3 !== "object") {
         send({ jsonrpc: "2.0", id: null, error: { code: ERR_INVALID_REQUEST, message: "invalid request: expected a JSON-RPC object" } });
         continue;
       }
-      track3(dispatch2(parsed2, send).catch(reportInternal(send)));
+      track3(dispatch2(parsed3, send).catch(reportInternal(send)));
     }
     await Promise.all(inFlight);
   } finally {
@@ -21256,14 +21270,14 @@ async function startHttpServer(adapter, opts = {}) {
   server.requestTimeout = REQUEST_TIMEOUT_MS2;
   server.headersTimeout = 6e4;
   server.keepAliveTimeout = 12e4;
-  return new Promise((resolve15, reject) => {
+  return new Promise((resolve14, reject) => {
     server.once("error", reject);
     server.listen(opts.port ?? 0, bind, () => {
       server.removeListener("error", reject);
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : opts.port ?? 0;
       const host = bind.includes(":") ? `[${bind}]` : bind;
-      resolve15({
+      resolve14({
         server,
         port,
         url: `http://${host}:${port}${MCP_PATH}`,
@@ -21341,15 +21355,15 @@ async function route(req, res, adapter, opts, slots) {
     sendJson(res, 400, { error: `could not read request body: ${e.message}` }, origin);
     return;
   }
-  let parsed2;
+  let parsed3;
   try {
-    parsed2 = JSON.parse(raw);
+    parsed3 = JSON.parse(raw);
   } catch {
     sendJson(res, 200, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }, origin);
     return;
   }
-  if (Array.isArray(parsed2)) {
-    const refusal2 = batchRefusal(parsed2, declared);
+  if (Array.isArray(parsed3)) {
+    const refusal2 = batchRefusal(parsed3, declared);
     if (refusal2) {
       sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: ERR_INVALID_REQUEST, message: refusal2 } }, origin);
       return;
@@ -21373,7 +21387,7 @@ async function route(req, res, adapter, opts, slots) {
       release2();
     }
   };
-  const single = Array.isArray(parsed2) ? void 0 : parsed2;
+  const single = Array.isArray(parsed3) ? void 0 : parsed3;
   const token = single?.params?._meta;
   const asked = typeof single?.id === "string" || typeof single?.id === "number";
   if (asked && token?.progressToken !== void 0 && accept.includes("text/event-stream")) {
@@ -21390,7 +21404,7 @@ data: ${JSON.stringify(m)}
   }
   const out = [];
   const collect = (m) => void out.push(m);
-  const messages = Array.isArray(parsed2) ? parsed2 : [parsed2];
+  const messages = Array.isArray(parsed3) ? parsed3 : [parsed3];
   for (const m of messages) await handle(m, collect, { signal: lost.signal, notify: () => {
   } });
   if (out.length === 0) {
@@ -21398,7 +21412,7 @@ data: ${JSON.stringify(m)}
     res.end();
     return;
   }
-  sendJson(res, 200, Array.isArray(parsed2) ? out : out[0], origin);
+  sendJson(res, 200, Array.isArray(parsed3) ? out : out[0], origin);
 }
 function bearerMatches(sent, token) {
   const m = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(sent ?? "");
@@ -21425,7 +21439,7 @@ function sendJson(res, status, body, origin, extra = {}) {
 }
 var DRAIN_LIMIT = MAX_BODY_BYTES2 * 8;
 function readBody(req) {
-  return new Promise((resolve15, reject) => {
+  return new Promise((resolve14, reject) => {
     const chunks = [];
     let size = 0;
     let over = false;
@@ -21449,7 +21463,7 @@ function readBody(req) {
     });
     req.on("end", () => {
       if (over) reject(new Error("too large"));
-      else resolve15(Buffer.concat(chunks).toString("utf8"));
+      else resolve14(Buffer.concat(chunks).toString("utf8"));
     });
     req.on("error", reject);
     req.on("aborted", () => reject(new Error("client aborted the request")));
@@ -21524,13 +21538,13 @@ async function browserDoctor(own = {}) {
 }
 
 // src/browser/mcp.ts
-import { resolve as resolve13 } from "path";
+import { resolve as resolve12 } from "path";
 
 // src/mcp/policy.ts
 import { lookup as dnsLookup } from "dns/promises";
 import { realpathSync as realpathSync5 } from "fs";
 import { isIP } from "net";
-import { isAbsolute as isAbsolute5, relative as relative3, resolve as resolve11, sep as sep4 } from "path";
+import { isAbsolute as isAbsolute5, relative as relative3, resolve as resolve10, sep as sep4 } from "path";
 var V4_NON_PUBLIC = [
   ["0.0.0.0", 8],
   // "this network" — 0.0.0.0 itself reaches the local host
@@ -21603,14 +21617,14 @@ function isPublicAddress(ip) {
 }
 var systemLookup = (host) => dnsLookup(host, { all: true, verbatim: true });
 async function publicUrlRefusal(url, lookup2 = systemLookup) {
-  let parsed2;
+  let parsed3;
   try {
-    parsed2 = new URL(url);
+    parsed3 = new URL(url);
   } catch {
     return `not a URL: ${url}`;
   }
-  if (parsed2.protocol !== "http:" && parsed2.protocol !== "https:") return `${parsed2.protocol} is not http(s)`;
-  const host = parsed2.hostname.startsWith("[") ? parsed2.hostname.slice(1, -1) : parsed2.hostname;
+  if (parsed3.protocol !== "http:" && parsed3.protocol !== "https:") return `${parsed3.protocol} is not http(s)`;
+  const host = parsed3.hostname.startsWith("[") ? parsed3.hostname.slice(1, -1) : parsed3.hostname;
   if (isIP(host)) return isPublicAddress(host) ? void 0 : `${host} is not a public address`;
   let addresses;
   try {
@@ -21626,14 +21640,14 @@ function publicUrlsOnly(lookup2) {
   return async (url) => await publicUrlRefusal(url, lookup2) === void 0;
 }
 function confinePath(root, requested) {
-  const rootLex = resolve11(root);
+  const rootLex = resolve10(root);
   const rootReal = realpathSync5(root);
   const under = (base2, p) => {
     const rel = relative3(base2, p);
     return !isAbsolute5(rel) && rel !== ".." && !rel.startsWith(`..${sep4}`);
   };
   const outside = new Error(`${requested} is outside ${rootLex}, the only directory this server reads files from`);
-  const target = resolve11(rootLex, requested);
+  const target = resolve10(rootLex, requested);
   if (!under(rootLex, target) && !under(rootReal, target)) throw outside;
   let real;
   try {
@@ -22135,7 +22149,7 @@ var Host = class {
   localFile(p) {
     const root = this.policy.extractRoot;
     if (root === void 0 && this.policy.noLocalFiles) throw new ToolError(`${p} is a path on this machine, and this server reads no local files.`);
-    if (root === void 0) return resolve13(this.deps.cwd ?? process.cwd(), p);
+    if (root === void 0) return resolve12(this.deps.cwd ?? process.cwd(), p);
     try {
       return confinePath(root, p);
     } catch (e) {
@@ -22309,7 +22323,7 @@ init_fetch();
 init_html();
 init_exec();
 init_walls();
-import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync21, rmSync as rmSync9, writeFileSync as writeFileSync11 } from "fs";
+import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync21, rmSync as rmSync9, writeFileSync as writeFileSync10 } from "fs";
 import { tmpdir as tmpdir4 } from "os";
 import { join as join30 } from "path";
 var ALL_HARNESSES = ["claude", "codex", "opencode"];
@@ -22391,7 +22405,7 @@ function invocation(h, schema, work) {
   if (h === "codex") {
     const schemaFile = join30(work, "schema.json");
     const outFile = join30(work, "out.json");
-    writeFileSync11(schemaFile, JSON.stringify(schema));
+    writeFileSync10(schemaFile, JSON.stringify(schema));
     return {
       args: [
         "--search",
@@ -23170,7 +23184,7 @@ function mcpPolicy(args, allowRemote) {
   const rootArg = argValue(args, "extract-root") ?? env("EXTRACT_ROOT");
   let extractRoot;
   if (rootArg !== void 0) {
-    extractRoot = resolve14(rootArg);
+    extractRoot = resolve13(rootArg);
     let isDir = false;
     try {
       isDir = statSync13(extractRoot).isDirectory();
@@ -23540,13 +23554,13 @@ function webindexAdapter(policy = {}) {
     const named2 = String(raw);
     if (!guarded && isAbsolute7(named2)) return named2;
     const base2 = videoRoot();
-    if (!guarded) return resolve14(base2, named2);
+    if (!guarded) return resolve13(base2, named2);
     if (!/^[A-Za-z0-9._-]+$/.test(named2) || named2 === "." || named2 === "..") {
       throw new ToolError(`\`dir\` must be the name of a directory inside ${base2} on this server, not a path.`);
     }
     mkdirSync11(base2, { recursive: true });
     const target = join31(base2, named2);
-    const rel = existsSync18(target) ? relative4(realpathSync6(base2), realpathSync6(target)) : "";
+    const rel = existsSync17(target) ? relative4(realpathSync6(base2), realpathSync6(target)) : "";
     if (rel === ".." || rel.startsWith(`..${sep5}`) || isAbsolute7(rel)) {
       throw new ToolError(`${named2} leads outside ${base2}, the only directory this server writes videos to.`);
     }
@@ -24070,8 +24084,8 @@ ${note ? `note: ${note}
         if (!found.length) throw new ToolError(`${url} is not a feed and advertises none.`);
         const feeds = [];
         for (const f of found) {
-          const parsed2 = await fetchFeed(f, { signal, authorizeUrl: guard });
-          if (parsed2) feeds.push({ url: f, ...parsed2 });
+          const parsed3 = await fetchFeed(f, { signal, authorizeUrl: guard });
+          if (parsed3) feeds.push({ url: f, ...parsed3 });
         }
         if (!feeds.length) throw new ToolError(`${url} advertises ${found.length} feed(s), none of which parsed.`);
         return { text: JSON.stringify(feeds, null, 2) };
@@ -24131,18 +24145,18 @@ ${note ? `note: ${note}
           refresh: args.refresh === true,
           lang: args.lang ? String(args.lang) : void 0,
           signal,
-          knownHostsOnly: guarded
+          knownHostsOnly: guarded,
+          markdown: true
         });
         if (!r.ok) {
           if (!r.older) throw new ToolError(`No transcript for ${redactUrls(url)}: ${r.reason}.`);
-          const { dir: kept, transcript, meta } = r.older;
-          return { text: `${readFileSync22(transcript, "utf8")}
+          const { dir: kept, markdown, meta } = r.older;
+          return { text: `${markdown}
 ---
 run: ${kept}
 via: ${meta.via} (NOT refreshed: ${r.reason})` };
         }
-        const text = r.markdown ?? readFileSync22(r.transcript, "utf8");
-        return { text: `${text}
+        return { text: `${r.markdown}
 ---
 run: ${r.dir}
 via: ${r.meta.via}${r.reused ? " (already on disk)" : ""}` };
@@ -24280,16 +24294,16 @@ function positionalLimit(args) {
   return { max: 1 };
 }
 async function dispatch(argv) {
-  const parsed2 = parseArgs(argv, SPEC);
-  if (parsed2.kind === "help") {
-    process.stdout.write((parsed2.command ? commandHelp(parsed2.command) : HELP) + "\n");
+  const parsed3 = parseArgs(argv, SPEC);
+  if (parsed3.kind === "help") {
+    process.stdout.write((parsed3.command ? commandHelp(parsed3.command) : HELP) + "\n");
     return;
   }
-  if (parsed2.kind === "version") {
+  if (parsed3.kind === "version") {
     process.stdout.write(ENGINE_VERSION + "\n");
     return;
   }
-  const args = parsed2;
+  const args = parsed3;
   const cmd = args.command;
   const arity2 = positionalLimit(args);
   if (args.positional.length > arity2.max) {
@@ -24335,7 +24349,7 @@ async function dispatch(argv) {
     const bad = urls.find((u) => !/^https?:\/\//i.test(u));
     if (bad !== void 0) {
       usage(
-        `fetch needs an http(s) URL${urls.length > 1 ? `, got "${bad}"` : ""}${existsSync18(bad) ? ` \u2014 for a file on disk, \`webindex extract ${bad}\`` : ""}`
+        `fetch needs an http(s) URL${urls.length > 1 ? `, got "${bad}"` : ""}${existsSync17(bad) ? ` \u2014 for a file on disk, \`webindex extract ${bad}\`` : ""}`
       );
     }
     const fullPage = argBool(args, "full-page");
@@ -24421,7 +24435,7 @@ async function dispatch(argv) {
       process.stdout.write(
         JSON.stringify(
           {
-            file: basename9(path),
+            file: basename8(path),
             extractor: r.extractor,
             chars: r.text.length,
             reason: r.reason,
@@ -24676,8 +24690,8 @@ async function dispatch(argv) {
     if (!found.length) fail(`${target} advertises no feed`);
     const feeds = [];
     for (const f of found) {
-      const parsed3 = await fetchFeed(f);
-      if (parsed3) feeds.push({ url: f, ...parsed3 });
+      const parsed4 = await fetchFeed(f);
+      if (parsed4) feeds.push({ url: f, ...parsed4 });
     }
     if (!feeds.length) fail(`${target} advertises ${found.length} feed(s), none of which parsed`);
     emit(
@@ -24871,18 +24885,19 @@ async function dispatch(argv) {
     if (action === "fetch") {
       const url = args.positional[1];
       if (!url) usage("usage: webindex video fetch <url> [--out <dir>] [--lang <tag>] [--refresh] [--json]");
-      const r = await fetchVideoRun(url, root, { refresh: argBool(args, "refresh"), lang: argValue(args, "lang") });
+      const print = isNoWrite() && !asJson;
+      const r = await fetchVideoRun(url, root, { refresh: argBool(args, "refresh"), lang: argValue(args, "lang"), markdown: print });
       if (!r.ok) {
         if (asJson) process.stdout.write(jsonLine(r));
-        else if (r.older) process.stdout.write(isNoWrite() ? readFileSync22(r.older.transcript, "utf8") : `${r.older.transcript}
+        else if (r.older) process.stdout.write(print ? r.older.markdown : `${r.older.transcript}
 `);
         failAfterOutput(`no transcript for ${redactUrls(url)}: ${r.reason}`);
         return;
       }
       const summary = { ...r, title: r.meta.title, via: r.meta.via, duration: r.meta.duration };
       if (asJson) process.stdout.write(jsonLine(summary));
-      else if (isNoWrite()) {
-        process.stdout.write(r.markdown ?? readFileSync22(r.transcript, "utf8"));
+      else if (print) {
+        process.stdout.write(r.markdown);
       } else {
         const m = r.meta;
         const facts = [m.channel, m.duration !== void 0 ? formatStamp(m.duration) : void 0, m.via, `${r.segments} segment${r.segments === 1 ? "" : "s"}`].filter(Boolean).join(" \xB7 ");
@@ -24925,7 +24940,7 @@ ${rows.join("\n")}
         const r2 = await fetchVideoRun(url, root, { lang: argValue(args, "lang") });
         if (!r2.ok) fail(`no transcript for ${redactUrls(url)}: ${r2.reason}`);
         runDir = r2.dir;
-      } else runDir = readVideoRun(join31(root, target)) ? join31(root, target) : resolve14(target);
+      } else runDir = readVideoRun(join31(root, target)) ? join31(root, target) : resolve13(target);
       const r = await extractFrames(runDir, { effort, ...url ? { url } : {} });
       if (!r.ok) {
         if (asJson) process.stdout.write(jsonLine(r));
@@ -25012,7 +25027,7 @@ ${rows.join("\n")}
   }
   if (cmd === "skill") {
     const action = args.positional[0] ?? "";
-    const root = resolve14(argValue(args, "root") ?? process.cwd());
+    const root = resolve13(argValue(args, "root") ?? process.cwd());
     const asJson = argBool(args, "json");
     if (!SKILL_ACTIONS.includes(action)) usage(`usage: webindex skill ${SKILL_ACTIONS.join("|")}`);
     if (action === "init") {
@@ -25020,7 +25035,7 @@ ${rows.join("\n")}
       if (!name2) usage("usage: webindex skill init <name> [--root <dir>]");
       const badName = skillNameProblem(name2);
       if (badName) usage(badName);
-      const r = scaffoldSkill(root, name2, { exists: existsSync18 });
+      const r = scaffoldSkill(root, name2, { exists: existsSync17 });
       for (const e of r.errors) process.stderr.write(`  ${e}
 `);
       if (asJson) process.stdout.write(jsonLine(r));
@@ -25168,7 +25183,7 @@ ${rows.join("\n")}
       let surface;
       let surfaceProblem;
       const flagList = (v) => v == null || typeof v === "string" || typeof v[Symbol.iterator] !== "function" ? void 0 : [...v];
-      if (existsSync18(built)) {
+      if (existsSync17(built)) {
         try {
           const mod = await import(pathToFileURL2(built).href);
           const valueFlags = flagList(mod.VALUE_FLAGS);
@@ -25203,7 +25218,7 @@ webindex: ${bad} problem(s) \u2014 the published skill would not install correct
     }
     if (action === "copy") {
       const from = join31(root, "scripts", `${config.name}.mjs`);
-      if (!existsSync18(from)) fail(`missing ${relative4(root, from)} \u2014 run the build first`);
+      if (!existsSync17(from)) fail(`missing ${relative4(root, from)} \u2014 run the build first`);
       const to = join31(root, "skills", config.name, "scripts", `${config.name}.mjs`);
       ensureDir(join31(to, ".."));
       writeArtifact(to, readFileSync22(from, "utf8"));
