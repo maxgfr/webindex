@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { envInt, envName } from "../brand.js";
 import { isNoWrite } from "../no-write.js";
 import { extractFrames, type FrameEffort, type FramesResult } from "./frames.js";
+import { restoreRun } from "./generation.js";
 import { assessTranscript, enabledTranscribers, everyRungOff, videoDeps, type VideoDeps, type VideoTranscript } from "./ladder.js";
 import { transcriptMarkdown } from "./markdown.js";
 import { readVideoRun, servesLang, type VideoRunMeta, type VideoRunResult, withOlderRun, writeRun } from "./run.js";
@@ -188,7 +189,7 @@ async function whisperFile(
  * (`<PREFIX>_VIDEO_ENGINES`, `<PREFIX>_WHISPER_MAX=0`): then no command runs.
  * Never throws.
  *
- * meta.json is written last and records the file (`file`), so localFileOf
+ * meta.json records the file (`file`), so localFileOf
  * finds it again for frames. Under NO_WRITE the transcript comes back in
  * `markdown` and nothing is written. A refresh that fails leaves the run there
  * was, and says so (see fetchVideoRun).
@@ -213,6 +214,7 @@ async function readLocalRun(file: string, root: string, opts: LocalRunOptions): 
   const dir = join(root, key);
   const transcriptPath = join(dir, "TRANSCRIPT.md");
   if (!opts.refresh) {
+    await restoreRun(dir).catch(() => {});
     const kept = readVideoRun(dir);
     if (kept && existsSync(transcriptPath) && servesLang(kept.meta, opts.lang))
       return { ok: true, id: key, dir, transcript: transcriptPath, reused: true, meta: kept.meta, segments: kept.segments.length };
@@ -269,7 +271,7 @@ async function readLocalRun(file: string, root: string, opts: LocalRunOptions): 
   const done = { ok: true as const, id: key, dir, transcript: transcriptPath, reused: false, meta: runMeta, segments: segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    writeRun(dir, segments, markdown, runMeta);
+    await writeRun(dir, segments, markdown, runMeta);
   } catch (e) {
     return { ok: false, id: key, reason: `cannot write the run in ${dir}: ${(e as Error).message}` };
   }

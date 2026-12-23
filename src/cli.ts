@@ -30,6 +30,7 @@ import {
   type FrameEffort,
   fetchVideoRun,
   formatStamp,
+  readVideoRun,
   searchVideoRuns,
   VIDEO_TRANSCRIBERS,
   videoRoot,
@@ -3012,7 +3013,7 @@ async function dispatch(argv: string[]): Promise<void> {
         const r = await fetchVideoRun(url, root, { lang: argValue(args, "lang") });
         if (!r.ok) fail(`no transcript for ${redactUrls(url)}: ${r.reason}`);
         runDir = r.dir;
-      } else runDir = existsSync(join(root, target, "meta.json")) ? join(root, target) : resolve(target);
+      } else runDir = readVideoRun(join(root, target)) ? join(root, target) : resolve(target);
       const r = await extractFrames(runDir, { effort: effort as FrameEffort, ...(url ? { url } : {}) });
       if (!r.ok) {
         if (asJson) process.stdout.write(jsonLine(r));

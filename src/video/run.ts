@@ -1,10 +1,11 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { env, envName, userTmpDir } from "../brand.js";
-import { allOrNothing, ensureDir, isNoWrite, writeArtifact } from "../no-write.js";
+import { isNoWrite } from "../no-write.js";
 import { openPrivateTmpDir } from "../private-dir.js";
 import { redactUrls } from "../redact.js";
 import { bm25Score, buildBm25Index, type Bm25Doc } from "../rank.js";
+import { readWhole, replaceRun, restoreRun, setAside } from "./generation.js";
 import { transcribeVideo, videoDeps, type VideoLadderOptions, type VideoTranscriberId, type VideoTranscript } from "./ladder.js";
 import { formatStamp, transcriptMarkdown } from "./markdown.js";
 import { videoSource, videoUrlAt } from "./url.js";
@@ -91,6 +92,10 @@ const readJson = <T>(path: string): T | undefined => {
 
 /** A run already on disk: its metadata and segments, or undefined when either is missing or unreadable. */
 export function readVideoRun(dir: string): { meta: VideoRunMeta; segments: VideoSegment[] } | undefined {
+  return readWhole(dir, readFiles);
+}
+
+function readFiles(dir: string): { meta: VideoRunMeta; segments: VideoSegment[] } | undefined {
   const meta = readJson<VideoRunMeta>(join(dir, "meta.json"));
   const segments = readJson<VideoSegment[]>(join(dir, "segments.json"));
   if (!meta?.id || !Array.isArray(segments)) return undefined;
@@ -100,14 +105,13 @@ export function readVideoRun(dir: string): { meta: VideoRunMeta; segments: Video
   return { meta: webpageUrl && webpageUrl !== meta.webpageUrl ? { ...meta, webpageUrl, signed: true } : meta, segments };
 }
 
-/** Write a run's three files, meta.json last; when one cannot be, the run that was there is left whole. */
-export function writeRun(dir: string, segments: VideoSegment[], markdown: string, meta: VideoRunMeta): void {
-  ensureDir(dir);
-  const [segmentsPath, transcriptPath, metaPath] = ["segments.json", "TRANSCRIPT.md", "meta.json"].map((f) => join(dir, f)) as [string, string, string];
-  allOrNothing([segmentsPath, transcriptPath, metaPath], () => {
-    writeArtifact(segmentsPath, `${JSON.stringify(segments, null, 1)}\n`);
-    writeArtifact(transcriptPath, markdown);
-    writeArtifact(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+/** Write a run's three files, in place of those of an earlier reading: all of them, or none (see replaceRun). */
+export function writeRun(dir: string, segments: VideoSegment[], markdown: string, meta: VideoRunMeta): Promise<void> {
+  return replaceRun(dir, (next) => {
+    writeFileSync(join(next, "segments.json"), `${JSON.stringify(segments, null, 1)}\n`);
+    writeFileSync(join(next, "TRANSCRIPT.md"), markdown);
+    writeFileSync(join(next, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
+    return [];
   });
 }
 
@@ -118,8 +122,9 @@ export const readOn = (meta: VideoRunMeta): string => (typeof meta.fetchedAt ===
  * What a failed refresh answers: why, and that the run in `dir`, read earlier,
  * is what is left to use. Unchanged when there is no such run.
  */
-export function withOlderRun(r: VideoRunResult, dir: string | undefined): VideoRunResult {
+export async function withOlderRun(r: VideoRunResult, dir: string | undefined): Promise<VideoRunResult> {
   if (r.ok || !dir) return r;
+  await restoreRun(dir).catch(() => {});
   const run = readVideoRun(dir);
   const transcript = join(dir, "TRANSCRIPT.md");
   if (!run || !existsSync(transcript)) return r;
@@ -137,8 +142,8 @@ export function withOlderRun(r: VideoRunResult, dir: string | undefined): VideoR
  * Never throws: a video with no transcript, or a run that cannot be written,
  * comes back as a reason.
  *
- * meta.json is written last, so a run cut short is never taken for a whole
- * one. Under NO_WRITE nothing is written, and nothing is collected either —
+ * The run is replaced whole, so one cut short is never taken for a whole one,
+ * nor for a part of the one before it. Under NO_WRITE nothing is written, and nothing is collected either —
  * the transcript comes back in `markdown`: a long-lived MCP server would
  * otherwise keep every transcript it ever read in memory.
  *
@@ -158,15 +163,17 @@ export async function fetchVideoRun(url: string, root: string, opts: VideoLadder
 export async function readRun(url: string, root: string, opts: VideoLadderOptions & { refresh?: boolean } = {}): Promise<VideoRunResult> {
   const source = videoSource(url, { anySite: !opts.knownHostsOnly });
   if (!source) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}` };
-  const kept = (key: string): VideoRunResult | undefined => {
+  const kept = async (key: string): Promise<VideoRunResult | undefined> => {
+    if (opts.refresh) return undefined;
     const dir = join(root, key);
-    const run = opts.refresh ? undefined : readVideoRun(dir);
+    await restoreRun(dir).catch(() => {});
+    const run = readVideoRun(dir);
     if (!run || !existsSync(join(dir, "TRANSCRIPT.md")) || !servesLang(run.meta, opts.lang)) return undefined;
     return { ok: true, id: key, dir, transcript: join(dir, "TRANSCRIPT.md"), reused: true, meta: run.meta, segments: run.segments.length };
   };
   // A known host's URL names its run: no yt-dlp at all for a video already read.
   if (source.key) {
-    const reused = kept(source.key);
+    const reused = await kept(source.key);
     if (reused) return reused;
   }
   // Any other page is probed first — once, the ladder reuses the probe — to learn its key.
@@ -174,7 +181,7 @@ export async function readRun(url: string, root: string, opts: VideoLadderOption
   if (!source.key) {
     const probe = await probeVideo(source.url, videoDeps(opts.deps).run, opts.signal, opts.knownHostsOnly);
     if ("error" in probe) return { ok: false, reason: probe.error };
-    const reused = kept(probe.meta.key ?? probe.meta.id);
+    const reused = await kept(probe.meta.key ?? probe.meta.id);
     if (reused) return reused;
     probed = probe;
   }
@@ -195,7 +202,7 @@ export async function readRun(url: string, root: string, opts: VideoLadderOption
   const done = { ok: true as const, id, dir, transcript: transcriptPath, reused: false, meta, segments: t.segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    writeRun(dir, t.segments, markdown, meta);
+    await writeRun(dir, t.segments, markdown, meta);
   } catch (e) {
     return { ok: false, id, reason: `cannot write the run in ${dir}: ${(e as Error).message}` };
   }
@@ -253,17 +260,13 @@ export function listVideoRuns(dir: string): { dir: string; meta: VideoRunMeta; s
   if (self) return [{ dir, ...self }];
   let names: string[] = [];
   try {
-    names = readdirSync(dir).sort();
+    names = [...new Set([...readdirSync(dir), ...setAside(dir)])].sort();
   } catch {
     return [];
   }
   return names.flatMap((name) => {
     const child = join(dir, name);
-    try {
-      if (!statSync(child).isDirectory()) return [];
-    } catch {
-      return [];
-    }
+    // No folder, no run: readVideoRun looks for none in a file.
     const run = readVideoRun(child);
     return run ? [{ dir: child, ...run }] : [];
   });
@@ -287,7 +290,7 @@ export function unreadInCorpus(dir: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const v of Array.isArray(c?.videos) ? c.videos : []) {
     if (typeof v?.id !== "string" || typeof v.reason !== "string") continue;
-    const readAt = Date.parse(String(readJson<{ fetchedAt?: unknown }>(join(dir, v.id, "meta.json"))?.fetchedAt));
+    const readAt = Date.parse(String(readWhole(join(dir, v.id), (d) => readJson<{ fetchedAt?: unknown }>(join(d, "meta.json")))?.fetchedAt));
     // NaN, when either date is missing, is later than nothing.
     if (!(readAt > Date.parse(String(c!.createdAt)))) out.set(v.id, v.reason);
   }
