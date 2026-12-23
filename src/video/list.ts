@@ -1,10 +1,10 @@
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { ensureDir, isNoWrite, writeArtifact } from "../no-write.js";
 import { mapLimit } from "../pool.js";
 import { redactUrls } from "../redact.js";
 import { videoDeps, type VideoDeps, type VideoLadderOptions } from "./ladder.js";
 import { formatStamp } from "./markdown.js";
-import { readRun } from "./run.js";
+import { readRun, runOfPage } from "./run.js";
 import { knownVideo, youtubeListKind, youtubeVideoId } from "./url.js";
 import { classifyYtdlpError, runYtdlp, siteOfUrl, str } from "./ytdlp.js";
 
@@ -173,9 +173,13 @@ export async function fetchVideoCorpus(
     // The video's own title: a flat listing may carry a machine-translated one.
     opts.onVideo?.(++done, listed.videos.length, r.ok ? r.meta.title : v.title);
     // `id` is the run's key — the directory CORPUS.md points at, and check resolves V# through.
+    // For a video that could not be read it is what keeps an older transcript of
+    // it out of the searches (unreadInCorpus): the key the page gave before it
+    // failed, else that of the run read from it earlier. The listing's own id names no run.
+    const older = r.ok || r.id || v.key ? undefined : runOfPage(root, v.url);
     const base = {
       label: `V${i + 1}`,
-      id: r.ok ? r.id : (v.key ?? v.id),
+      id: r.id ?? v.key ?? (older ? basename(older) : v.id),
       title: r.ok ? r.meta.title : v.title,
       ...(v.duration !== undefined ? { duration: v.duration } : {}),
     };
