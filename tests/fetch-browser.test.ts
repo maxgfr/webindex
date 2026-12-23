@@ -407,6 +407,20 @@ describe("cachedFetchAndExtract and the browser rung", () => {
     expect(later.text).toBe(RENDERED);
   });
 
+  it("never lets the sign-in page a session ran out on replace the article, nor what the fetch had of it", async () => {
+    process.env[envName("CACHE_TTL_MS")] = "1000";
+    const url = "https://x.test/a";
+    await cachedFetchAndExtract(url, { browser: "always" }, true, 1000);
+    const finalUrl = "https://x.test/login";
+    const obstacle = { kind: "sign-in" as const, status: 200, finalUrl, signals: ["sign-in address"] };
+    read.mockResolvedValue(rendered(url, { finalUrl, obstacle, text: "Welcome back. Email. Password. Continue." }));
+    const stale = await cachedFetchAndExtract(url, { browser: "always" }, true, 5000);
+    expect(stale).toMatchObject({ text: RENDERED, cached: true });
+    expect(stale.note).toContain("led to a sign-in page; served the cached copy");
+    installFetchMock(routes([["x.test", { body: SHORT }]]));
+    expect((await fetchAndExtract(url, { browser: "fallback" })).text).toBe("Loading…");
+  });
+
   it("keeps a browser read per shape, like the built-in one", async () => {
     installFetchMock(routes([["x.test", { body: LONG }]]));
     read.mockImplementation(async (url, o) => rendered(url, { text: o?.format === "markdown" ? `# Markdown ${RENDERED}` : RENDERED }));

@@ -41,6 +41,7 @@ import { hiddenNote } from "../html.js";
 import { type CdpHandler, isSessionGone } from "./cdp.js";
 import { type Challenge, detectChallenge } from "./challenge.js";
 import { asksForAHuman, provenByMarkup } from "../human-check.js";
+import { signInNote, signInPage } from "../obstacle.js";
 import { isCheckSpeaking } from "../stand-in.js";
 import { browserDeps, type BrowserDeps } from "./deps.js";
 import { isSameBrowser, type LaunchOptions, socketPath } from "./launch.js";
@@ -284,7 +285,7 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
     const statusNow = () => status ?? nav.status ?? 200;
     const code = statusNow();
     const take = async (): Promise<ExtractResult> => {
-      const got = await page.send<{ result?: { value?: { html?: unknown; url?: unknown } } }>(
+      const got = await page.send<{ result?: { value?: { html?: unknown; url?: unknown; password?: unknown } } }>(
         "Runtime.evaluate",
         { expression: opts.fullPage ? WHOLE_DOCUMENT : READ_DOCUMENT, returnByValue: true },
         { timeoutMs },
@@ -292,8 +293,11 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
       const finalUrl = typeof got.result?.value?.url === "string" ? got.result.value.url : nav.url;
       const html = typeof got.result?.value?.html === "string" ? got.result.value.html : "";
       const read = extractFromHtml(html, finalUrl, opts);
-      const note = hiddenNote(read.hiddenDropped);
-      return { ...read, finalUrl, status: statusNow(), extractor: "browser", ...(note ? { note } : {}) };
+      // A session that ran out answers with the site's own door, under a 200: judged as the fetch judges it.
+      const field = got.result?.value?.password === true ? '<input type="password">' : "";
+      const door = signInPage(url, { url: finalUrl, status: statusNow(), body: html + field });
+      const note = [door && signInNote(url, finalUrl), hiddenNote(read.hiddenDropped)].filter(Boolean).join(" ");
+      return { ...read, finalUrl, status: statusNow(), extractor: "browser", ...(door ? { obstacle: door } : {}), ...(note ? { note } : {}) };
     };
     const seen = await detectChallenge(session);
     const first = await take();
@@ -310,7 +314,8 @@ async function render(url: string, opts: ReadPageOptions, deps: BrowserDeps, tim
     });
     const asIs = challenge?.blocking ? blocked(challenge) : first;
     if (!opts.human) return asIs;
-    const found = challenge?.blocking ? `${challenge.kind} challenge` : humanWall(first.text);
+    const door = first.obstacle?.kind === "sign-in" ? "sign-in page" : undefined;
+    const found = challenge?.blocking ? `${challenge.kind} challenge` : (humanWall(first.text) ?? door);
     // A challenge that clears in place leaves its own 403 as the last document heard: the page is read, so it is a 200.
     const past = (r: ExtractResult, note?: string): ExtractResult => ({
       ...r,
@@ -443,7 +448,7 @@ async function handOff(
       const challenge = await detectChallenge(session);
       if (!challenge?.blocking) {
         const r = await take();
-        if (!humanWall(r.text)) {
+        if (!humanWall(r.text) && r.obstacle?.kind !== "sign-in") {
           tell(`${cli}: got past it — read ${url}.`);
           return r;
         }

@@ -19,8 +19,18 @@ import { fakeSpawn } from "./helpers/fake-spawn.js";
 let fake: FakeCdp;
 let home: string;
 let script: ReturnType<typeof scriptBrowser>;
-/** What the page's document answers, per url. */
-let pages: Record<string, { html: string; status?: number; mime?: string; finalUrl?: string; probe?: Record<string, unknown>; bare?: boolean }>;
+/** What a page's document answers. */
+interface FakeDocument {
+  html: string;
+  status?: number;
+  mime?: string;
+  finalUrl?: string;
+  probe?: Record<string, unknown>;
+  bare?: boolean;
+  /** A password to type is on the page, wherever its form went. */
+  password?: boolean;
+}
+let pages: Record<string, FakeDocument>;
 let navigate: FakeHandler;
 
 const ARTICLE = `<html><head><title>Rendered</title></head><body><nav>Home</nav><article><h1>Inserted by script</h1><p>${"Hydrated content. ".repeat(20)}</p></article></body></html>`;
@@ -62,7 +72,10 @@ beforeEach(async () => {
     const url = urlOf(sessionId);
     const page = pages[url];
     if (p.expression.includes("outerHTML") && page?.bare) return { result: { type: "object", value: {} } };
-    if (p.expression.includes("outerHTML")) return { result: { type: "object", value: { html: page?.html ?? "<html></html>", url: page?.finalUrl ?? url } } };
+    if (p.expression.includes("outerHTML")) {
+      const value = { html: page?.html ?? "<html></html>", url: page?.finalUrl ?? url, ...(page?.password ? { password: true } : {}) };
+      return { result: { type: "object", value } };
+    }
     if (p.expression.includes("document.cookie")) return { result: { type: "object", value: { url, title: "", text: "", ...page?.probe } } };
     return { result: { type: "undefined" } }; // the Navigation Timing status: not exposed
   });
@@ -171,6 +184,26 @@ describe("readRenderedPage", () => {
     pages["https://quiet.test/"] = { html: ARTICLE };
     const r = await readRenderedPage("https://quiet.test/", { cdp: fake.port, waitUntil: "load", deps: deps() });
     expect(r.status).toBe(200);
+  });
+
+  it("knows the sign-in page it was led to, as the fetch does, and not one it was asked for", async () => {
+    const lost = `<html><head><title>Members</title></head><body><h1>Welcome back</h1><p>${"Read every issue of the review. ".repeat(20)}</p>`;
+    const form = `<form><input name="user"><input type="password" name="p"><button>Continue</button></form>`;
+    const open = (url: string) => readRenderedPage(url, { cdp: fake.port, waitUntil: "load", deps: deps() });
+    fake.addTarget();
+    const url = "https://review.test/article";
+    const finalUrl = "https://review.test/login?next=%2Farticle";
+    pages[url] = { html: `${lost}${form}</body></html>`, status: 200, finalUrl };
+    const r = await open(url);
+    expect(r).toMatchObject({ status: 200, obstacle: { kind: "sign-in", finalUrl } });
+    expect(r.note).toContain(`led to a sign-in page (${finalUrl})`);
+    // Its form was in a dialog, which the copy that is read leaves out.
+    pages[url] = { html: `${lost}</body></html>`, status: 200, finalUrl, password: true };
+    expect((await open(url)).obstacle).toMatchObject({ kind: "sign-in" });
+    pages["https://review.test/login"] = { html: `${lost}${form}</body></html>`, status: 200 };
+    expect(await open("https://review.test/login")).not.toHaveProperty("obstacle");
+    pages[url] = { html: ARTICLE, status: 200, finalUrl: "https://review.test/articles/article" };
+    expect(await open(url)).not.toHaveProperty("obstacle");
   });
 
   it("waits for a quiet network after load by default, and goes on when it never comes", async () => {

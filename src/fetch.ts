@@ -54,7 +54,7 @@ import { type BrowserFetchMode, browserFetchModeFor, type HumanHandoff, type Hum
 import { challengePage, looksLikeJunkExtraction, readFellShort } from "./junk.js";
 import { challengeUrlVendor } from "./challenge-url.js";
 import { challengeUrl, usefulChars } from "./walls.js";
-import { paidNote, type ReadObstacle, readObstacle, signInPage, unknownDoi } from "./obstacle.js";
+import { paidNote, type ReadObstacle, readObstacle, signInNote, signInPage, unknownDoi } from "./obstacle.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
 import { redactUrls } from "./redact.js";
 import { declaresPaidContent } from "./structured.js";
@@ -1681,8 +1681,9 @@ export async function fetchAndExtract(
   const why = browser === "fallback" && seen.page && !opts.signal?.aborted ? (worthRendering(res) ?? (walled ? `read a ${walled}` : undefined)) : undefined;
   if (!why) return res;
   const got = await renderInBrowser(url, opts);
-  // The browser's read, unless it is no better: empty, or a challenge it was not let through.
-  if (got.result?.text.trim())
+  // The browser's read, unless it is no better: empty, a challenge it was not let through, or a
+  // sign-in page where the fetch had some of the page.
+  if (got.result?.text.trim() && !(got.result.obstacle?.kind === "sign-in" && res.text.trim()))
     return {
       ...(await named(url, got.result, opts)),
       note: [`Read ${url} in the browser: the built-in fetch ${why}.`, got.result.note].filter(Boolean).join(" "),
@@ -2106,7 +2107,7 @@ async function readNatively(
       ? `Read ${url} but its HTML holds no text${/<script[\s>]/i.test(body) ? ": its scripts draw the page, and only a browser runs them" : ""}.`
       : undefined;
   const paid = extracted.paywalled && extracted.text ? paidNote(url) : undefined;
-  const led = isHtml && door ? `${url} led to a sign-in page (${res.url}): this is that page's text, not the one asked for.` : undefined;
+  const led = isHtml && door ? signInNote(url, res.url) : undefined;
   const { paywalled, hiddenDropped, ...read } = extracted;
   return {
     ...read,

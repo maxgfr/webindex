@@ -126,6 +126,10 @@ export function signInPage(asked: string, res: { url: string; status: number; bo
   return undefined;
 }
 
+/** What a read led to a sign-in page says of its text. */
+export const signInNote = (asked: string, finalUrl: string): string =>
+  `${asked} led to a sign-in page (${finalUrl}): this is that page's text, not the one asked for.`;
+
 /**
  * The DOI a publisher's address is made of, or undefined. Stricter than
  * doiFromUrl: a registry asked about a DOI with a page's suffix left on it
