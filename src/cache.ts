@@ -194,9 +194,15 @@ async function currentExtractor(
 // online and offline caches usable.
 const DOCUMENT_NAMESPACES: CacheNamespace[] = [PDF_CACHE_NS, DOC_CACHE_NS, VIDEO_CACHE_NS, "pdf-inspector", "pdftotext", "anydoc", "ocr"];
 const WRITTEN_NAMESPACES: CacheNamespace[] = ["native", "firecrawl", "browser", ...DOCUMENT_NAMESPACES, HOST_CACHE_NS];
-/** The variant `ns` files `variant` under: all of it for the built-in reader's namespaces, the format alone for Firecrawl's and the host's, nothing for a document's. */
+/**
+ * The variant `ns` files `variant` under: all of it for the built-in reader's
+ * namespaces, the format alone for Firecrawl's, nothing for a document's. For the
+ * host's, the format and whether it is the whole page: its article serves a read
+ * with or without the consent banner, never one of everything on the page.
+ */
 function variantKey(ns: CacheNamespace, variant: CacheVariant): CacheVariant {
   if (ns === "native" || ns === "browser") return variant;
+  if (ns === HOST_CACHE_NS && (variant === "full" || variant === "full-md")) return variant;
   if (ns === "firecrawl" || ns === HOST_CACHE_NS) return MARKDOWN_VARIANTS.includes(variant) ? "md" : "";
   return "";
 }
@@ -531,6 +537,7 @@ export async function cachedFetchAndExtract(
     const about = [
       note,
       entry.provided && providedNote(url, entry.provided, entry.finalUrl),
+      opts.fullPage && entry.provided?.extracted === "article" && "It is the article alone, not the whole page asked for.",
       entry.truncated && `The cached text of ${url} is a prefix: the page overran the response size cap.`,
       entry.paywalled && paidNote(url),
       hiddenNote(entry.hiddenDropped),
@@ -633,7 +640,8 @@ export async function cachedFetchAndExtract(
  * Keep a host's text (readHostPage) where a fetched page is kept: later reads of
  * the URL through the cache get it, marked `provided`, for the TTL. It is filed
  * apart from this engine's own reads, so it never replaces one, and any later
- * successful read is preferred to it once it is newer. False when nothing was
+ * successful read is preferred to it once it is newer. The article of a page is
+ * kept apart from the whole of it (see ProvidedBy). False when nothing was
  * stored: no text, not a host's text, a check, a sign-in form or an error in the
  * page's place, one brought for another address than
  * `url` (or where its tool ended), or a cache this run may not write.
@@ -644,9 +652,12 @@ export function storeHostPage(url: string, read: Extract, opts: { acceptLanguage
   if (![read.provided.url, read.finalUrl].some((u) => u && page(u) === page(url))) return false;
   if (isCheckSpeaking(read.text) || insteadOf(url, read)) return false;
   const lang = opts.acceptLanguage ?? "";
-  const variant: CacheVariant = opts.format === "markdown" ? "md" : "";
-  writeCache(url, read, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);
-  return cacheReader(url, lang).entry(HOST_CACHE_NS, variant)?.provided !== undefined;
+  const { extracted } = read.provided;
+  // A text that came as text is all the host has, for either request.
+  const wholes = extracted ? [extracted === "page"] : [false, true];
+  const variants = wholes.map((fullPage) => variantOf({ fullPage, format: opts.format }));
+  for (const variant of variants) writeCache(url, read, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);
+  return cacheReader(url, lang).entry(HOST_CACHE_NS, variants[0]!)?.provided !== undefined;
 }
 
 // The entry a lookup made now may serve: its own namespace (or a document's),

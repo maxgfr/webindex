@@ -38,6 +38,12 @@ export interface ProvidedBy {
   relayed?: boolean;
   /** The address the text was brought for: storeHostPage files it under that one only. */
   url?: string;
+  /**
+   * What was taken of the markup it brought: the article, or the whole page
+   * (`fullPage`). Absent for a text that came as text, kept as it was. A stored
+   * article answers no request for the whole page.
+   */
+  extracted?: "article" | "page";
 }
 
 export interface HostPageOptions {
@@ -128,6 +134,7 @@ export function readHostPage(page: HostPage, opts: HostPageOptions = {}): Extrac
       ...(other.kind ? { obstacle: { kind: other.kind, status, finalUrl, signals: [`supplied text is ${other.what}`] } } : {}),
     };
   }
+  if (type === "text/html") provided.extracted = opts.fullPage ? "page" : "article";
   const paid = "paywalled" in read && read.paywalled;
   return {
     ...read,
