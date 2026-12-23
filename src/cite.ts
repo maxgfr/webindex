@@ -683,11 +683,18 @@ const isAddress = (groups: string): boolean => {
 //
 // Never one of three factors ("3·5·7"), nor digits that end a word or a formula,
 // nor a side of a calculation, which a sign ("−0·94") or a power of ten
-// ("3·5 × 10⁹") does not make.
+// ("3·5 × 10⁹") does not make. A unit between the pair and the sign hides none
+// of it: "4·25 kg = 100 kg" multiplies, where "0·94 kg = 940 g" cannot.
 const RAISED_PAIR =
   /(?<![\p{L}\p{N}.\u00B7\u2219])(\d+)[\u00B7\u2219](?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))(\d+)(?![\d\u00B7\u2219]|\.\d)/gu;
 const CALCULATED_AFTER = /^\s{0,3}(?:[=+*\u00F7\u2212]|\u00D7(?!\s?10))/;
 const CALCULATED_BEFORE = /(?:[\d)]\s{0,3}[=+\u2212]|[*\u00D7\u00F7])\s{0,3}$/;
+const UNIT = String.raw`(?:[%\u2030$\u00A3\u20AC]|\u00B0[CF]?|(?:years?|months?|weeks?|days?|hours?|minutes?|seconds?|kg|mg|\u03BCg|\u00B5g|ng|g|t|mL|ml|cl|dl|L|l|mmol|mol|kPa|Pa|mm\s?Hg|mm|cm|km|m|min|h|s|kJ|J|kcal|kWh|kW|W|N|V|A|Hz|million|billion|euros?|dollars?|pounds?)[\u00B2\u00B3]?(?![\p{L}\p{N}]))(?:\s?(?:\/|per\s)\s?[\p{L}\d]{1,10})?`;
+const STATED_AFTER = new RegExp(
+  String.raw`^\s{0,3}${UNIT}\s{0,3}(?:[=\u2248]|[+*\u00F7\u2212\u00D7x](?!\s?10[\^\u2070\u00B9\u00B2\u00B3\u2074-\u207B])(?:[^=;,.\n]|[.,]\d){1,40}=)`,
+  "u",
+);
+const STATED_BEFORE = new RegExp(String.raw`\d\s{0,3}${UNIT}\s{0,3}[=\u2248]\s{0,3}$`, "u");
 const RANGE_AFTER = /^\s?(?:[\u2013\u00B1]|to\s)\s?\d{1,9}[\u00B7\u2219]\d/;
 const RANGE_BEFORE = /(?<![\p{L}\p{N}.\u00B7\u2219])\d{1,9}[\u00B7\u2219]\d{1,9}(?:\s?[\u2013\u00B1]|\sto)\s?$/u;
 const INTERVAL_AFTER =
@@ -706,11 +713,10 @@ function raisedPoints(text: string): string {
     const after = text.slice(m.index + pair.length, m.index + pair.length + 60);
     const before = text.slice(Math.max(0, m.index - 30), m.index);
     if (CALCULATED_AFTER.test(after) || CALCULATED_BEFORE.test(before)) continue;
+    const itself = whole === "0" || /^0\d/.test(decimals);
+    if (!itself && (STATED_AFTER.test(after) || STATED_BEFORE.test(before))) continue;
     const said =
-      whole === "0" ||
-      /^0\d/.test(decimals) ||
-      [RANGE_AFTER, INTERVAL_AFTER, QUANTITY_AFTER].some((r) => r.test(after)) ||
-      [RANGE_BEFORE, QUANTITY_BEFORE].some((r) => r.test(before));
+      itself || [RANGE_AFTER, INTERVAL_AFTER, QUANTITY_AFTER].some((r) => r.test(after)) || [RANGE_BEFORE, QUANTITY_BEFORE].some((r) => r.test(before));
     if (!said) continue;
     const point = m.index + whole.length;
     out += `${text.slice(from, point)}.`;

@@ -575,6 +575,16 @@ describe("figures as other scripts and countries write them", () => {
     expect(extractNumerals("aged 63·4 years, 12·5 mg, £13·50, median of 14·2, 15·5 per 1000")).toEqual(["63.4", "12.5", "13.50", "14.2", "15.5", "1000"]);
   });
 
+  it("reads no decimal in an operand of a stated calculation, whatever unit stands beside it", () => {
+    expect(extractNumerals("Total mass = 4·25 kg = 100 kg")).toEqual(["25", "100"]);
+    expect(extractNumerals("100 kg = 4·25 kg")).toEqual(["100", "25"]);
+    expect(extractNumerals("a load of 4·25 kg + 50 kg = 150 kg")).toEqual(["25", "50", "150"]);
+    expect(extractNumerals("the cost is 3·15 € per day = 45 €")).toEqual(["15", "45"]);
+    // A dose is not one, nor what an equals sign only gives; and a zero says what it is by itself.
+    expect(extractNumerals("12·5 mg × 3 daily, weight = 63·4 kg, 2·5 × 10⁵ cells")).toEqual(["12.5", "63.4", "10"]);
+    expect(extractNumerals("0·94 kg = 940 g, 1·02 kg = 1020 g")).toEqual(["0.94", "940", "1.02", "1020"]);
+  });
+
   it("does not ground a figure on a formula, nor lose one a formula holds", () => {
     const held = (claim: string, source: string) => extractNumerals(claim).every((n) => extractNumerals(source).includes(n));
     expect(held("The hazard ratio was 4.5", "Blue vitriol is CuSO4·5H2O")).toBe(false);
