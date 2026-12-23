@@ -239,6 +239,49 @@ describe("extractMainHtml: a part with a telling name is not the page", () => {
   });
 });
 
+describe("extractMainHtml: what stands before the article in <main>", () => {
+  // service-public.gouv.fr: the share menu and the "follow this page" box, both
+  // closed by the stylesheet, stand between <main> and its <article>.
+  const body = `<h1>Renew an identity card</h1><p>${"The town hall takes the request by appointment. ".repeat(12)}</p>`;
+  const share = `<div class="toolbar"><button aria-controls="share">Share</button><div class="collapse" id="share"><p>Share this page</p><ul><li><a href="https://x.test">Facebook</a></li></ul></div></div>`;
+  const read = (main: string) => htmlToText(extractMainHtml(`<html><body><main>${main}</main></body></html>`));
+
+  it("starts at the article that holds the headline, and keeps what follows it", () => {
+    const text = read(`<div class="wrap">${share}<article>${body}</article></div><section><h2>See also</h2><p>Passport</p></section>`);
+    expect(text.startsWith("# Renew an identity card")).toBe(true);
+    expect(text).toContain("Passport");
+  });
+
+  it("keeps a notice about the page, and an introduction that is not a bar of tools", () => {
+    const notice = `<div class="banner alert--warning" role="alert">This version is no longer maintained.</div>`;
+    expect(read(`${share}${notice}<article>${body}</article>`)).toMatch(/^This version is no longer maintained\.\n# Renew/);
+    // The headline is outside the article, or the article is a small part.
+    expect(read(`<h1>Guide</h1><p>Who it is for.</p><article>${body.replace(/h1/g, "h2")}</article>`)).toContain("Who it is for.");
+    expect(read(`<p>${"A long introduction to the subject. ".repeat(40)}</p><article>${body}</article>`)).toContain("A long introduction");
+  });
+
+  it("keeps a part that has a heading of its own", () => {
+    // A repository page: its description and topics stand beside the README.
+    expect(read(`<div><h2>About</h2><p>Small widgets.</p></div><article>${body}</article>`)).toContain("Small widgets.");
+  });
+
+  it("does not take a message waiting in a closed panel for a notice", () => {
+    const saved = `<button aria-controls="saved">Save</button><div id="saved" aria-hidden="true"><div class="alert alert--success"><p>Saved to your favourites</p></div></div>`;
+    expect(read(`${saved}<article>${body}</article>`).startsWith("# Renew an identity card")).toBe(true);
+  });
+
+  it("takes neither a closed <dialog> nor a box only its own cross names for the page", () => {
+    const dialog = (attrs: string, id: string) => `<dialog ${attrs} id="${id}"><p>Box ${id}</p><button aria-controls="${id}">Close</button></dialog>`;
+    const box = `<div id="done" hidden><p>Added to your favourites</p><button aria-controls="done">Close</button></div>`;
+    const text = read(
+      `${body}${dialog('title="open me"', "shut")}${dialog("open", "shown")}${dialog("", "asked")}<button aria-controls="asked">Details</button>${box}`,
+    );
+    expect(text).not.toMatch(/Box shut|favourites/);
+    expect(text).toContain("Box shown");
+    expect(text).toContain("Box asked");
+  });
+});
+
 describe("controls planted inside the text", () => {
   const both = (html: string) => [htmlToText(html), htmlToMarkdown(html)] as const;
 

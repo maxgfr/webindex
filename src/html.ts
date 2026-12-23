@@ -367,13 +367,17 @@ const OPENER_ATTRS = ["aria-controls", "aria-owns", "data-target", "data-bs-targ
 // A tag that may carry one, and one that may hide: reading the attributes of
 // every tag of the page was most of this pass, and few hold either.
 const MAY_OPEN = /aria-(?:controls|owns)|data-(?:bs-)?target|popovertarget|commandfor|href\s*=\s*["']?#/i;
-const MAY_HIDE = /hidden|display/i;
+const MAY_HIDE = /hidden|display|^<dialog/i;
 // Holding one of these, an element is the page rather than a part of it put
 // away: hidden until a script has run, against a flash or a frame.
 const PAGE_ELEMENTS: ReadonlySet<string> = new Set(["html", "body", "main", "article", "h1"]);
 
-/** Whether a tag says its element is not shown: the `hidden` attribute, or `display:none` in its own style. */
+/**
+ * Whether a tag says its element is not shown: the `hidden` attribute,
+ * `display:none` in its own style, or a `<dialog>` without `open`.
+ */
 function saysHidden(tag: string): boolean {
+  if (/^<dialog(?=[\s>])/i.test(tag) && !/\sopen(?=[\s>=])/i.test(tag.replace(/"[^"]*"|'[^']*'/g, '""'))) return true;
   const style = STYLE_ATTR.exec(tag);
   if (style && displaysNone(style[1] ?? style[2] ?? style[3] ?? "")) return true;
   // With the quoted values out, so that `title="a hidden trap"` hides nothing.
@@ -430,7 +434,7 @@ export interface LeftOut {
  *
  * Kept, because the page itself shows how a reader gets to it, or because it is
  * all there is:
- * - a panel something on the page opens by its id: a tab, an accordion, a note,
+ * - a panel something outside it opens by its id: a tab, an accordion, a note,
  *   the rest of an article behind a button whose handler names it;
  * - one of a set shown in turn: a tab's pane, a slide or a step beside one of
  *   the same class that is on screen;
@@ -450,7 +454,7 @@ export interface LeftOut {
  */
 export function dropHidden(html: string): { html: string; leftOut: LeftOut[] } {
   const asIs = { html, leftOut: [] };
-  if (!/\shidden(?=[\s/>=])|display\s*:\s*none/i.test(html)) return asIs;
+  if (!/\shidden(?=[\s/>=])|display\s*:\s*none|<dialog(?=[\s>])/i.test(html)) return asIs;
   interface Open {
     name: string;
     from: number;
@@ -472,10 +476,15 @@ export function dropHidden(html: string): { html: string; leftOut: LeftOut[] } {
   // How many elements of each name are on the stack, and the ones that hide.
   const open = new Map<string, number>();
   const hiding: Open[] = [];
-  const opened = new Set<string>();
-  // Named by a handler: the first and the last tag that does. One inside the
-  // element closes it (a modal's own cross) and opens nothing.
+  // Named by an attribute or by a handler: the first and the last tag that does.
+  // One inside the element closes it (a modal's own cross) and opens nothing.
+  const opened = new Map<string, { first: number; last: number }>();
   const handled = new Map<string, { first: number; last: number }>();
+  const named = (by: typeof opened, id: string, at: number) => {
+    const seen = by.get(id);
+    if (seen) seen.last = at;
+    else by.set(id, { first: at, last: at });
+  };
   const ids: { at: number; id: string }[] = [];
   const hidden: { el: Open; from: number; to: number; gap: number; gapEnd: number; chrome: boolean }[] = [];
   // The text between the tags, as pairs of offsets: counted at the end, and only
@@ -495,16 +504,12 @@ export function dropHidden(html: string): { html: string; leftOut: LeftOut[] } {
       const attrs = opens || hides || handles || (hiding.length && tag.includes("=")) ? htmlAttributes(tag) : undefined;
       for (const a of opens ? OPENER_ATTRS : []) {
         const v = attrs!.get(a);
-        if (v && (a !== "href" || v[0] === "#")) for (const ref of v.split(/\s+/)) opened.add(ref.replace(/^#/, ""));
+        if (v && (a !== "href" || v[0] === "#")) for (const ref of v.split(/\s+/)) named(opened, ref.replace(/^#/, ""), m.index);
       }
       if (handles) {
         for (const [a, v] of attrs!) {
           if (!a.startsWith("on")) continue;
-          for (const [, , ref] of decodeEntities(v).matchAll(HANDLER_NAMES)) {
-            const by = handled.get(ref!);
-            if (by) by.last = m.index;
-            else handled.set(ref!, { first: m.index, last: m.index });
-          }
+          for (const [, , ref] of decodeEntities(v).matchAll(HANDLER_NAMES)) named(handled, ref!, m.index);
         }
       }
       const id = attrs?.get("id");
@@ -586,15 +591,18 @@ export function dropHidden(html: string): { html: string; leftOut: LeftOut[] } {
     const kind = answers(h.el);
     if (kind) alike.set(kind, (alike.get(kind) ?? 0) + 1);
   }
+  const outside = (by: { first: number; last: number } | undefined, { from, to }: { from: number; to: number }) =>
+    by !== undefined && (by.first < from || by.last >= to);
   const reachable = ({ el, from, to }: (typeof hidden)[number]): boolean => {
-    const by = el.id ? handled.get(el.id) : undefined;
-    if (by && (by.first < from || by.last >= to)) return true;
+    if (el.id && outside(handled.get(el.id), { from, to })) return true;
     const kind = kindOf(tagAt(from));
     if (kind && shownIn(el.parent!).has(kind)) return true;
     return (alike.get(answers(el) ?? "") ?? 0) > 1;
   };
 
-  const reached = ids.filter((i) => opened.has(i.id));
+  // Opened by nothing but itself, a hidden element's own id says no way in.
+  const shut = new Set(hidden.filter((h) => h.el.id && !outside(opened.get(h.el.id), h)).map((h) => h.from));
+  const reached = ids.filter((i) => opened.has(i.id) && !shut.has(i.at));
   const leftOut: LeftOut[] = [];
   let out = "";
   let at = 0;

@@ -1249,6 +1249,38 @@ function leavesMostOut(clean: string, kept: readonly Region[], stats: (from: num
   return true;
 }
 
+// A block that says something about the whole page: "this version is no longer
+// maintained", above the article of a documentation page.
+const NOTICE = /\srole\s*=\s*["']?(?:alert|note)(?=["'\s/>])|\sclass\s*=\s*["'][^"']*\b(?:alert|notice|admonition|callout)\b/i;
+
+// A panel the page says is closed, and that one of its buttons opens.
+const CLOSED = /\saria-hidden\s*=\s*["']?true(?=["'\s/>])/i;
+
+/**
+ * Where the content of `main` starts: at its `<article>`, when that one holds
+ * the page's headline and most of its text. What stands before it is the bar of
+ * tools — share, print, follow this page, choose a language — whose menus and
+ * dialogs a stylesheet closes and a reader never sees. A notice is not, unless
+ * it waits in a closed panel, and neither is a part with a heading of its own:
+ * a repository's description and topics.
+ */
+function contentStart(clean: string, main: Region, stats: (from: number, to: number) => TextStats): number {
+  const h1 = /<h1(?=[\s/>])/i.exec(clean.slice(main.start, main.end));
+  if (!h1) return main.start;
+  const at = main.start + h1.index;
+  const article = balancedRegions(clean, "article", () => true)
+    .filter((r) => r.from >= main.start && r.start <= at && at < r.end)
+    .sort((a, b) => a.from - b.from)[0];
+  if (!article || stats(article.start, article.end).len * 2 < stats(main.start, main.end).len) return main.start;
+  const before = clean.slice(main.start, article.from);
+  if (/<h[1-6](?=[\s/>])/i.test(before)) return main.start;
+  const closed = [...elementsWith(before, new RegExp(CLOSED, "gi"))].flatMap((tag) => balancedRegions(before, tag, (open) => CLOSED.test(open)));
+  for (const m of before.matchAll(LOOSE_TAG_RE)) {
+    if (NOTICE.test(m[0]) && !closed.some((r) => r.from <= m.index && m.index < r.end)) return main.start + m.index;
+  }
+  return article.from;
+}
+
 /**
  * The main content region of `html`, or `html` itself when none is found with
  * confidence.
@@ -1336,7 +1368,10 @@ export function mainContent(html: string): { html: string; hidden: HiddenText } 
     // page is only measured when the region is short enough for it to matter.
     if (keptLen < 500 && keptLen < visibleLength(clean) * 0.3) return whole;
     if (Number.isFinite(tier.most) && leavesMostOut(clean, kept, stats, tier.most)) return whole;
-    if (kept.length === 1) return from(clean.slice(best.start, best.end), best);
+    if (kept.length === 1) {
+      const start = Number.isFinite(tier.most) ? best.start : contentStart(clean, best, stats);
+      return from(clean.slice(start, best.end), { start, end: best.end });
+    }
     return from(kept.map((r) => `<div>${clean.slice(r.start, r.end)}</div>`).join("\n"), ...kept);
   }
   return whole;
