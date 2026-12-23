@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -81,6 +81,24 @@ describe("refreshing one video that can no longer be read", () => {
     expect(await fetchVideoRun("https://example.com/talks/other", root, { refresh: true })).not.toHaveProperty("older");
   });
 
+  it("reads the segments of no other run to find it", async () => {
+    const page = "https://example.com/talks/talk";
+    const first = await fetchVideoRun(page, root);
+    if (!first.ok) throw new Error(first.reason);
+    for (let i = 0; i < 5; i++) {
+      const dir = join(root, `web-other-${i}`);
+      cpSync(first.dir, dir, { recursive: true });
+      writeFileSync(join(dir, "meta.json"), JSON.stringify({ ...first.meta, webpageUrl: `https://example.com/talks/${i}`, pageHash: `${i}` }));
+      writeFileSync(join(dir, "segments.json"), '[{"start":1,"end":5,"text":"of another run"}]');
+    }
+    unreadable.add("talk");
+    const parsed = vi.spyOn(JSON, "parse");
+    expect(await fetchVideoRun(page, root, { refresh: true })).toMatchObject({ ok: false, older: { dir: first.dir } });
+    const texts = parsed.mock.calls.map(([text]) => String(text));
+    expect(texts.filter((t) => t.includes("hello elephants"))).toHaveLength(1);
+    expect(texts.filter((t) => t.includes("of another run"))).toEqual([]);
+  });
+
   it("does the same for a file on disk", async () => {
     const f = join(root, "clip.mp4");
     writeFileSync(f, "");
@@ -151,6 +169,32 @@ describe("refreshing a list", () => {
     await new Promise((r) => setTimeout(r, 5)); // read after the list, by the clock both dates come from
     expect((await fetchVideoRun(watch(ZOO), root, { refresh: true })).ok).toBe(true);
     expect(searchVideoRuns(root, "elephants").map((h) => h.label)).toEqual(["V2", "V1"]);
+  });
+
+  it.each([
+    ["-J", "its page cannot be reached"],
+    ["--load-info-json", "its page is read, and its subtitles are not"],
+  ])("answers nothing from the older transcript of a video on another site, when %s fails: %s", async (failing) => {
+    const page = "https://example.com/talks/talk";
+    let failed = false;
+    setVideoDeps({
+      have: (c) => c === "yt-dlp",
+      run: async (cmd, args, opts) => {
+        if (args.includes("--flat-playlist")) return ok(JSON.stringify({ title: "P", entries: [{ _type: "url", id: "entry-1", title: "Talk", url: page }] }));
+        if (failed && args.includes(failing)) return { ok: false, status: 1, stdout: "", stderr: "ERROR: HTTP Error 500" };
+        return run(cmd, args, opts);
+      },
+    });
+    const list = "https://example.com/talks";
+    const first = await fetchVideoCorpus(list, root);
+    if (!first.ok) throw new Error(first.reason);
+    const { id } = first.videos[0]!;
+    expect(searchVideoRuns(root, "elephants")).toHaveLength(1);
+    failed = true;
+    expect(await fetchVideoCorpus(list, root, { refresh: true })).toMatchObject({ ok: false, videos: [{ label: "V1", id, reason: expect.any(String) }] });
+    expect(searchVideoRuns(root, "elephants")).toEqual([]);
+    // One that was never read has no run to name.
+    expect(await fetchVideoCorpus(list, join(root, "empty"), { refresh: true })).toMatchObject({ videos: [{ id: failing === "-J" ? "entry-1" : id }] });
   });
 
   it("says why for each video, on the command line and over MCP", async () => {

@@ -300,6 +300,27 @@ describe("the text a host brings", () => {
     expect(own.text).toMatch(/revised/);
   });
 
+  it("does not pass its article off as the whole page, nor the other way round", async () => {
+    const full = { ...off, fullPage: true };
+    const asked = async (opts: object) => (await cachedFetchAndExtract(URL_, opts, true, 2000)).text;
+    const spy = installFetchMock(() => ({ status: 403, body: "" }));
+    expect(storeHostPage(URL_, readHostPage({ url: URL_, text: page, by: "WebFetch" }), { now: 1000 })).toBe(true);
+    // With the consent banner out or not, it is the article.
+    for (const opts of [off, { ...off, stripConsent: true }]) expect(await asked(opts)).toMatch(/coastal fisheries/);
+    expect(spy).not.toHaveBeenCalled();
+    // The whole page was not brought: it is asked of the site before the article makes do.
+    expect((await cachedFetchAndExtract(URL_, full, true, 2000)).note).toMatch(/returned 403; served the cached copy.*It is the article alone/);
+    expect(spy).toHaveBeenCalled();
+    spy.mockClear();
+    expect(storeHostPage(URL_, readHostPage({ url: URL_, text: page, by: "WebFetch" }, { fullPage: true }), { now: 1500 })).toBe(true);
+    expect(await asked(full)).toMatch(/^Home\n/);
+    expect(await asked(off)).not.toMatch(/^Home/);
+    // A text that came as text is all there is of the page, whichever is asked for.
+    expect(storeHostPage(URL_, readHostPage({ url: URL_, text: "All that the tool returned.", by: "WebFetch" }), { now: 1700 })).toBe(true);
+    for (const opts of [off, full]) expect(await asked(opts)).toBe("All that the tool returned.");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it("is not stored when it is not a host's text", () => {
     expect(storeHostPage(URL_, { text: "x", finalUrl: URL_, status: 200 })).toBe(false);
     expect(storeHostPage(URL_, readHostPage({ url: URL_, text: "", by: "x" }))).toBe(false);
