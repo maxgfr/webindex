@@ -64,7 +64,10 @@ export type VideoRunResult =
       reused: boolean;
       meta: VideoRunMeta;
       segments: number;
-      /** The transcript itself, when nothing was written (NO_WRITE): `transcript` then names a file that does not exist. */
+      /**
+       * The transcript itself: when it was asked for, or when nothing was written
+       * (NO_WRITE), and `transcript` then names a file that does not exist.
+       */
       markdown?: string;
     }
   | {
@@ -72,7 +75,7 @@ export type VideoRunResult =
       id?: string;
       reason: string;
       /** A refresh failed, and the run read before it is still there: what searches and frames go on using, as old as its `fetchedAt`. */
-      older?: { dir: string; transcript: string; meta: VideoRunMeta; segments: number };
+      older?: { dir: string; transcript: string; meta: VideoRunMeta; segments: number; markdown?: string };
     };
 
 const baseLang = (tag: string) =>
@@ -152,7 +155,7 @@ export const readOn = (meta: VideoRunMeta): string => (typeof meta.fetchedAt ===
  * What a failed refresh answers: why, and that the run in `dir`, read earlier,
  * is what is left to use. Unchanged when there is no such run.
  */
-export function withOlderRun(r: VideoRunResult, dir: string | undefined): VideoRunResult {
+export function withOlderRun(r: VideoRunResult, dir: string | undefined, opts: { markdown?: boolean } = {}): VideoRunResult {
   if (r.ok || !dir) return r;
   const run = readKept(dir);
   if (!run) return r;
@@ -164,6 +167,7 @@ export function withOlderRun(r: VideoRunResult, dir: string | undefined): VideoR
       transcript: join(dir, "TRANSCRIPT.md"),
       meta: run.meta,
       segments: run.segments.length,
+      ...(opts.markdown ? { markdown: run.markdown } : {}),
     },
   };
 }
@@ -182,15 +186,18 @@ export function withOlderRun(r: VideoRunResult, dir: string | undefined): VideoR
  *
  * A refresh that fails deletes nothing: the run read earlier stays, and comes
  * back in `older` with its date in the reason.
+ *
+ * With `markdown`, the transcript comes back too. A caller that shows it asks
+ * for it here: opened afterwards, the file may be that of a later reading.
  */
 export async function fetchVideoRun(
   url: string,
   root: string,
-  opts: VideoLadderOptions & { refresh?: boolean } = {},
+  opts: VideoLadderOptions & { refresh?: boolean; markdown?: boolean } = {},
 ): Promise<VideoRunResult> {
   const r = await readRun(url, root, opts);
   if (r.ok || !opts.refresh) return r;
-  return withOlderRun(r, r.id ? join(root, r.id) : runOfPage(root, url));
+  return withOlderRun(r, r.id ? join(root, r.id) : runOfPage(root, url), opts);
 }
 
 /**
@@ -217,11 +224,7 @@ export function runOfPage(root: string, url: string): string | undefined {
 }
 
 /** fetchVideoRun, without what is left of an earlier read when a refresh fails: a corpus says of each video what this read gave. */
-export async function readRun(
-  url: string,
-  root: string,
-  opts: VideoLadderOptions & { refresh?: boolean } = {},
-): Promise<VideoRunResult> {
+export async function readRun(url: string, root: string, opts: VideoLadderOptions & { refresh?: boolean; markdown?: boolean } = {}): Promise<VideoRunResult> {
   const source = videoSource(url, { anySite: !opts.knownHostsOnly });
   if (!source) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}` };
   const kept = (key: string): VideoRunResult | undefined => {
@@ -230,7 +233,7 @@ export async function readRun(
     const run = readKept(dir);
     if (!run || !servesLang(run.meta, opts.lang)) return undefined;
     const done = { ok: true as const, id: key, dir, transcript: join(dir, "TRANSCRIPT.md"), reused: true, meta: run.meta, segments: run.segments.length };
-    return done;
+    return opts.markdown ? { ...done, markdown: run.markdown } : done;
   };
   // A known host's URL names its run: no yt-dlp at all for a video already read.
   if (source.key) {
@@ -268,7 +271,7 @@ export async function readRun(
   } catch (e) {
     return { ok: false, id, reason: `cannot write the run in ${dir}: ${(e as Error).message}` };
   }
-  return done;
+  return opts.markdown ? { ...done, markdown } : done;
 }
 
 /** One passage a search found: where it is, a link that opens the video there, and its text. */

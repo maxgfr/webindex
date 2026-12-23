@@ -2120,14 +2120,14 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
           lang: args.lang ? String(args.lang) : undefined,
           signal,
           knownHostsOnly: guarded,
+          markdown: true,
         });
         if (!r.ok) {
           if (!r.older) throw new ToolError(`No transcript for ${redactUrls(url)}: ${r.reason}.`);
-          const { dir: kept, transcript, meta } = r.older;
-          return { text: `${readFileSync(transcript, "utf8")}\n---\nrun: ${kept}\nvia: ${meta.via} (NOT refreshed: ${r.reason})` };
+          const { dir: kept, markdown, meta } = r.older;
+          return { text: `${markdown}\n---\nrun: ${kept}\nvia: ${meta.via} (NOT refreshed: ${r.reason})` };
         }
-        const text = r.markdown ?? readFileSync(r.transcript, "utf8");
-        return { text: `${text}\n---\nrun: ${r.dir}\nvia: ${r.meta.via}${r.reused ? " (already on disk)" : ""}` };
+        return { text: `${r.markdown}\n---\nrun: ${r.dir}\nvia: ${r.meta.via}${r.reused ? " (already on disk)" : ""}` };
       }
       if (name === "webindex_video_search") {
         const query = String(args.query ?? "").trim();
@@ -2955,21 +2955,22 @@ async function dispatch(argv: string[]): Promise<void> {
     if (action === "fetch") {
       const url = args.positional[1];
       if (!url) usage("usage: webindex video fetch <url> [--out <dir>] [--lang <tag>] [--refresh] [--json]");
-      const r = await fetchVideoRun(url, root, { refresh: argBool(args, "refresh"), lang: argValue(args, "lang") });
+      const print = isNoWrite() && !asJson;
+      const r = await fetchVideoRun(url, root, { refresh: argBool(args, "refresh"), lang: argValue(args, "lang"), markdown: print });
       if (!r.ok) {
         if (asJson) process.stdout.write(jsonLine(r));
         // The older copy is still what there is to read: named, or printed where
         // a transcript is, and stderr says that it is not the one asked for.
-        else if (r.older) process.stdout.write(isNoWrite() ? readFileSync(r.older.transcript, "utf8") : `${r.older.transcript}\n`);
+        else if (r.older) process.stdout.write(print ? r.older.markdown! : `${r.older.transcript}\n`);
         failAfterOutput(`no transcript for ${redactUrls(url)}: ${r.reason}`);
         return;
       }
       const summary = { ...r, title: r.meta.title, via: r.meta.via, duration: r.meta.duration };
       if (asJson) process.stdout.write(jsonLine(summary));
-      else if (isNoWrite()) {
+      else if (print) {
         // Nothing may be written: the transcript itself is the answer, from
         // the run already on disk or from the fetch that just read it.
-        process.stdout.write(r.markdown ?? readFileSync(r.transcript, "utf8"));
+        process.stdout.write(r.markdown!);
       } else {
         const m = r.meta;
         const facts = [m.channel, m.duration !== undefined ? formatStamp(m.duration) : undefined, m.via, `${r.segments} segment${r.segments === 1 ? "" : "s"}`]

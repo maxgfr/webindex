@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { webindexAdapter } from "../src/cli.js";
 import { resetNoWrite, setNoWrite } from "../src/no-write.js";
 import { extractFrames, fetchVideoRun, readVideoRun, resetVideoLadderCache, searchVideoRuns, setVideoDeps, type VideoRunner } from "../src/video.js";
 import { writeRun } from "../src/video/run.js";
@@ -232,6 +233,21 @@ describe("replacing a run", () => {
     });
     expect(languages(dir)).toBe("de");
     expect(readdirSync(dir).sort()).toEqual(["TRANSCRIPT.md", "meta.json", "segments.json"]);
+  });
+
+  it("answers over MCP with the transcript of the reading it chose, not of one that landed since", async () => {
+    const { dir } = await read("en");
+    alive();
+    let landed = false;
+    disk.meanwhile = (step) => {
+      if (step !== "TRANSCRIPT.md" || landed) return;
+      landed = true;
+      german(dir);
+    };
+    const tool = await webindexAdapter().callTool("webindex_video_fetch", { url: ZOO, lang: "en", dir: root });
+    expect(landed).toBe(true);
+    expect(tool.text).toContain(WORDS.en);
+    expect(tool.text).not.toContain(WORDS.de);
   });
 
   it.skipIf(process.platform === "win32")("keeps whatever else the folder holds, links and private subfolders included", async () => {
