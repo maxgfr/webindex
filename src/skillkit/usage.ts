@@ -55,17 +55,25 @@ const USES_ENGINE = /(?:import|export)\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["']((
 /**
  * The engine's public surface, read from the vendored declarations rather than hardcoded.
  *
- * `[^}]*` and not a lazy `[\s\S]*?`: a bundled namespace (`declare namespace x {
- * export { … }; }`) puts an earlier `export {` in the file, and the lazy form
- * started there and ran on to the final block, gluing its first name onto the
- * namespace's text so that name silently dropped out of the surface.
+ * It is what the run of `export { … }` and `export type { … }` statements that
+ * ends the file names: a bundler writes one, or one for the values and one for
+ * the types. Read from the end, and a statement holds no brace, so what a
+ * bundled namespace exports (`declare namespace x { export { … }; }`) is no part of it.
  */
 export function engineExports(dts: string): Set<string> {
-  const block = /export\s*\{([^}]*)\}\s*;?\s*$/.exec(dts);
-  if (!block) return new Set();
+  const lists: string[] = [];
+  for (let end = dts.length; ; ) {
+    const open = dts.lastIndexOf("{", end - 1);
+    const list = /^\{([^{}]*)\}\s*;?\s*$/.exec(dts.slice(Math.max(0, open), end))?.[1];
+    const lead = /(?:^|[\s;}])(export(?:\s+type)?\s*)$/.exec(dts.slice(Math.max(0, open - 40), Math.max(0, open)))?.[1];
+    if (list === undefined || lead === undefined) break;
+    lists.push(list);
+    end = open - lead.length;
+  }
   return new Set(
-    (block[1] as string)
-      .split(",")
+    lists
+      .reverse()
+      .flatMap((list) => list.split(","))
       .map((s) =>
         s
           .trim()

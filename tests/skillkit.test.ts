@@ -143,6 +143,27 @@ describe("engineExports", () => {
   it("returns nothing when there is no export block to read", () => {
     expect(engineExports("declare const x: 1;").size).toBe(0);
   });
+
+  it("reads every export statement that ends the file, values and types in either order", () => {
+    // A newer bundler writes the types apart, and the surface was read as empty.
+    const values = "export { VERSION as ENGINE_VERSION, foo, ns as codeindex };";
+    const types = "export type { AnswerCheck, Opts as BuildOptions };";
+    const head = "declare namespace ns {\n  export { ns_f as f };\n  export type { ns_T as T };\n}\ndeclare function foo(): void;\n";
+    const names = ["ENGINE_VERSION", "foo", "codeindex"];
+    expect([...engineExports(`${head}${values}\n${types}`)]).toEqual([...names, "AnswerCheck", "BuildOptions"]);
+    expect([...engineExports(`${head}${types}\r\n${values}\r\n`)]).toEqual(["AnswerCheck", "BuildOptions", ...names]);
+    expect([...engineExports(`${head}export{a};export type{B};\n${values}\nexport type { C };\n`)]).toEqual(["a", "B", ...names, "C"]);
+    expect(engineExports(`${values}\n${head}`).size).toBe(0);
+    expect(engineExports(head.slice(0, head.indexOf("declare function"))).size).toBe(0);
+  });
+
+  it("reads a large file in no time, whatever fills it", () => {
+    const started = performance.now();
+    const fill = (unit: string) => unit.repeat(Math.ceil(300_000 / unit.length));
+    for (const unit of ["export { ", "export {} ", "{ export ", " ", "} ", "export type { a };\n"]) engineExports(fill(unit));
+    expect([...engineExports(`${fill("export { ")}\nexport { a };\n`)]).toEqual(["a"]);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
 });
 
 describe("auditEngineUsage", () => {
@@ -203,6 +224,15 @@ describe("auditEngineUsage", () => {
     write("src/shim.ts", 'export { rrf } from "./engine.js";');
     write("src/deep/other.ts", 'import { slugify } from "../engine.js";');
     expect(auditEngineUsage(root, config(), DTS).imported.sort()).toEqual(["rrf", "slugify"]);
+  });
+
+  it("counts a type wherever it is said to be one, imported or passed on", () => {
+    const dts = "export { rrf, slugify };\nexport type { Hit, Page, Run };\n";
+    write("src/a.ts", 'import { type Hit, rrf as fuse } from "./engine.js";\nexport { slugify, type Page as P } from "./engine.js";');
+    write("src/b.ts", 'export type { Run } from "./engine.js";');
+    const r = auditEngineUsage(root, config(), dts);
+    expect(r.imported.sort()).toEqual(["Hit", "Page", "Run", "rrf", "slugify"]);
+    expect(r.surface).toBe(5);
   });
 
   it("never looks inside the vendor tree", () => {
