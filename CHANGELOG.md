@@ -2,6 +2,98 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+# [1.43.0](https://github.com/maxgfr/webindex/compare/v1.42.6...v1.43.0) (2026-12-23)
+
+
+### Bug Fixes
+
+* **browser:** know a sign-in page the browser was led to ([0d488d4](https://github.com/maxgfr/webindex/commit/0d488d4be7e07a7205e16bf72bb26e92c02cfadd))
+* **browser:** read a page that replaces its tab while it loads ([9547c3e](https://github.com/maxgfr/webindex/commit/9547c3e0fcc6a86b5197ade36b5d4ca7b16d72bb))
+* **browser:** read a picked-up tab that never finishes loading ([1418fdf](https://github.com/maxgfr/webindex/commit/1418fdf1a841efa25b25c5a771427039fc46fff3))
+* **cache:** keep a good copy when the page leads to a sign-in, and say again that a text is paid for ([2564f79](https://github.com/maxgfr/webindex/commit/2564f79560727956b96ede1f56b06850d258c12e))
+* **cache:** keep a host's article apart from the whole page ([1e8c80d](https://github.com/maxgfr/webindex/commit/1e8c80d96c707c5e0e7caaad4f6b66f5c6f188e8))
+* **cache:** keep apart the pages a browser draws from one address's fragment ([46c0ade](https://github.com/maxgfr/webindex/commit/46c0ade91ef14dfcabdded27ff82cd8e89d087a8))
+* **cache:** never replace a whole page by a text of unknown extent ([715de05](https://github.com/maxgfr/webindex/commit/715de05d8b88b564474557bb0706366cab9232d2))
+* **cite:** decide each raised dot on what stands beside it ([d5aabe4](https://github.com/maxgfr/webindex/commit/d5aabe4ae9f2ebc30a29b0468754d835d58145d5))
+* **cite:** do not read a decimal in a product of three factors ([4407ef1](https://github.com/maxgfr/webindex/commit/4407ef1e3b1b3531c6282747a0acbcc68e14e53d))
+* **cite:** read a long run of dot groups once ([10bef79](https://github.com/maxgfr/webindex/commit/10bef79dcb04aa396eb239dac17f1a2bc173e0e5))
+* **cite:** read a raised dot as a decimal point only where it can be one ([d58d349](https://github.com/maxgfr/webindex/commit/d58d3496f8ab23a1f5d690ba1ad701b61bc6dc3d))
+* **cite:** read every figure of a claim, whatever its digits and separators ([b3b3b9a](https://github.com/maxgfr/webindex/commit/b3b3b9ac4a094acca632c64f196bd143d8b7948d))
+* **cite:** read no decimal in an operand of a stated calculation ([97056b6](https://github.com/maxgfr/webindex/commit/97056b6b2faae82ed985f39d344495bef05dd2b1))
+* **cite:** read raised and bare decimal points, and keep two cells apart ([fd2cd8d](https://github.com/maxgfr/webindex/commit/fd2cd8d5ac21e322217e10e57a610c77987bdfa4))
+* **cite:** stop samples and source listings from grounding a claim ([0ffbdd9](https://github.com/maxgfr/webindex/commit/0ffbdd90c53e8f940d5eeb181e4155654c938635))
+* **exec:** fail on an output too long to hold instead of cutting it ([e23d5be](https://github.com/maxgfr/webindex/commit/e23d5bed843efe0879c80e671eac0e2af19e4d67))
+* **extract:** add no space where a hidden inline element stood ([df99413](https://github.com/maxgfr/webindex/commit/df994137b11660cb1f9ea2ec01a970f6f55fa65d))
+* **extract:** do not take a page's replies for its story ([ece107d](https://github.com/maxgfr/webindex/commit/ece107dfde9e7bca46f949af18ead578b323a2b4))
+* **extract:** do not take one section for the whole page ([fb8c333](https://github.com/maxgfr/webindex/commit/fb8c333b64e484b95a87aa0c5d809982c4e7f0e1))
+* **extract:** drop text written in tag characters whichever reader brought it ([4d0bb26](https://github.com/maxgfr/webindex/commit/4d0bb263b39fa44176e97907829a40a2c7fb1b19))
+* **extract:** keep a page made of parts shown one at a time ([e3c70e8](https://github.com/maxgfr/webindex/commit/e3c70e8de140aca5787c2f8d1ab7b90f35d7b6d4))
+* **extract:** keep hidden text a reader can open, and count what is left out ([7ea8b46](https://github.com/maxgfr/webindex/commit/7ea8b46c3000a16626c9391edb32931f4d01f7f1))
+* **extract:** leave copy buttons and wiki edit links out of the text ([1248dbe](https://github.com/maxgfr/webindex/commit/1248dbe22a65f4fbdca14fec6db39c2be099583e))
+* **extract:** leave out the text a page does not show ([0154226](https://github.com/maxgfr/webindex/commit/0154226a41d0533ff2e5420d2558096045b2a650))
+* **extract:** look for the end of a code block once, not once per button ([dd89053](https://github.com/maxgfr/webindex/commit/dd890536c962be19d3116694a9b26586df185f82))
+* **fetch:** do not take a long article for a sign-in page ([b769541](https://github.com/maxgfr/webindex/commit/b769541b211660d6ec6b67a63cc3e9858cd164d1))
+* **fetch:** give Wikimedia the tool's own name ([bba122b](https://github.com/maxgfr/webindex/commit/bba122b56e6310569dceb83462c18916962b67d4))
+* **fetch:** read a hostile page's scripts once, and refuse a host's text that is not the page's ([c29c466](https://github.com/maxgfr/webindex/commit/c29c4667a755e5e5d91fa1a5ed38ad96536f706c))
+* **fetch:** refuse a sign-in page a host brings for another, and say when its text is paid for ([eeae0aa](https://github.com/maxgfr/webindex/commit/eeae0aad0be8d124598e2ffbc38d80a6385a28c4))
+* **fetch:** report a human check only the browser was shown ([daef7ff](https://github.com/maxgfr/webindex/commit/daef7ff284b6d533bcf5aaeefdaaab0f9db8bccc))
+* **fetch:** say when a page holds no text, or declares it is paid for ([29d4c1f](https://github.com/maxgfr/webindex/commit/29d4c1fb30d5bbed5476909f7065498028c0945f))
+* **fetch:** see a human check on the address of a PDF or a document ([0233ea2](https://github.com/maxgfr/webindex/commit/0233ea22146c89cece40fb4e23561c329f82aeb8))
+* **forge:** do not report an unreadable answer as an empty list ([03ea7b7](https://github.com/maxgfr/webindex/commit/03ea7b79270efb767b3da20b13979c18581a1460))
+* **forge:** say when GitHub returned only part of a search ([b5d9ba0](https://github.com/maxgfr/webindex/commit/b5d9ba084a01fe110266204cc11594209c0d4ffd))
+* **host-page:** refuse a sign-in page, an error or a refusal as the page ([871e7f3](https://github.com/maxgfr/webindex/commit/871e7f3792b4565ad5b27517702ecb651042dbc1))
+* **human-check:** keep a short page that only mentions a check ([0cc2a80](https://github.com/maxgfr/webindex/commit/0cc2a80053b5a866b574826ad9a1ed50f0c800f3))
+* **obstacle:** call no page dead behind a check, nor an article a sign-in page ([49eca6f](https://github.com/maxgfr/webindex/commit/49eca6f9aa2decbfd764cf9b82377585790347c7))
+* **offline:** forget what npx could not find once offline mode is left ([59f64af](https://github.com/maxgfr/webindex/commit/59f64afa46bbc9f65ddcb2e570a266ca08ddbdb5))
+* **offline:** honour offline mode in every HTTP client, not only the cache ([0031955](https://github.com/maxgfr/webindex/commit/00319557fcd9be61dfe060f6abf8b310f9fc3eb8))
+* **offline:** start no command and no local service that would reach the network ([3da8d54](https://github.com/maxgfr/webindex/commit/3da8d54a89049fe4b465606e9df63550063116fb))
+* **offline:** start no other agent, browser, probe or container ([578a70c](https://github.com/maxgfr/webindex/commit/578a70ce7669e9fa8fc6099f70aac548d6ea3bfa))
+* **orchestrate:** keep the worklist out of a printed phase listing ([b3f90d5](https://github.com/maxgfr/webindex/commit/b3f90d5d4a955e2bb22cae5158eeb586542cd875))
+* **rank:** find the word beside a one-letter term in one read ([fed3ac2](https://github.com/maxgfr/webindex/commit/fed3ac247a17116f8c795320cda207b6a79cd74c))
+* **rank:** keep the letter in vitamin D ([bfb91e9](https://github.com/maxgfr/webindex/commit/bfb91e9ddb81ad1922e11856a5eff9bd26f0bf59))
+* **redact:** keep a signed address out of a page's output and cache entry ([1df6eeb](https://github.com/maxgfr/webindex/commit/1df6eeb0823c27464320cd61e8771f88ce50dbca))
+* **redact:** keep what chooses a page under the name of a signature ([35e805d](https://github.com/maxgfr/webindex/commit/35e805d79adbeefbf6163064c90c67f495dbb4f4))
+* **redact:** look into an address within the address, relative or not ([73a207b](https://github.com/maxgfr/webindex/commit/73a207b53869a8624c15017cff2cedb2793e6fe5))
+* **repo:** keep a clone URL's login out of git's arguments and config ([cb0edb9](https://github.com/maxgfr/webindex/commit/cb0edb928d1a9cd410b03d976ee8cc772a8a5a55))
+* **repo:** keep the partial-clone filter until the blobs are fetched ([aa58806](https://github.com/maxgfr/webindex/commit/aa58806f7464e671bb19ad96c6f2909f2f37ceaf))
+* **repo:** leave the settings of somebody's own repository as they are ([cd140f2](https://github.com/maxgfr/webindex/commit/cd140f262146d90702b6d53a448da850d295d66a))
+* **repo:** rename a clone that lost its .git instead of deleting it ([63df380](https://github.com/maxgfr/webindex/commit/63df38075f2824401e619c034e51495743bb2c6e))
+* **repo:** say a repository was not found instead of a failed sign-in prompt ([68ea8c8](https://github.com/maxgfr/webindex/commit/68ea8c8e3c5a80595a5e3ac94a955c6aee318792))
+* **search:** do not report a failed engine as an empty result ([2a88f8c](https://github.com/maxgfr/webindex/commit/2a88f8c7b18beda5f9ac2aa1f933e694a1b7dd77))
+* **skillkit:** read every export statement that ends an engine's declarations ([bdebb6b](https://github.com/maxgfr/webindex/commit/bdebb6b7e066306db0090f2d8af0e92c8ab6c145))
+* **stack:** say when the Docker Compose plugin is missing ([0d3aa15](https://github.com/maxgfr/webindex/commit/0d3aa15fc65f6d85db0a25b1a3ad40a3c5ddb10c))
+* **video:** answer with the transcript of the reading that was chosen ([04d3be5](https://github.com/maxgfr/webindex/commit/04d3be5df805e65888396bc6d6be345a4641e64c))
+* **video:** download neither whisper nor its model under offline mode ([cd15bfb](https://github.com/maxgfr/webindex/commit/cd15bfb0cb8dcec83ff92455f6d7de375bf59664))
+* **video:** find the subtitles a site has, and say which are automatic ([6d5b8c9](https://github.com/maxgfr/webindex/commit/6d5b8c95dfa2c0dd49e52b55ddbb535b088597ac))
+* **video:** give a video no subtitles of another one ([fbc6354](https://github.com/maxgfr/webindex/commit/fbc6354b1f5e15113fe2ae65c33527c1679039b6))
+* **video:** keep a signed link's secret out of runs, reasons and arguments ([87c3c54](https://github.com/maxgfr/webindex/commit/87c3c54167955c46b9571ea5e0e7c18ec9a54582))
+* **video:** name the run of a listed video that could not be read ([9136b30](https://github.com/maxgfr/webindex/commit/9136b304107a4a9a13556f52181e8db94a489cc1))
+* **video:** name the site that refused, and keep titles on one line ([3695786](https://github.com/maxgfr/webindex/commit/3695786e146c2b6ea62890f80f24503866e08d7b))
+* **video:** never take one video for another whose address differs by a masked part ([548af69](https://github.com/maxgfr/webindex/commit/548af699b773f781b80117437e9a15277c54d041))
+* **video:** put a new set of frames in place whole ([89eef95](https://github.com/maxgfr/webindex/commit/89eef95bb854c7d5ee7b2a5c99d1a3ae8553b218))
+* **video:** read one run's segments to find one run ([2d3f31c](https://github.com/maxgfr/webindex/commit/2d3f31c85d4828b099a39e846ee61cfe15f496be))
+* **video:** replace a run whole, whoever is killed or writes at the same time ([8e87028](https://github.com/maxgfr/webindex/commit/8e870285d8c694877eb81fd3fb2c1c1743557b12))
+* **video:** replace a run without moving its folder ([e3061e8](https://github.com/maxgfr/webindex/commit/e3061e858a1d1ccd6bd55ed08632031597ae42e5))
+* **video:** replace only the frames an earlier extraction wrote ([a0d60bd](https://github.com/maxgfr/webindex/commit/a0d60bdb62d73be62f6bb0f9aab26f0ddaab8a98))
+* **video:** run nothing on a local file when its rungs are off ([2056306](https://github.com/maxgfr/webindex/commit/2056306ba3bacc78f5ed48a7c0a996817e408758))
+* **video:** run whisper on a Python its wheels exist for ([f4841f6](https://github.com/maxgfr/webindex/commit/f4841f6cc7f2ff594fce7c9e4116d17272899220))
+* **video:** say when a refresh failed and what is served is older ([849278f](https://github.com/maxgfr/webindex/commit/849278f30ab00f3c3aeeaee2856757eafbb83804))
+
+
+### Features
+
+* **fetch:** report a human check as such, and accept the host's text for the page ([855c74a](https://github.com/maxgfr/webindex/commit/855c74a0a5a2ff7e21c89d79e7dd7a274f1c10ca))
+* **fetch:** say in one field why a page was not read ([2ff3a23](https://github.com/maxgfr/webindex/commit/2ff3a23b213824bc499b1be3e7da20d0f72b5664))
+* **run:** claim a run's folder, so two runs of one second get one each ([eb1772b](https://github.com/maxgfr/webindex/commit/eb1772b13b1aec4b86b880763e02c5a214485951))
+
+
+### Performance Improvements
+
+* **extract:** find roles and measure text without copying the page ([e3039dc](https://github.com/maxgfr/webindex/commit/e3039dc6580bc4926ceb8c2a22e3625b335409cc))
+* **extract:** look for hidden text without reading every tag's attributes ([56c280a](https://github.com/maxgfr/webindex/commit/56c280a9c75d0489086e5725793c7b9e3b7f5fc2))
+* **rank:** compare a pool's pages through the words they share ([71e0374](https://github.com/maxgfr/webindex/commit/71e037476fea80b73b5a4bcf7eec17b6cff2d54b))
+* **rank:** split words with a scan instead of a Unicode pattern ([f4f5337](https://github.com/maxgfr/webindex/commit/f4f5337c4b3b4eb0f3863a6a8064ffa619da8938))
+
 ## [1.42.6](https://github.com/maxgfr/webindex/compare/v1.42.5...v1.42.6) (2026-12-22)
 
 
