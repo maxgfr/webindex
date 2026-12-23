@@ -1088,12 +1088,19 @@ function saysHidden(tag) {
   if (style && displaysNone(style[1] ?? style[2] ?? style[3] ?? "")) return true;
   return HIDDEN_ATTR.test(tag.replace(/"[^"]*"|'[^']*'/g, '""')) && !/\shidden\s*=\s*["']?until-found/i.test(tag);
 }
+function kindOf(tag) {
+  const names = (htmlAttributes(tag).get("class") ?? "").split(/\s+/).filter((c) => c && !STATE_CLASS.test(c));
+  return names.length ? `${tagName(tag)} ${names.sort().join(" ")}` : void 0;
+}
 function dropHidden(html) {
-  if (!/\shidden(?=[\s/>=])|display\s*:\s*none/i.test(html)) return html;
+  const asIs = { html, leftOut: [] };
+  if (!/\shidden(?=[\s/>=])|display\s*:\s*none/i.test(html)) return asIs;
+  const root = { name: "", from: -1, gap: 0, hides: false, keep: false, nth: 0, children: [] };
   const stack = [];
   const open2 = /* @__PURE__ */ new Map();
   const hiding = [];
   const opened = /* @__PURE__ */ new Set();
+  const handled = /* @__PURE__ */ new Map();
   const ids = [];
   const hidden = [];
   const gaps = [];
@@ -1106,17 +1113,39 @@ function dropHidden(html) {
     if (!name) continue;
     if (tag[1] !== "/") {
       const hides = MAY_HIDE.test(tag) && saysHidden(tag);
-      const opens = MAY_OPEN.test(tag);
-      const attrs = opens || hides || hiding.length && tag.includes("=") ? htmlAttributes(tag) : void 0;
-      for (const a of opens ? OPENER_ATTRS : []) {
+      const opens2 = MAY_OPEN.test(tag);
+      const handles = HANDLER.test(tag);
+      const attrs = opens2 || hides || handles || hiding.length && tag.includes("=") ? htmlAttributes(tag) : void 0;
+      for (const a of opens2 ? OPENER_ATTRS : []) {
         const v = attrs.get(a);
         if (v && (a !== "href" || v[0] === "#")) for (const ref of v.split(/\s+/)) opened.add(ref.replace(/^#/, ""));
+      }
+      if (handles) {
+        for (const [a, v] of attrs) {
+          if (!a.startsWith("on")) continue;
+          for (const [, , ref] of decodeEntities(v).matchAll(HANDLER_NAMES)) {
+            const by = handled.get(ref);
+            if (by) by.last = m.index;
+            else handled.set(ref, { first: m.index, last: m.index });
+          }
+        }
       }
       const id = attrs?.get("id");
       if (id && (hides || hiding.length)) ids.push({ at: m.index, id });
       if (hiding.length && (name === "math" || PAGE_ELEMENTS.has(name))) hiding.at(-1).keep = true;
       if (VOID_ELEMENTS.has(name) || tag.endsWith("/>")) continue;
-      const el2 = { name, from: m.index, gap: gaps.length, hides, keep: PAGE_ELEMENTS.has(name) || attrs?.get("role")?.toLowerCase() === "tabpanel" };
+      const parent = stack.at(-1) ?? root;
+      const el2 = {
+        name,
+        from: m.index,
+        gap: gaps.length,
+        hides,
+        keep: PAGE_ELEMENTS.has(name) || attrs?.get("role")?.toLowerCase() === "tabpanel",
+        parent,
+        nth: parent.children.push(m.index) - 1,
+        children: [],
+        ...id ? { id } : {}
+      };
       stack.push(el2);
       if (hides) hiding.push(el2);
       open2.set(name, (open2.get(name) ?? 0) + 1);
@@ -1131,35 +1160,70 @@ function dropHidden(html) {
       hiding.pop();
       if (el.keep && hiding.length) hiding.at(-1).keep = true;
     } while (el.name !== name);
-    if (el.hides && !el.keep) hidden.push({ from: el.from, to: last, gap: el.gap, gapEnd: gaps.length });
+    const chrome = CHROME_ELEMENTS.includes(el.name) || CHROME_ELEMENTS.some((c) => open2.get(c));
+    if (el.hides && !el.keep) hidden.push({ el, from: el.from, to: last, gap: el.gap, gapEnd: gaps.length, chrome });
   }
   gaps.push(last, html.length);
-  const shown = (from, to) => {
-    let n = 0;
-    for (let g = from; g < to; g += 2) n += countVisible(html, gaps[g], gaps[g + 1]);
-    return n;
+  const upTo = [0];
+  const textTo = (gap) => {
+    for (let k = upTo.length - 1; k * 2 < gap; k++) upTo.push(upTo[k] + countVisible(html, gaps[k * 2], gaps[k * 2 + 1]));
+    return upTo[gap / 2];
   };
-  let counted = 0;
-  let pageText = 0;
   const holds2 = (n) => {
-    for (; pageText < n && counted < gaps.length; counted += 2) pageText += shown(counted, counted + 2);
-    return pageText >= n;
+    let gap = (upTo.length - 1) * 2;
+    while (upTo.at(-1) < n && gap < gaps.length) textTo(gap += 2);
+    return upTo.at(-1) >= n;
+  };
+  const tagAt = (at2) => {
+    TAG_AT.lastIndex = at2;
+    return TAG_AT.exec(html)?.[0] ?? "";
+  };
+  const shownIn = (parent) => {
+    if (!parent.shown) {
+      parent.shown = /* @__PURE__ */ new Set();
+      for (const at2 of parent.children) {
+        const tag = tagAt(at2);
+        const kind = saysHidden(tag) ? void 0 : kindOf(tag);
+        if (kind) parent.shown.add(kind);
+      }
+    }
+    return parent.shown;
+  };
+  const answers2 = ({ parent, nth, from }) => {
+    const [before, after] = [parent.children[nth - 1], parent.children[nth + 1]].map((at2) => at2 === void 0 ? "" : tagAt(at2));
+    if (!before || !TITLES.has(tagName(before)) || saysHidden(before) || after && !TITLES.has(tagName(after))) return void 0;
+    const tag = tagAt(from);
+    return kindOf(tag) ?? tagName(tag);
+  };
+  const alike = /* @__PURE__ */ new Map();
+  for (const h of hidden) {
+    const kind = answers2(h.el);
+    if (kind) alike.set(kind, (alike.get(kind) ?? 0) + 1);
+  }
+  const reachable = ({ el, from, to }) => {
+    const by = el.id ? handled.get(el.id) : void 0;
+    if (by && (by.first < from || by.last >= to)) return true;
+    const kind = kindOf(tagAt(from));
+    if (kind && shownIn(el.parent).has(kind)) return true;
+    return (alike.get(answers2(el) ?? "") ?? 0) > 1;
   };
   const reached = ids.filter((i) => opened.has(i.id));
+  const leftOut = [];
   let out = "";
   let at = 0;
   let next = 0;
   let dropped = 0;
   for (const r of hidden.sort((a, b) => a.from - b.from)) {
     while (next < reached.length && reached[next].at < r.from) next++;
-    if (r.from < at || reached[next] && reached[next].at < r.to) continue;
-    const text = shown(r.gap, r.gapEnd);
+    if (r.from < at || reached[next] && reached[next].at < r.to || reachable(r)) continue;
+    const text = textTo(r.gapEnd) - textTo(r.gap);
     if (!holds2(text * 2)) continue;
     out += `${html.slice(at, r.from)} `;
     at = r.to;
     dropped += text;
+    if (text && !r.chrome) leftOut.push({ at: out.length, chars: text });
   }
-  return at === 0 || !holds2(dropped * 2) ? html : out + html.slice(at);
+  return at === 0 || !holds2(dropped * 2) ? asIs : { html: out + html.slice(at), leftOut };
 }
 function dropTagCharacters(text) {
   if (!text.includes("\uDB40")) return text;
@@ -1174,27 +1238,32 @@ function dropInlineControls(html) {
   if (!/<button(?=[\s/>])/i.test(s)) return s;
   const close = closeTagRe("button");
   const buttons = [];
+  let found = [];
   let inPre = false;
-  let c = null;
+  let end = { from: -1, to: -1 };
   const closePre = /<\/pre\s*>/gi;
   let preEnd = -1;
   PRE_BUTTON.lastIndex = 0;
   for (let m = PRE_BUTTON.exec(s); m; m = PRE_BUTTON.exec(s)) {
     const name = m[0].toLowerCase();
-    if (name !== "<button") inPre = name === "<pre";
-    else if (inPre) {
-      if (!c || c.index < m.index) {
+    if (name !== "<button") {
+      if (inPre && name !== "<pre") buttons.push(...found);
+      found = [];
+      inPre = name === "<pre";
+    } else if (inPre) {
+      if (end.from < m.index) {
         close.lastIndex = PRE_BUTTON.lastIndex;
-        c = close.exec(s);
+        const c = close.exec(s);
+        const from = c ? c.index : Number.POSITIVE_INFINITY;
+        end = { from, to: from + (c?.[0].length ?? 0) };
       }
-      if (!c) break;
       if (preEnd < m.index) {
         closePre.lastIndex = m.index;
         preEnd = closePre.exec(s)?.index ?? Number.POSITIVE_INFINITY;
       }
-      if (preEnd < c.index) continue;
-      buttons.push({ from: m.index, to: c.index + c[0].length });
-      PRE_BUTTON.lastIndex = c.index + c[0].length;
+      if (preEnd <= end.from) continue;
+      found.push({ from: m.index, to: end.to });
+      PRE_BUTTON.lastIndex = end.to;
     }
   }
   return cut(s, buttons);
@@ -1346,7 +1415,7 @@ function canonicalHref(clean3) {
   }
   return og && decodeEntities(og);
 }
-var BLOCK_TAGS, INLINE_TAGS, TAG_RE, LOOSE_TAG_RE, tagName, CLOSE_TAG_RE, RCDATA_ELEMENTS, SELF_CLOSING_FOREIGN, HEAD_CONTENT, HEAD_RAW, TAG_OPEN, VOID_ELEMENTS, STYLE_ATTR, DISPLAY, HIDDEN_ATTR, OPENER_ATTRS, MAY_OPEN, MAY_HIDE, PAGE_ELEMENTS, MAX_FLAG_TAGS, PRE_BUTTON, EDIT_LINKS, SELECTOR_CONTAINERS, SELECTOR_BLOCKERS, HREFLANG_ATTR, MIN_LANGUAGE_LINKS, MAX_SELECTOR_TEXT, isSpace2, CHROME_ROLES, HIDDEN_ELEMENTS, CHROME_ELEMENTS, RAW_TEXT_ELEMENTS, METADATA_HIDDEN;
+var BLOCK_TAGS, INLINE_TAGS, TAG_RE, LOOSE_TAG_RE, tagName, CLOSE_TAG_RE, RCDATA_ELEMENTS, SELF_CLOSING_FOREIGN, HEAD_CONTENT, HEAD_RAW, TAG_OPEN, VOID_ELEMENTS, STYLE_ATTR, DISPLAY, HIDDEN_ATTR, OPENER_ATTRS, MAY_OPEN, MAY_HIDE, PAGE_ELEMENTS, HANDLER, HANDLER_NAMES, TITLES, STATE_CLASS, hiddenNote, TAG_AT, MAX_FLAG_TAGS, PRE_BUTTON, EDIT_LINKS, SELECTOR_CONTAINERS, SELECTOR_BLOCKERS, HREFLANG_ATTR, MIN_LANGUAGE_LINKS, MAX_SELECTOR_TEXT, isSpace2, CHROME_ROLES, HIDDEN_ELEMENTS, CHROME_ELEMENTS, RAW_TEXT_ELEMENTS, METADATA_HIDDEN;
 var init_html = __esm({
   "src/html.ts"() {
     "use strict";
@@ -1456,6 +1525,12 @@ var init_html = __esm({
     MAY_OPEN = /aria-(?:controls|owns)|data-(?:bs-)?target|popovertarget|commandfor|href\s*=\s*["']?#/i;
     MAY_HIDE = /hidden|display/i;
     PAGE_ELEMENTS = /* @__PURE__ */ new Set(["html", "body", "main", "article", "h1"]);
+    HANDLER = /\son[a-z]+\s*=/i;
+    HANDLER_NAMES = /(["'`])#?([\w:-]{1,100})\1/g;
+    TITLES = /* @__PURE__ */ new Set(["h1", "h2", "h3", "h4", "h5", "h6", "dt"]);
+    STATE_CLASS = /(?:^|[-_])(?:active|inactive|current|selected|open|opened|closed|collapsed|expanded|show|shown|visible|invisible|hidden|hide|first|last|next|prev)$/i;
+    hiddenNote = (hidden) => hidden?.parts ? `Left out ${hidden.parts} hidden part${hidden.parts === 1 ? "" : "s"} of the page (${hidden.chars} characters) that nothing on it was seen to open; a full-page read keeps ${hidden.parts === 1 ? "it" : "them"}.` : void 0;
+    TAG_AT = new RegExp(TAG_RE.source, "y");
     MAX_FLAG_TAGS = 7;
     PRE_BUTTON = /<pre(?=[\s/>])|<\/pre\s*>|<button(?=[\s/>])/gi;
     EDIT_LINKS = "mw-editsection";
@@ -2152,9 +2227,9 @@ function columnOf(ref) {
 }
 function temporalOf(code) {
   if (code.length > 255 || /\[[hms]+\]/i.test(code)) return void 0;
-  const bare2 = code.replace(/"[^"]*"|[\\_*].|\[[^[\]]*\]|General|E[+-]/gi, "");
-  const time = /[hs]/i.test(bare2);
-  const date = /[yd]/i.test(bare2) || !time && /m/i.test(bare2);
+  const bare3 = code.replace(/"[^"]*"|[\\_*].|\[[^[\]]*\]|General|E[+-]/gi, "");
+  const time = /[hs]/i.test(bare3);
+  const date = /[yd]/i.test(bare3) || !time && /m/i.test(bare3);
   return date && time ? "datetime" : date ? "date" : time ? "time" : void 0;
 }
 function cellTemporals(xml) {
@@ -3128,9 +3203,9 @@ async function probeVideo(url, run = defaultVideoRunner, signal, knownOnly = fal
   if (r.missing) return { error: "install yt-dlp (https://github.com/yt-dlp/yt-dlp) to read videos", missing: true };
   if (!r.ok) return { error: classifyYtdlpError(r.stderr, siteOfUrl(url)) };
   try {
-    const parsed = JSON.parse(r.stdout);
-    if (parsed?._type === "playlist") return { error: "a list of videos, not one \u2014 name one of them, or read it as a playlist" };
-    const meta = parsed ? videoMetaFromInfo(parsed, url) : void 0;
+    const parsed2 = JSON.parse(r.stdout);
+    if (parsed2?._type === "playlist") return { error: "a list of videos, not one \u2014 name one of them, or read it as a playlist" };
+    const meta = parsed2 ? videoMetaFromInfo(parsed2, url) : void 0;
     return meta ? { meta, info: r.stdout } : { error: "no video at this URL (yt-dlp found none)" };
   } catch {
     return { error: "yt-dlp returned unreadable metadata" };
@@ -3345,7 +3420,7 @@ function mergeSegments(cues, breaks = []) {
     cur = void 0;
   };
   const crossesBreak = (from, to) => breaks.some((b) => b > from + BREAK_SLACK_S && b <= to + BREAK_SLACK_S);
-  let sentences = 0;
+  let sentences2 = 0;
   let spaceRuns = 0;
   let endsInSpace = false;
   for (const cue of cues) {
@@ -3353,17 +3428,17 @@ function mergeSegments(cues, breaks = []) {
     const found = cue.text.match(SENTENCE_END)?.length ?? 0;
     const runs = cue.text.match(/\s+/g)?.length ?? 0;
     if (cur) {
-      sentences += found;
+      sentences2 += found;
       spaceRuns += runs + 1 - Number(endsInSpace) - Number(/^\s/.test(cue.text));
       endsInSpace = cue.text === "" || /\s$/.test(cue.text);
       cur = { start: cur.start, end: Math.max(cur.end, cue.end), text: `${cur.text} ${cue.text}` };
     } else {
-      sentences = found;
+      sentences2 = found;
       spaceRuns = runs;
       endsInSpace = /\s$/.test(cue.text);
       cur = { ...cue };
     }
-    if (sentences >= MAX_SENTENCES || ENDS_SENTENCE.test(cue.text) && spaceRuns + 1 >= WORDS_TO_CLOSE) flush();
+    if (sentences2 >= MAX_SENTENCES || ENDS_SENTENCE.test(cue.text) && spaceRuns + 1 >= WORDS_TO_CLOSE) flush();
   }
   flush();
   return out;
@@ -3400,8 +3475,8 @@ function whisperModel() {
 }
 function whisperSegments(json2) {
   try {
-    const parsed = JSON.parse(json2);
-    return (parsed.segments ?? []).map((s) => ({
+    const parsed2 = JSON.parse(json2);
+    return (parsed2.segments ?? []).map((s) => ({
       start: Number(s.start),
       end: Number(s.end),
       text: String(s.text ?? "").replace(/\s+/g, " ").trim()
@@ -4309,21 +4384,24 @@ var init_text = __esm({
 });
 
 // src/qualified.ts
+function wordAt(side, text, at) {
+  if (at < 0) return void 0;
+  side.lastIndex = at;
+  const word = side.exec(text)?.[1];
+  return word && LETTER.test(word) ? word : void 0;
+}
 function labelsIn(question) {
   const out = [];
-  const neighbour = (m) => {
-    const word = m?.[1];
-    return word && [...word].length > 1 && !isStopword(word) && !CJK.test(word) ? word : void 0;
-  };
+  const neighbour = (word) => word && [...word].length > 1 && !isStopword(word) && !CJK.test(word) ? word : void 0;
   for (const m of question.matchAll(LABEL)) {
     const label = m[1];
     if (label === "I" || /[a-z]/.test(label) && !LABEL_LOWER.test(label)) continue;
-    const before = neighbour(WORD_BEFORE.exec(question.slice(Math.max(0, m.index - NEIGHBOUR_CHARS), m.index)));
+    const before = neighbour(wordAt(WORD_BEFORE, question, m.index - 1));
     if (before) {
       out.push({ word: before, label, first: false });
       continue;
     }
-    const after = /[B-Z]/.test(label) ? neighbour(WORD_AFTER.exec(question.slice(m.index + 1, m.index + 1 + NEIGHBOUR_CHARS))) : void 0;
+    const after = /[B-Z]/.test(label) ? neighbour(wordAt(WORD_AFTER, question, m.index + 1)) : void 0;
     if (after) out.push({ word: after, label, first: true });
   }
   return out;
@@ -4341,15 +4419,14 @@ function qualifiedKeysIn(text, keys) {
     const at = key.indexOf(" ");
     const first = at === 1;
     const [label, word] = first ? [key[0], key.slice(2)] : [key.slice(at + 1), key.slice(0, at)];
-    const found = (m) => m !== null && foldTerm(m[1].normalize("NFC")) === word;
     for (const m of text.matchAll(new RegExp(`${LABEL_BEFORE}${label}${LABEL_AFTER}`, "giu"))) {
-      if (first ? found(WORD_AFTER.exec(text.slice(m.index + 1, m.index + 1 + NEIGHBOUR_CHARS))) : found(WORD_BEFORE.exec(text.slice(Math.max(0, m.index - NEIGHBOUR_CHARS), m.index))))
-        out.push(key);
+      const found = first ? wordAt(WORD_AFTER, text, m.index + 1) : wordAt(WORD_BEFORE, text, m.index - 1);
+      if (found !== void 0 && foldTerm(found.normalize("NFC")) === word) out.push(key);
     }
   }
   return out;
 }
-var LABEL_BEFORE, LABEL_AFTER, LABEL, NEIGHBOUR_CHARS, CJK, WORD_BEFORE, WORD_AFTER, LABEL_LOWER, labelText, isQualified, qualifiedWord;
+var LABEL_BEFORE, LABEL_AFTER, LABEL, NEIGHBOUR_CHARS, CJK, WORD_BEFORE, WORD_AFTER, LETTER, LABEL_LOWER, labelText, isQualified, qualifiedWord;
 var init_qualified = __esm({
   "src/qualified.ts"() {
     "use strict";
@@ -4359,8 +4436,9 @@ var init_qualified = __esm({
     LABEL = new RegExp(`${LABEL_BEFORE}([A-Za-z\\d])${LABEL_AFTER}`, "gu");
     NEIGHBOUR_CHARS = 64;
     CJK = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u;
-    WORD_BEFORE = new RegExp("([\\p{L}\\p{M}\\p{N}_]*\\p{L}[\\p{L}\\p{M}\\p{N}_]*)[ \\t\\u00a0-]$", "u");
-    WORD_AFTER = new RegExp("^[ \\t\\u00a0-]([\\p{L}\\p{M}\\p{N}_]*\\p{L}[\\p{L}\\p{M}\\p{N}_]*)", "u");
+    WORD_BEFORE = new RegExp(`(?<=([\\p{L}\\p{M}\\p{N}_]{1,${NEIGHBOUR_CHARS}}))[ \\t\\u00a0-]`, "uy");
+    WORD_AFTER = new RegExp(`[ \\t\\u00a0-]([\\p{L}\\p{M}\\p{N}_]{1,${NEIGHBOUR_CHARS}})`, "uy");
+    LETTER = new RegExp("\\p{L}", "u");
     LABEL_LOWER = /[b-df-hj-np-tvx]/;
     labelText = (l) => l.first ? `${l.label} ${l.word}` : `${l.word} ${l.label}`;
     isQualified = (term) => /^(?:\S{2,} [a-z\d]|[a-z] \S{2,})$/i.test(term);
@@ -6734,7 +6812,7 @@ function candidates(kind, platform, sys, home) {
   const dirs = (sys.PATH ?? "").split(":").filter(Boolean);
   return LINUX_NAMES[kind].flatMap((name) => dirs.map((dir) => posix.join(dir, name)));
 }
-function kindOf(path) {
+function kindOf2(path) {
   const name = (path.split(/[\\/]/).pop() ?? "").toLowerCase();
   if (name.includes("brave")) return "brave";
   if (name.includes("edge")) return "edge";
@@ -6748,13 +6826,13 @@ function detectBrowserBinary(opts = {}) {
   const home = opts.home ?? homedir();
   const explicit = opts.env ? opts.env("BROWSER_BIN") : env("BROWSER_BIN");
   if (explicit) {
-    const bare2 = !/[\\/]/.test(explicit);
+    const bare3 = !/[\\/]/.test(explicit);
     const win = platform === "win32";
     const names = win && !/\.[a-z0-9]+$/i.test(explicit) ? [explicit, `${explicit}.exe`] : [explicit];
-    const options = bare2 ? (sys.PATH ?? (win ? sys.Path : void 0) ?? "").split(win ? ";" : ":").filter(Boolean).flatMap((d) => names.map((n) => (win ? win32 : posix).join(d, n))) : [explicit];
+    const options = bare3 ? (sys.PATH ?? (win ? sys.Path : void 0) ?? "").split(win ? ";" : ":").filter(Boolean).flatMap((d) => names.map((n) => (win ? win32 : posix).join(d, n))) : [explicit];
     const found = options.find(exists);
     if (!found) throw new Error(`BROWSER_BIN points at "${explicit}", which is not an executable file`);
-    return { kind: kindOf(found), path: found };
+    return { kind: kindOf2(found), path: found };
   }
   let only = opts.kind;
   if (!only && !opts.prefer) {
@@ -6819,9 +6897,9 @@ __export(discovery_exports, {
   parseCdpEndpoint: () => parseCdpEndpoint
 });
 function assertLoopback(host) {
-  const bare2 = host.replace(/^\[|\]$/g, "").toLowerCase();
-  if (!LOOPBACK.has(bare2)) throw new Error(`refusing non-loopback DevTools host "${host}" (only 127.0.0.1, ::1 and localhost are allowed)`);
-  return bare2;
+  const bare3 = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!LOOPBACK.has(bare3)) throw new Error(`refusing non-loopback DevTools host "${host}" (only 127.0.0.1, ::1 and localhost are allowed)`);
+  return bare3;
 }
 function loopbackSocketUrl(wsUrl) {
   let url;
@@ -6855,8 +6933,8 @@ function checkPort(port, input) {
   return port;
 }
 function dialHost(host) {
-  const bare2 = assertLoopback(host);
-  return bare2 === "localhost" ? "127.0.0.1" : bare2;
+  const bare3 = assertLoopback(host);
+  return bare3 === "localhost" ? "127.0.0.1" : bare3;
 }
 async function http(method, port, host, path, timeoutMs = REQUEST_TIMEOUT_MS) {
   const { request } = await import("http");
@@ -7318,7 +7396,7 @@ function wantedKind(deps, kind, profile) {
 }
 async function launch(deps, binary, profile, headless, kind, quiet) {
   const wanted = binary ? void 0 : wantedKind(deps, kind, profile);
-  const found = binary ? { kind: kindOf(binary), path: binary } : deps.detectBrowser(wanted);
+  const found = binary ? { kind: kindOf2(binary), path: binary } : deps.detectBrowser(wanted);
   if (!found && wanted) throw new UsageError(`no ${wanted} found: install it, or name its executable with ${envName("BROWSER_BIN")}`);
   if (!found) {
     throw new Error(`no Chrome, Brave, Chromium or Edge found: install one, or set ${envName("BROWSER_BIN")} to the browser's executable`);
@@ -7492,6 +7570,11 @@ function assertOpenableUrl(url) {
     }
   }
   if (!ok) throw new UsageError(`only http(s) URLs (and about:blank) can be opened \u2014 use \`${brand().cli} extract <path>\` for local files`);
+  assertOnline(u);
+}
+function assertOnline(url) {
+  const offline = offlineRefusal(url);
+  if (offline) throw new UsageError(offline);
 }
 async function createTarget(cdp, opts = {}) {
   const params = { url: "about:blank", ...opts.background ? { background: true } : {}, ...opts.window ? { newWindow: true, ...opts.window } : {} };
@@ -7574,6 +7657,7 @@ function forget(targetIds, all) {
   }
 }
 async function openBrowserSession(opts = {}) {
+  if (opts.url !== void 0) assertOpenableUrl(opts.url);
   const deps = browserDeps(opts.deps);
   const endpoint = await resolveEndpoint({ ...opts, deps, quiet: opts.quiet ?? opts.scratch === true });
   const saved = readSession();
@@ -7611,6 +7695,7 @@ var init_session = __esm({
   "src/browser/session.ts"() {
     "use strict";
     init_brand();
+    init_cache_mode();
     init_cli_kit();
     init_cdp();
     init_deps();
@@ -7947,6 +8032,7 @@ var init_session = __esm({
         const h = await this.page.send("Page.getNavigationHistory");
         const entry = h.entries[h.currentIndex + step];
         if (!entry) throw new Error(step < 0 ? "no previous page in this tab's history" : "no next page in this tab's history");
+        assertOnline(entry.url ?? "");
         return this.settle(
           step < 0 ? "going back" : "going forward",
           (t) => this.page.send("Page.navigateToHistoryEntry", { entryId: entry.id }, { timeoutMs: t }),
@@ -7959,7 +8045,8 @@ var init_session = __esm({
       forward(opts = {}) {
         return this.history(1, opts.timeoutMs);
       }
-      reload(opts = {}) {
+      async reload(opts = {}) {
+        if (cacheMode().offline) assertOnline(await this.currentUrl());
         return this.settle("reloading", (t) => this.page.send("Page.reload", void 0, { timeoutMs: t }), opts.timeoutMs);
       }
       // --- tabs --------------------------------------------------------------------
@@ -9101,8 +9188,8 @@ var init_challenge = __esm({
       ].map(norm)
     );
     isCfTitle = (title, text) => {
-      const bare2 = title.replace(/\s*(?:\.{3}|…)$/, "");
-      return CF_TITLES.has(bare2) && (bare2 !== title || text.length < PHRASE_TEXT_MAX);
+      const bare3 = title.replace(/\s*(?:\.{3}|…)$/, "");
+      return CF_TITLES.has(bare3) && (bare3 !== title || text.length < PHRASE_TEXT_MAX);
     };
     CF_ORCHESTRATE = /\/cdn-cgi\/challenge-platform\/(?:h\/[a-z]\/)?orchestrate\//;
     cloudflare = (h) => {
@@ -9229,6 +9316,230 @@ var init_challenge = __esm({
   }
 });
 
+// src/stand-in.ts
+function sentences(text) {
+  const out = [];
+  for (const line of text.split("\n")) {
+    const links = line.includes("](") && ONLY_LINKS.test(line.replace(LEAD, ""));
+    const flat2 = line.replace(LINK, "$1").replace(/[*_`]{1,3}/g, "").replace(/[’ʼ]/g, "'").replace(/\s+/g, " ");
+    for (const s of flat2.split(/(?<=[.!?…])\s+|(?<=[。！？])/)) {
+      const t = s.replace(LEAD, "").replace(HOST_FIRST, "").trim();
+      if (/[\p{L}\p{N}]/u.test(t)) out.push({ text: t, links });
+    }
+  }
+  return out;
+}
+function speaks(text, voice, share = 1) {
+  const t = text.trim();
+  if (!t || t.length > MAX_CHARS) return false;
+  let said = 0;
+  let other = 0;
+  for (const s of sentences(t)) {
+    if (!TITLED.test(s.text) && tries(voice.says, s.text)) said += s.text.length;
+    else if (!s.links && !BARE_HOST.test(s.text) && !tries(voice.goesWith, s.text)) other += s.text.length;
+  }
+  return said > 0 && other <= said * share;
+}
+function standIn(text, signs = {}) {
+  const title = (signs.title ?? "").split(/\s+[|·–—-]\s+/).map((t) => t.trim());
+  const told = (voice) => speaks(text, voice, title.some((t) => t && !TITLED.test(t) && tries(voice.says, t)) ? TITLE_SHARE : 1);
+  const first = sentences(text.slice(0, MAX_CHARS));
+  if (told(SIGN_IN) && (signs.password || signs.door || ASKS_SECRET.test(text) || first.some((s) => tries(COME_IN_TO_READ, s.text))))
+    return { kind: "sign-in", status: 0, what: "a sign-in page" };
+  if (told(DEAD)) return { kind: "dead", status: statusIn(text), what: "an error page: there is no such page" };
+  const refused = told(REFUSED);
+  const toolSpeaks = speaks(text, TOOL) || text.trim().length <= TOOL_MAX_CHARS && first[0] !== void 0 && !/^\s*#/.test(text) && /[.:!)]$/.test(first[0].text) && !TITLED.test(first[0].text) && tries(TOOL.says, first[0].text);
+  if (refused || toolSpeaks) {
+    const status = statusIn(text);
+    if (status === 404 || status === 410) return { kind: "dead", status, what: "an error: there is no such page" };
+    if (status === 401) return { kind: "sign-in", status, what: "an error: it asks for an account" };
+    if (status === 402) return { kind: "paywall", status, what: "an error: it is paid for" };
+    const later = status === 408 || status === 429 || status >= 500 || /\btim(?:ed|e) ?-?out\b|unavailable|overloaded|econn|enotfound|eai_again/i.test(text.slice(0, 600));
+    return { ...later ? {} : { kind: "refused" }, status, what: refused ? "an error page" : "its own failure to read it" };
+  }
+  if (speaks(text, SHELL)) return { status: 0, what: "a page that asks for JavaScript or cookies" };
+  return void 0;
+}
+var MAX_CHARS, opens, LEAD, LINK, ONLY_LINKS, HOST_FIRST, TITLED, BARE_HOST, bare, tries, HUMAN, CHECK, isCheckSpeaking, PLACE, ACCOUNT, SECRET, COME_IN, SIGN_IN, ASKS_SECRET, COME_IN_TO_READ, DEAD, REASON, REFUSED, REACH, TARGET, TOOL, TOOL_MAX_CHARS, SHELL, TITLE_SHARE, statusIn;
+var init_stand_in = __esm({
+  "src/stand-in.ts"() {
+    "use strict";
+    MAX_CHARS = 4e3;
+    opens = (...patterns) => new RegExp(`^(?:${patterns.join("|")})`, "i");
+    LEAD = /^[\s#*_|]+/;
+    LINK = /!?\[([^[\]]*)\]\([^()\s]*\)/g;
+    ONLY_LINKS = /^(?:[-+•·|,/\s]|\d+\.\s|!?\[[^[\]]*\]\([^()\s]*\))+$/;
+    HOST_FIRST = new RegExp("^[\\w-]+(?:\\.[\\w-]+)+ (?=\\p{Lu})", "u");
+    TITLED = /[:—–-] ?(?:how|what|why|when|who|comment|pourquoi|quand|wie|warum|como|por que)\b/i;
+    BARE_HOST = /^(?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+\/?$/;
+    bare = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "");
+    tries = (re, s) => !!re && (re.test(s) || re.test(bare(s)));
+    HUMAN = "(?:an? )?(?:human|person|robot|bot|real)";
+    CHECK = {
+      says: opens(
+        `(?:please |to continue,? |let's )*(?:verify|confirm|prove)(?: that)? (?:you are|you're|you aren't|your)(?: not)? ?(?:${HUMAN}|identity|browser)`,
+        `(?:in order to .{1,30}, )?(?:we|[\\w.-]+\\.\\w+|this (?:site|website)) (?:just |first |now )*(?:needs?|has|have|wants?|must)(?: to)? (?:verify|confirm|check|be sure|make sure|ensure|review)\\b.*(?:\\b${HUMAN}\\b|your (?:browser|connection))`,
+        "verifying (?:that )?(?:you|your|the|if)\\b",
+        "checking (?:your|if|that|whether|the)\\b",
+        `(?:making|ensuring|we're making) (?:sure )?(?:that )?you(?:'re| a?re)? not a (?:ro)?bot`,
+        `are you (?:really )?${HUMAN}\\W*$`,
+        "i(?:'m| am) (?:not a robot|a? ?human)",
+        "(?:human|security|browser|bot|robot|captcha|anti-bot) (?:check|verification|challenge)(?: (?:in progress|required|needed))?\\W*$",
+        "(?:additional )?(?:security )?(?:check|verification) (?:is )?required",
+        "(?:please )?(?:complete|solve|solving|pass|finish) (?:the|this|a|an)\\b.*(?:action|challenge|captcha|check|verification|puzzle)",
+        "press (?:&|and) hold(?: the button)?(?: to (?:confirm|verify|prove|continue).*)?\\W*$",
+        "(?:please )?(?:enter|type|retype) the (?:characters|letters|text|words|code) (?:you see|shown|displayed|below|in the image|above)",
+        "please enable js and disable any ad ?blocker",
+        "(?:our|the) (?:systems?|network) (?:has|have) detected unusual",
+        "(?:we've|we have|we) (?:detected|noticed) (?:some )?(?:unusual|suspicious|automated)",
+        "(?:unusual|suspicious|automated) (?:traffic|activity|requests?) (?:from|detected)",
+        "(?:you are|you're) seeing this (?:page )?because the administrator of this website has set up",
+        "attention required! \\| cloudflare",
+        "this (?:page|website|site|step|check|challenge) (?:checks to see|verifies|is checking|uses a security service|is displayed while)\\b",
+        "a required part of this site couldn't load",
+        "pardon our interruption",
+        // The titles its script writes for Cloudflare's own page, with their ellipsis.
+        "(?:just a moment|one moment,? please|un instant|nur einen moment|un momento|um momento)\\s?(?:\\.{3}|\u2026)$",
+        // French, German, Spanish, Italian, Portuguese.
+        "(?:veuillez )?(?:verifie[zr]|confirme[zr]|prouve[zr]) que vous (?:etes|n'etes)",
+        "(?:je ne suis pas un robot|etes-vous un (?:humain|robot)|verification (?:de securite|que vous|humaine))",
+        "(?:[\\w.-]+\\.\\w+ doit|nous devons|nous voulons) (?:verifier|nous assurer)|verification (?:de votre navigateur|en cours)",
+        "entrez les caracteres affiches",
+        "(?:bitte )?(?:bestatigen|beweisen) sie,? (?:bitte )?,?dass sie",
+        "(?:uberprufung|wir uberprufen|ihr browser wird)\\b.*(?:mensch|browser|sicherheit)",
+        "(?:por favor,? )?(?:verifi(?:que|car|ca)|confirme|demuestre) que (?:usted |voce )?(?:no )?(?:es|eres|e|nao e)\\b",
+        "verifica(?:re)? (?:di essere|che sei)",
+        // Japanese, Chinese, Korean.
+        ".{0,12}\u4EBA\u9593\u3067\u3042\u308B\u3053\u3068\u3092",
+        "\u8BF7(?:\u9A8C\u8BC1|\u786E\u8BA4|\u5B8C\u6210).{0,6}(?:\u771F\u4EBA|\u9A8C\u8BC1)",
+        "\u8ACB(?:\u9A57\u8B49|\u78BA\u8A8D|\u5B8C\u6210).{0,6}(?:\u4EBA\u985E|\u771F\u4EBA|\u9A57\u8B49)",
+        ".{0,8}(?:\uC0AC\uB78C\uC778\uC9C0|\uB85C\uBD07\uC774 \uC544\uB2D9\uB2C8\uB2E4)"
+      ),
+      goesWith: opens(
+        "(?:just a |one )?moment\\b",
+        "(?:please )?(?:wait|stand by|be patient)\\b",
+        "loading|calculating|redirecting|success\\W*$",
+        "attention required",
+        "(?:please )?(?:enable|turn on|allow|disable)\\b.*(?:javascript|js|cookies|jshelter|blocker|plugin|extension)",
+        "javascript|cookies (?:are|must)",
+        "(?:sadly, )?(?:you|your browser)\\b.*(?:javascript|cookies|redirect|requested content)",
+        "(?:in order to|to) (?:continue|proceed|regain access|access|protect|prevent|discuss|do this)",
+        "(?:cloudflare )?(?:ray|incident|request|event|block|support|reference|session|error|ref)(?: (?:id|code|number|no\\.)\\b|\\s*[:#])",
+        "(?:your |client )?ip(?: address)?\\s*[:#]",
+        "(?:performance|security|protected|powered|secured)(?: (?:&|and) security)? by\\b",
+        "ddos protection|bot (?:protection|management)|access (?:is )?(?:temporarily )?restricted",
+        "(?:the|this|your) (?:process|check|verification|request|requests|access|block|page|traffic|website|browser|computer)\\b.*(?:automatic|automated|seconds|robot|\\bbots?\\b|malicious|expire|redirect|restricted|anubis version|blocked)",
+        "why (?:did|do|am|is|have|was) (?:i|this|you)\\b|what (?:can|should) i do",
+        "if (?:you|this|the)\\b.*(?:connection|network|administrator|human|persist|problem|continue|again|robot|bot|javascript|page)",
+        "access to this (?:page|site) has been denied|this requires javascript|begin\\W*$",
+        "as you were browsing|there are a few reasons|you've disabled|you're a power user|a third-party browser plug-?in",
+        "in the meantime|completing the captcha|sometimes you may",
+        "(?:please )?(?:try again|refresh|reload|contact|go back|email|click|tap|tick|check the box|slide|drag)\\b",
+        "learn more|privacy|terms|cookies?(?: policy| settings)?\\W*$|(?:\xA9|copyright)|need help|help\\W*$|contact us\\W*$|log in|sign in|create account",
+        // Anubis explaining itself.
+        "this can and does cause downtime|anubis (?:is a compromise|uses a proof-of-work scheme)|the idea is that at individual scales",
+        "ultimately, this is a (?:placeholder|hack)|please note that anubis|mascot design|protected by anubis|this website is running anubis"
+      )
+    };
+    isCheckSpeaking = (text, beside = "nothing") => speaks(text, CHECK, beside === "nothing" ? 1 : 2);
+    PLACE = "(?:page|url|link|address|site|website|article|document|file|content|resource|request)";
+    ACCOUNT = "(?:e-?mail|user ?name|user id|login|identifiant|adresse e-?mail|benutzername|usuario|correo(?: electronico)?|phone)(?:(?: address)?(?: or (?:e-?mail|user ?name|phone)(?: address| number)?)?)?";
+    SECRET = "(?:password|pass ?code|mot de passe|passwort|kennwort|contrasena|senha|parola d'ordine)";
+    COME_IN = "(?:sign|log) ?(?:in|on)|se connecter|connexion|connectez-vous|identifiez-vous|anmelden|einloggen|iniciar sesion|inicia sesion|accedi|entrar";
+    SIGN_IN = {
+      says: opens(
+        `(?:please )?(?:${COME_IN})(?: (?:here|now|below|first|required|page))?\\W*$`,
+        `(?:please )?(?:${COME_IN}),? (?:to|with|using|or|a|pour|avec|um|mit|para|con)\\b`,
+        `(?:you (?:must|need to|have to)|please|members? (?:must|only)) (?:be )?(?:sign|log)(?:ged)? ?in\\b`,
+        `${ACCOUNT}\\s*[*:]*$`,
+        `(?:enter |your |votre |ihr |su |tu )*${SECRET}\\s*[*:]*$`,
+        "(?:forgot(?:ten)?|lost|reset)\\b.*(?:password|username)|mot de passe oublie|passwort vergessen|(?:olvidaste|has olvidado|olvido)\\b"
+      ),
+      goesWith: opens(
+        "(?:remember me|keep me (?:signed|logged) in|stay signed in|show(?: password)?|rester connecte|angemeldet bleiben)",
+        "(?:new (?:here|to)|don't have an account|no account|not a member|need an account|already have|create (?:an? )?(?:new )?account|register|sign up|join)\\b",
+        "(?:continue|sign in|log in) with\\b|or\\W*$|ou\\W*$|oder\\W*$",
+        "(?:by (?:signing|logging|continuing|clicking))\\b|this site is protected by|(?:privacy|terms|help|contact|cookies?|home|welcome(?: back)?)\\b.{0,30}$|(?:\xA9|copyright)",
+        "creer un compte|s'inscrire|konto erstellen|registrieren|crear (?:una )?cuenta|registrate"
+      )
+    };
+    ASKS_SECRET = new RegExp(`(?:^|\\n)[\\s#*_]*(?:(?:enter|your|votre|ihr|su|tu) )*${SECRET}\\s*[*:]*\\s*(?:\\n|$)`, "i");
+    COME_IN_TO_READ = opens(
+      `(?:you (?:must|need to|have to)|please|members? (?:must|only)) (?:be )?(?:sign|log)(?:ged)? ?in\\b`,
+      `(?:please )?(?:${COME_IN}),? (?:to|pour|um|para)\\b.*(?:continu|read|view|access|see|proceed|lire|acced|lesen|leer|ver)`
+    );
+    DEAD = {
+      says: opens(
+        "(?:oops|whoops|sorry|error|http|status)?[\\s!,.:-]*(?:error )?(?:code )?(?:404|410)(?: error)?(?:[\\s:.,!\u2014\u2013-]+(?:error|not found|gone|page not found|file not found|oops)[\\s\\S]{0,20})?\\W*$",
+        `(?:oops|whoops|sorry)?[\\s!,.:-]*(?:${PLACE} )?(?:not found|gone)(?: \\(?(?:404|410)\\)?)?\\W*$`,
+        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?(?:the|this|that) (?:requested )?${PLACE}\\b.{0,80}?(?:(?:could not|couldn't|can't|cannot|can not|was not|wasn't) (?:be )?found|(?:does not|doesn't|no longer) exists?|(?:is|has been|was|may have been) (?:no longer available|removed|deleted|moved))(?: (?:on|at|or|from) .{0,60})?\\W*$`,
+        `(?:oops|whoops|sorry|unfortunately)?[\\s!,.:-]*(?:but )?we (?:can't|cannot|couldn't|could not|can not) find (?:the|that|this|a) ${PLACE}`,
+        "page (?:introuvable|non trouvee)|(?:la|cette) page\\b.{0,60}(?:n'existe pas|n'existe plus|introuvable)|erreur 404",
+        "seite (?:wurde )?nicht gefunden|die (?:angeforderte )?seite\\b.{0,60}(?:nicht gefunden|existiert nicht)|fehler 404",
+        "pagina no encontrada|la pagina\\b.{0,60}no (?:existe|se encuentra)|pagina non trovata|pagina nao encontrada"
+      ),
+      goesWith: opens(
+        "(?:oops|whoops|sorry|uh-oh)\\W*$",
+        "(?:it|the (?:page|link|url|address))\\b.*(?:moved|removed|deleted|renamed|mistyped|incorrect|broken|expired)",
+        "(?:please )?(?:check|try|go|return|back|visit|use|search|head|take me|start)\\b",
+        "(?:if you|perhaps|maybe|you (?:may|can|might))\\b.*(?:page|url|address|link|search|home|typed|mistyped)",
+        "additionally, a 404|nginx|apache|microsoft-iis|cloudflare|(?:\xA9|copyright)|home(?:page)?\\W*$|contact(?: us)?\\W*$|error\\W*$"
+      )
+    };
+    REASON = "(?:unauthorized|forbidden|access denied|blocked|payment required|too many requests|(?:internal )?server error|bad gateway|(?:service )?(?:temporarily )?unavailable|gateway time-?out|bad request|method not allowed|unavailable for legal reasons)";
+    REFUSED = {
+      says: opens(
+        `(?:error |http |status |code )*(?:4\\d\\d|5\\d\\d)?[\\s:\u2014\u2013-]*${REASON}\\W*$`,
+        "(?:error |http |status |code )+[45]\\d\\d\\W*$",
+        "(?:access|permission) (?:to this (?:page|site|resource) )?(?:is |has been |was )?denied",
+        "(?:you don't|you do not) have (?:permission|access|authorization)\\b",
+        "(?:sorry, )?you (?:have been|are|were) (?:blocked|unable to access|denied|banned)",
+        "(?:your|this|the) (?:access|request|ip(?: address)?|connection) (?:to .{1,60} )?(?:was|has been|is|could not be) (?:blocked|denied|refused|rejected|forbidden|satisfied)",
+        "(?:the|this) (?:site|server|website|service|page) (?:is (?:temporarily |currently )?(?:unavailable|down|overloaded)|(?:encountered|returned) an? .{0,20}error)",
+        "acces (?:refuse|interdit)|zugriff verweigert|acceso denegado"
+      ),
+      goesWith: opens(
+        "(?:cloudflare )?(?:ray|incident|request|event|block|support|reference|error|ref)(?: (?:id|code|number|no\\.)\\b|\\s*[:#])",
+        "(?:your |client )?ip(?: address)?\\s*[:#]|https?:\\/\\/errors\\.edgesuite\\.net",
+        "why (?:have|was|am) i\\b|what can i do|this website is using a security service|the action you just performed|there are several actions",
+        "you can (?:email|contact)|please (?:include|try|contact|check|wait|come back)|try again|(?:performance|security)\\b.* by\\b",
+        "nginx|apache|varnish|cloudflare|openresty|(?:\xA9|copyright)|generated by cloudfront|(?:if|we can't connect)\\b.*(?:server|again|later|administrator|owner)"
+      )
+    };
+    REACH = "(?:fetch|access|retrieve|open|read|load|browse|get|view|visit|reach|connect to|scrape|download|crawl)(?:ing)?";
+    TARGET = `(?:.{0,40}\\b${PLACE}s?\\b|it\\b|https?:\\/\\/)`;
+    TOOL = {
+      says: opens(
+        `(?:(?:i'm |i am |we're |we are )?(?:very |so )?sorry,?(?: but)? |unfortunately,? |i apologi[sz]e,?(?: but)? |it (?:seems|looks like|appears)(?: that)? )*(?:i|we)(?:'m| am|'re| are| was| were)? (?:currently )?(?:unable|not able|can't|cannot|couldn't|could not|can not|failed|wasn't able|weren't able|do not have|don't have)(?: to| the ability to| access to)?(?: directly| successfully)? (?:${REACH}|web|internet)?\\s?${TARGET}`,
+        `(?:error|failed|unable|failure|could not|couldn't|cannot|can't)[\\s:]+(?:to |while |when |during )?(?:${REACH})\\b`,
+        "(?:the )?(?:fetch|request|navigation|page load|tool call|webfetch|connection)(?: to .{1,80})? (?:failed|was blocked|was refused|was denied|timed out|errored|returned (?:an? )?(?:error|http|status|[45]\\d\\d)|has been blocked)",
+        "(?:the )?(?:site|page|server|website|url|link)\\b.{0,60}(?:returned|responded with|gave|answered with) (?:an? )?(?:http |error |status |code )*(?:error|[45]\\d\\d)",
+        "(?:request|error|fetch|http)\\b.{0,20}(?:failed with )?status(?: code)?:? [45]\\d\\d",
+        "(?:typeerror: )?fetch failed|(?:net::)?err_[a-z_]+|(?:error: )?(?:get|read|connect)[a-z]* e(?:notfound|connrefused|connreset|timedout|ai_again)",
+        "(?:operation|request|navigation)? ?tim(?:ed|e) ?-?out\\b"
+      ),
+      goesWith: opens(
+        "(?:this|it|that) (?:may|might|could|is likely|is probably|appears|seems|is|usually|typically)\\b",
+        "(?:would|could|can|do) you\\b|(?:you|if you)\\b.*(?:paste|copy|share|try|visit|open|provide|browser|directly|url)|let me know|please\\b|(?:i can|i could|i'd) (?:help|try|still)|alternatively",
+        "(?:the )?(?:site|page|server|website|url|link|request|error|reason|status)\\b.*(?:block|bot|robots|login|sign|denied|refus|restrict|unavailable|403|404|401|429|50\\d|captcha|paywall)"
+      )
+    };
+    TOOL_MAX_CHARS = 800;
+    SHELL = {
+      says: opens(
+        "(?:please |you need to |you must )?(?:enable|turn on|activate) (?:javascript|js|cookies)\\b",
+        "(?:sorry, )?(?:this|our|the) (?:app|application|site|website|page)\\b.{0,60}(?:requires|needs|without|doesn't work|does not work|won't work)\\b.{0,20}(?:javascript|cookies)",
+        "(?:it (?:looks|seems) like |we've detected that )?(?:javascript|cookies) (?:is|are|must be|has been) (?:disabled|required|not enabled|enabled|turned off)",
+        "(?:we're sorry but )?\\S+ doesn't work properly without javascript",
+        "your browser (?:does not|doesn't) (?:support|accept|have) (?:javascript|cookies)"
+      ),
+      goesWith: opens("(?:please )?(?:enable|reload|refresh|wait|try|continue|click)\\b|loading|to continue|(?:\xA9|copyright)|if (?:you|this)\\b")
+    };
+    TITLE_SHARE = 8;
+    statusIn = (text) => Number(/(?<![\d.])(4\d\d|5\d\d)(?![\d.,]*\d)/.exec(text.slice(0, 600))?.[1] ?? 0);
+  }
+});
+
 // src/challenge-url.ts
 function challengeUrl(url) {
   return challengeUrlVendor(url) ? "anti-bot challenge page" : void 0;
@@ -9317,6 +9628,7 @@ function scan(res) {
     } else if (name === "iframe") frameUrls2.push(attrs.get("src") ?? "");
     else if (name === "textarea" || name === "input" && TYPED_INPUT.has((attrs.get("type") ?? "").toLowerCase())) form = true;
     const id = attrs.get("id");
+    if (name === "script" && id === "anubis_challenge") inline.push({ by: "anubis", signal: "anubis_challenge" });
     const classes = attrs.get("class");
     if (!id && !classes) continue;
     for (const s of CHALLENGE_SELECTORS) {
@@ -9324,16 +9636,23 @@ function scan(res) {
     }
   }
   const title = decodeEntities(/<title[^<>]*>([^<]*)/i.exec(html)?.[1] ?? "").trim();
-  const text = decodeEntities(dropElements(html, HIDDEN_ELEMENTS).replace(TAG_RE, " ")).replace(/\s+/g, " ").trim();
+  const shown = dropElements(html, HIDDEN_ELEMENTS);
+  const text = decodeEntities(shown.replace(TAG_RE, " ")).replace(/\s+/g, " ").trim();
+  const lines = () => `${title}
+${decodeEntities(shown.replace(/\s+/g, " ").replace(TAG_RE, (tag) => INLINE_TAGS.has(tagName(tag)) ? "" : "\n"))}`;
   return {
     sig: { url: res.url, title, text, frameUrls: frameUrls2.filter(Boolean), scriptUrls, selectors: [...selectors], status: res.status },
     text,
+    lines,
     inline,
     form
   };
 }
 function asksForAHuman(c) {
   return c.blocking && !c.signals.every((s) => /^status \d+ with almost no text$|^Access Denied \+ Reference #$|^edgesuite\.net$/.test(s));
+}
+function provenByMarkup(signals) {
+  return signals.some((s) => !WORDED.test(s) && !TAGGED.test(s));
 }
 function detectHumanCheck(res) {
   const found = (by, ...signals) => ({ by, finalUrl: res.url, status: res.status, signals });
@@ -9343,34 +9662,37 @@ function detectHumanCheck(res) {
   const body = res.body ?? "";
   if (!body.trim()) return void 0;
   if (!/\bhtml\b/i.test(res.contentType ?? "") && !/^\s*<(?:!doctype|html|head|body|title|script)\b/i.test(body)) {
-    return res.contentType && !/^text\//i.test(res.contentType) ? void 0 : inText(body, found);
+    return res.contentType && !/^text\//i.test(res.contentType) ? void 0 : inText(body, () => body, res.status, found);
   }
   const page = scan(res);
   const small = page.text.length < PAGE_TEXT;
   if (small && page.inline.length) return found(page.inline[0].by, ...page.inline.map((x) => x.signal));
   if (DENIED.test(page.text)) return void 0;
   const c = classifyChallenge(page.sig);
-  if (c && small && !page.form && asksForAHuman(c)) {
+  const succeeded = res.status >= 200 && res.status < 300;
+  if (c && small && !page.form && asksForAHuman(c) && (!succeeded || provenByMarkup(c.signals) || isCheckSpeaking(page.lines()))) {
     const loose = c.signals.every((s) => s === "/cdn-cgi/challenge-platform/" || / mentions "captcha"$/.test(s));
     if (!loose) return found(c.kind, ...c.signals);
   }
   if (c && small && !page.form && asksTheVisitor(`${page.sig.title}
-${page.text}`)) return found(c.kind, ...c.signals);
-  return inText(page.text, found, page.sig.title, page.form);
+${page.text}`) && (!succeeded || isCheckSpeaking(page.lines(), "a widget")))
+    return found(c.kind, ...c.signals);
+  return inText(page.text, page.lines, res.status, found, page.sig.title, page.form);
 }
-function inText(text, found, title = "", form = false) {
+function inText(text, lines, status, found, title = "", form = false) {
+  const itself = () => status < 200 || status >= 300 || isCheckSpeaking(lines());
   const template = challengePage(text) ?? challengePage(title);
-  if (template) return found(/proof-of-work/.test(template) ? "anubis" : "generic", template);
+  if (template) return itself() ? found(/proof-of-work/.test(template) ? "anubis" : "generic", template) : void 0;
   if (form) return void 0;
   const junk = looksLikeJunkExtraction(text);
-  if (junk !== "anti-bot interstitial" || DENIED.test(text) || /\baccess denied\b/i.test(text)) return void 0;
+  if (junk !== "anti-bot interstitial" || DENIED.test(text) || /\baccess denied\b/i.test(text) || !itself()) return void 0;
   return found("generic", junk);
 }
 function humanCheckNote(lead, check) {
   const who = check.by === "generic" ? "an anti-bot challenge" : `${/^[aeiou]/.test(check.by) ? "an" : "a"} ${check.by} challenge`;
   return `${lead}: ${who} stands in front of the page. This is not the page's text, and asking again will not change it \u2014 read the page with your own web tools, or let a person open it.`;
 }
-var CHALLENGE_HEADERS, SCAN_CHARS, PAGE_TEXT, INLINE, GATE_PHRASE, asksTheVisitor, TYPED_INPUT, DENIED;
+var CHALLENGE_HEADERS, SCAN_CHARS, PAGE_TEXT, INLINE, GATE_PHRASE, asksTheVisitor, TYPED_INPUT, WORDED, TAGGED, DENIED;
 var init_human_check = __esm({
   "src/human-check.ts"() {
     "use strict";
@@ -9378,6 +9700,7 @@ var init_human_check = __esm({
     init_html();
     init_entities();
     init_junk();
+    init_stand_in();
     init_challenge_url();
     CHALLENGE_HEADERS = [
       ["cf-mitigated", /^challenge$/i, "cloudflare"],
@@ -9396,6 +9719,8 @@ var init_human_check = __esm({
     GATE_PHRASE = /\b(?:verify(?:ing)?|confirm|prove) (?:that )?(?:you are|you're) (?:a )?human\b|\bverifying you are human\b|\bare you (?:a )?(?:human|robot)\b|\bchecking your browser\b|\bverif(?:iez|ier|ication) que vous etes (?:un )?humain\b|\bbestatigen sie, dass sie ein mensch sind\b|\bverifi(?:que|car|ca) que (?:usted )?(?:es|eres) (?:un )?humano\b|人間であることを(?:確認|検証)|请(?:验证|确认)您是真人|請(?:驗證|確認)您是(?:人類|真人)/i;
     asksTheVisitor = (text) => GATE_PHRASE.test(text) || GATE_PHRASE.test(text.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), ""));
     TYPED_INPUT = /* @__PURE__ */ new Set(["", "text", "email", "password", "search", "tel", "url", "number"]);
+    WORDED = /^title "| mentions "|^Press & Hold$|^Incapsula incident ID$|^edgesuite\.net$/;
+    TAGGED = /^\/cdn-cgi\/challenge-platform\/$| (?:script|cookie)$|^_Incapsula_Resource$/;
     DENIED = /\bsorry, you have been blocked\b|\byou are unable to access\b/i;
   }
 });
@@ -9417,24 +9742,21 @@ function readObstacle(read3) {
   if (read3.paywalled) return found("paywall", "isAccessibleForFree: false");
   return void 0;
 }
+function insteadOf(asked, read3) {
+  const [from, to] = [parsed(asked), parsed(read3.finalUrl)];
+  const found = standIn(read3.text, { title: read3.title, password: PASSWORD_FIELD.test(read3.html ?? ""), door: !!to && isDoor(to) });
+  return found?.kind === "sign-in" && from && isDoor(from) ? void 0 : found;
+}
 function signInPage(asked, res) {
-  const parse2 = (u) => {
-    try {
-      return new URL(u);
-    } catch {
-      return void 0;
-    }
-  };
-  const from = parse2(asked);
-  const to = parse2(res.url);
-  if (!from || !to) return void 0;
-  const door = (u) => SIGN_IN_HOST.test(u.hostname) || SIGN_IN_PATH.test(u.pathname);
-  if (door(from)) return void 0;
+  const from = parsed(asked);
+  const to = parsed(res.url);
+  if (!from || !to || isDoor(from)) return void 0;
   const refused = res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 410 && !TRANSIENT.has(res.status);
   const password = PASSWORD_FIELD.test(res.body ?? "");
-  const signals = [door(to) ? "sign-in address" : "", password ? "password field" : ""].filter(Boolean);
+  const door = isDoor(to) || password && SIGN_IN_WORD.test(to.pathname) && !readsLong(res.body) && standIn(htmlToText(res.body), { password, door: true })?.kind === "sign-in";
+  const signals = [door ? "sign-in address" : "", password ? "password field" : ""].filter(Boolean);
   const form = () => password && !readsLong(res.body ?? "");
-  if (door(to) ? refused || SIGN_IN_HOST.test(to.hostname) || form() : refused && password)
+  if (door ? refused || SIGN_IN_HOST.test(to.hostname) || form() : refused && password)
     return { kind: "sign-in", status: res.status, finalUrl: res.url, signals };
   return void 0;
 }
@@ -9442,7 +9764,7 @@ function wholeDoi(url) {
   try {
     const m = /\/doi\/(?:(?:abs|full|pdf|epdf|e?pub|book)\/)?(10\.\d{4,9}\/[^/]+)$/i.exec(new URL(url).pathname);
     const doi = m && decodeURIComponent(m[1]);
-    return doi && !/\.(?:e?pdf|full|abstract|short|html?)$/i.test(doi) ? doi : void 0;
+    return doi && !NEVER_REGISTERED.test(doi) && !/\.(?:e?pdf|full|abstract|short|html?)$/i.test(doi) ? doi : void 0;
   } catch {
     return void 0;
   }
@@ -9463,19 +9785,31 @@ async function unknownDoi(url, opts = {}) {
   }
   return missing ? doi : void 0;
 }
-var TRANSIENT, paidNote, SIGN_IN_PATH, SIGN_IN_HOST, PASSWORD_FIELD, SIGN_IN_PAGE_MAX, readsLong, REGISTRY_TIMEOUT_MS, KEPT, answers;
+var TRANSIENT, paidNote, DOOR, SIGN_IN_PATH, SIGN_IN_WORD, SIGN_IN_HOST, PASSWORD_FIELD, SIGN_IN_PAGE_MAX, readsLong, parsed, isDoor, NEVER_REGISTERED, REGISTRY_TIMEOUT_MS, KEPT, answers;
 var init_obstacle = __esm({
   "src/obstacle.ts"() {
     "use strict";
     init_fetch();
     init_html();
+    init_stand_in();
     TRANSIENT = /* @__PURE__ */ new Set([408, 425, 429]);
     paidNote = (url) => `${url} declares itself paid content, so this text may be only the part shown before its paywall.`;
-    SIGN_IN_PATH = /(?:^|[/_.-])(?:log-?in|log-?on|sign-?in|sign-?on|sso|connexion|anmelden|idp|saml2?|oauth2?|authenticate|authorize)(?:[/_.-]|$)/i;
+    DOOR = "(?:log-?in|log-?on|sign-?in|sign-?on|sso|connexion|anmelden|idp|saml2?|oauth2?|authenticate|authorize)";
+    SIGN_IN_PATH = new RegExp(`/(?:[a-z0-9]{1,12}[-_.])?${DOOR}(?:[-_.](?:page|form|required|redirect|start|gate))?(?:\\.[a-z]{2,5})?(?:/|$)`, "i");
+    SIGN_IN_WORD = new RegExp(`[/_.-]${DOOR}(?:[/_.-]|$)`, "i");
     SIGN_IN_HOST = /^(?:accounts|auth|cas|idp|login|signin|sso)\./i;
     PASSWORD_FIELD = /<input\b[^<>]*\btype\s*=\s*["']?password\b/i;
     SIGN_IN_PAGE_MAX = 5e3;
     readsLong = (html) => html.length > SIGN_IN_PAGE_MAX && collapsedLength(dropElements(html, METADATA_HIDDEN), 0, void 0, true) > SIGN_IN_PAGE_MAX;
+    parsed = (u) => {
+      try {
+        return new URL(u);
+      } catch {
+        return void 0;
+      }
+    };
+    isDoor = (u) => SIGN_IN_HOST.test(u.hostname) || SIGN_IN_PATH.test(u.pathname);
+    NEVER_REGISTERED = /^10\.5555\//;
     REGISTRY_TIMEOUT_MS = 5e3;
     KEPT = 500;
     answers = /* @__PURE__ */ new Map();
@@ -9510,16 +9844,30 @@ function readHostPage(page, opts = {}) {
   if (!raw.trim()) return refuse(`${by} supplied no text for ${page.url}.`);
   const type = page.contentType ?? (HTML_START.test(raw) ? "text/html" : "text/plain");
   const check = detectHumanCheck({ url: finalUrl, status: 200, body: raw, contentType: type });
-  if (check) {
-    const stopped = { finalUrl, status: 200, humanCheck: check };
-    return { text: "", ...stopped, obstacle: readObstacle(stopped), note: humanCheckNote(`${by} was stopped too at ${finalUrl}`, check) };
-  }
+  const stoppedBy = (humanCheck) => {
+    const stopped = { finalUrl, status: 200, humanCheck };
+    return { text: "", ...stopped, obstacle: readObstacle(stopped), note: humanCheckNote(`${by} was stopped too at ${finalUrl}`, humanCheck) };
+  };
+  if (check) return stoppedBy(check);
   const door = signInPage(page.url, { url: finalUrl, status: 200, body: type === "text/html" ? raw : "" });
   if (door) return { text: "", finalUrl, status: 200, obstacle: door, note: `${by} was led to a sign-in page (${finalUrl}), not to ${page.url}.` };
   const clean3 = raw.split("\0").join("");
   const read3 = type === "text/html" ? extractFromHtml(clean3, finalUrl, opts) : { text: type === "text/markdown" ? firecrawlText(clean3, opts.format) : dropTagCharacters(trimBlankLines(clean3)), consentDropped: 0 };
   if (!read3.text.trim()) return refuse(`What ${by} supplied for ${page.url} holds no text.`);
   const title = dropTagCharacters(page.title ?? "").replace(/\s+/g, " ").trim() || ("title" in read3 ? read3.title : void 0);
+  if (isCheckSpeaking(read3.text)) return stoppedBy({ by: "generic", finalUrl, status: 200, signals: ["the text of a human check, and nothing else"] });
+  const other = insteadOf(page.url, { finalUrl, text: read3.text, title, ...type === "text/html" ? { html: clean3 } : {} });
+  if (other) {
+    const status = other.status || (other.kind === "sign-in" ? 200 : 0);
+    const note = `${by} did not bring ${page.url}: what it supplied is ${other.what}.`;
+    return {
+      text: "",
+      finalUrl,
+      status,
+      note,
+      ...other.kind ? { obstacle: { kind: other.kind, status, finalUrl, signals: [`supplied text is ${other.what}`] } } : {}
+    };
+  }
   const paid = "paywalled" in read3 && read3.paywalled;
   return {
     ...read3,
@@ -9528,7 +9876,12 @@ function readHostPage(page, opts = {}) {
     status: 200,
     provided,
     ...paid ? { obstacle: readObstacle({ status: 200, finalUrl, paywalled: true }) } : {},
-    note: [providedNote(page.url, provided, finalUrl), cut2 ? `Only its first ${max} bytes were kept.` : "", paid ? paidNote(page.url) : ""].filter(Boolean).join(" "),
+    note: [
+      providedNote(page.url, provided, finalUrl),
+      cut2 ? `Only its first ${max} bytes were kept.` : "",
+      paid ? paidNote(page.url) : "",
+      hiddenNote("hiddenDropped" in read3 ? read3.hiddenDropped : void 0)
+    ].filter(Boolean).join(" "),
     ...cut2 ? { truncated: true } : {}
   };
 }
@@ -9541,6 +9894,7 @@ var init_host_page = __esm({
     init_html();
     init_obstacle();
     init_shared();
+    init_stand_in();
     init_trim();
     init_url();
     HTML_START = /^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|article\b|main\b)/i;
@@ -9722,7 +10076,8 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
       note,
       entry.provided && providedNote(url, entry.provided, entry.finalUrl),
       entry.truncated && `The cached text of ${url} is a prefix: the page overran the response size cap.`,
-      entry.paywalled && paidNote(url)
+      entry.paywalled && paidNote(url),
+      hiddenNote(entry.hiddenDropped)
     ].filter(Boolean).join(" ");
     return { ...rest, cached: true, ...about ? { note: about } : {} };
   };
@@ -9777,6 +10132,7 @@ function storeHostPage(url, read3, opts = {}) {
   if (!read3.text.trim() || !read3.provided || isNoWrite()) return false;
   const page = (u) => canonicalizeUrl(u).replace(/^http:/, "https:");
   if (![read3.provided.url, read3.finalUrl].some((u) => u && page(u) === page(url))) return false;
+  if (isCheckSpeaking(read3.text) || insteadOf(url, read3)) return false;
   const lang = opts.acceptLanguage ?? "";
   const variant = opts.format === "markdown" ? "md" : "";
   writeCache(url, read3, opts.now ?? Date.now(), lang, HOST_CACHE_NS, variant);
@@ -9902,7 +10258,9 @@ var init_cache = __esm({
     init_video();
     init_firecrawl();
     init_host_page();
+    init_html();
     init_obstacle();
+    init_stand_in();
     init_url();
     init_no_write();
     init_private_dir();
@@ -10075,6 +10433,9 @@ function stackControl(service, action, deps = {}) {
   }
   if (action !== "up" && action !== "down" && action !== "status") {
     return { message: `${tag}: unknown action "${action}" (use: up | down | status)`, code: 1 };
+  }
+  if (action === "up" && cacheMode().offline) {
+    return { message: `${tag}: not started: offline. \`up\` pulls images and models, and what it starts answers from the web.`, code: 1 };
   }
   if (names.length === 1 && names[0] === "firecrawl") {
     const engine = firecrawlStackEngine({ ...deps, has });
@@ -10513,6 +10874,7 @@ function updateLocalInBackground(deps) {
   return { started: true, why: `${installCommand()} (pid ${started.pid}), log ${files.updateLog}` };
 }
 function keepFirecrawlLocalCurrent(deps = {}) {
+  if (cacheMode().offline) return Promise.resolve({ why: "offline" });
   const setting = firecrawlAutoupdateSetting();
   if (!setting.enabled) return Promise.resolve({ why: `auto-update is off (${setting.why})` });
   if (upkeepAttempt && Date.now() - upkeepAttempt.at < UPKEEP_RETRY_MS) return upkeepAttempt.result;
@@ -10713,6 +11075,7 @@ var init_stack = __esm({
     "use strict";
     init_brand();
     init_cache();
+    init_cache_mode();
     init_firecrawl();
     init_firecrawl_pins();
     COMPOSE_YAML = `# Optional, fully-local, no-API-key stack for a semantic mode, web
@@ -11127,6 +11490,7 @@ function engineFromHealth(body) {
   return { kind: "firecrawl-local", ...typeof o.version === "string" && o.version ? { version: o.version } : {} };
 }
 function firecrawlEngine(base3) {
+  if (offlineRefusal(base3)) return Promise.resolve({ kind: "self-hosted" });
   const hit = engineCache.get(base3);
   if (hit && (hit.failedAt === void 0 || Date.now() - hit.failedAt < PROBE_DOWN_TTL_MS)) return hit.verdict;
   const entry = {};
@@ -11231,6 +11595,7 @@ function looksLikeFirecrawl(contentType, body) {
   return !/^\s*text\/html/i.test(contentType ?? "");
 }
 function probeFirecrawl(base3, explicit = false) {
+  if (offlineRefusal(base3)) return Promise.resolve(false);
   return probeCache.get(`${base3}|${explicit}`, async () => {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS3);
@@ -11249,6 +11614,7 @@ function probeFirecrawl(base3, explicit = false) {
   });
 }
 async function firecrawlReady(base3, opts = {}, start = () => autostartFirecrawlLocal(), upkeep = () => keepFirecrawlLocalCurrent()) {
+  if (cacheMode().offline) return false;
   const explicit = firecrawlIsExplicit(opts);
   const mayStart = !explicit && opts.autostart !== false && base3 === FIRECRAWL_DEFAULT_BASE;
   if (await probeFirecrawl(base3, explicit)) {
@@ -11792,13 +12158,13 @@ function linksOf(line) {
   return labels.length ? { labels, rest } : void 0;
 }
 function isSkipLine(line) {
-  const t = bare(line);
+  const t = bare2(line);
   const links = linksOf(t);
   if (links) return NAV_FILLER.test(links.rest) && links.labels.every((l) => SKIP_LABEL.test(l));
   return t.length <= 48 && SKIP_LABEL.test(inlineText(t));
 }
 function isNavLine(line) {
-  const t = bare(line);
+  const t = bare2(line);
   if (!t) return true;
   const links = linksOf(t);
   if (links) return NAV_FILLER.test(links.rest) || inlineText(links.rest).length <= NAV_WORD_MAX;
@@ -11818,7 +12184,7 @@ function dropSkipChrome(md) {
       let j = i + 1;
       let links = 0;
       while (j < lines.length && !ATX.test(lines[j]) && isNavLine(lines[j])) {
-        if (linksOf(bare(lines[j]))) links++;
+        if (linksOf(bare2(lines[j]))) links++;
         j++;
       }
       if (links > 0 && j < lines.length && ATX.test(lines[j])) {
@@ -11830,7 +12196,7 @@ function dropSkipChrome(md) {
   }
   return i === 0 ? md : lines.slice(i).join("\n");
 }
-var LABEL_MAX, DESTINATION_MAX, LITERAL_OPEN, LITERAL_CLOSE, AUTOLINK, INLINE_HTML, HTML_COMMENT_END, ASCII_PUNCT, STAR_EMPHASIS, UNDERSCORE_EMPHASIS, STRIKE2, LITERALS, FENCE, ATX, ATX_CLOSE2, SETEXT, THEMATIC_BREAK, REFERENCE_DEFINITION, BLOCKQUOTE, LIST_MARKER, TASK_BOX, TABLE_DELIMITER, FRONT_MATTER_LINE, SKIP_LABEL, NAV_HEADING, NAV_FILLER, NAV_WORD_MAX, bare;
+var LABEL_MAX, DESTINATION_MAX, LITERAL_OPEN, LITERAL_CLOSE, AUTOLINK, INLINE_HTML, HTML_COMMENT_END, ASCII_PUNCT, STAR_EMPHASIS, UNDERSCORE_EMPHASIS, STRIKE2, LITERALS, FENCE, ATX, ATX_CLOSE2, SETEXT, THEMATIC_BREAK, REFERENCE_DEFINITION, BLOCKQUOTE, LIST_MARKER, TASK_BOX, TABLE_DELIMITER, FRONT_MATTER_LINE, SKIP_LABEL, NAV_HEADING, NAV_FILLER, NAV_WORD_MAX, bare2;
 var init_markdown_text = __esm({
   "src/markdown-text.ts"() {
     "use strict";
@@ -11862,15 +12228,15 @@ var init_markdown_text = __esm({
     NAV_HEADING = /^ {0,3}#{1,6}[ \t]+(?:site |main |primary )?navigation(?: menu)?[ \t]*#*[ \t]*$/i;
     NAV_FILLER = /^[\s|·•»›/>–—-]*$/;
     NAV_WORD_MAX = 24;
-    bare = (line) => line.replace(LIST_MARKER, "").trim();
+    bare2 = (line) => line.replace(LIST_MARKER, "").trim();
   }
 });
 
 // src/forge-host.ts
 function normalizeForgeHost(host) {
   const h = host.trim().toLowerCase();
-  const bare2 = h.replace(/^www\./, "");
-  return WWW_ALIASED.has(bare2) ? bare2 : h;
+  const bare3 = h.replace(/^www\./, "");
+  return WWW_ALIASED.has(bare3) ? bare3 : h;
 }
 function configuredForgeHosts() {
   const out = /* @__PURE__ */ new Map();
@@ -12016,8 +12382,8 @@ function extractJsonLd(html) {
     const type = (htmlAttributes(m[0]).get("type") ?? "").split(";")[0].trim().toLowerCase();
     if (type === "application/ld+json") {
       const raw = html.slice(open2.lastIndex, c.index).replace(/^\s*<!--/, "").replace(/-->\s*$/, "").trim();
-      const parsed = raw ? parseJsonLd(raw) : void 0;
-      if (parsed !== void 0 && !nestsDeeper(parsed, MAX_JSONLD_DEPTH)) flattenJsonLd(parsed, out);
+      const parsed2 = raw ? parseJsonLd(raw) : void 0;
+      if (parsed2 !== void 0 && !nestsDeeper(parsed2, MAX_JSONLD_DEPTH)) flattenJsonLd(parsed2, out);
     }
     open2.lastIndex = c.index + c[0].length;
   }
@@ -12794,7 +13160,7 @@ function headlineProse(clean3, stats, lists, minProse) {
     out += `${clean3.slice(last, r.from)} `;
     last = r.to;
   }
-  return out + clean3.slice(last, region.end);
+  return { html: out + clean3.slice(last, region.end), region };
 }
 function leavesMostOut(clean3, kept, stats, factor) {
   let own = 0;
@@ -12827,9 +13193,16 @@ function leavesMostOut(clean3, kept, stats, factor) {
   return true;
 }
 function extractMainHtml(html) {
+  return mainContent(html).html;
+}
+function mainContent(html) {
   const rendered = dropElements(html, ["script", "style", "template", "svg"]);
-  const clean3 = dropHidden(rendered);
-  const whole2 = clean3 === rendered ? html : clean3;
+  const { html: clean3, leftOut } = dropHidden(rendered);
+  const from = (html2, ...regions) => {
+    const held = leftOut.filter((x) => regions.some((r) => x.at >= r.start && x.at <= r.end));
+    return { html: html2, hidden: { parts: held.length, chars: held.reduce((n, x) => n + x.chars, 0) } };
+  };
+  const whole2 = from(clean3 === rendered ? html : clean3, { start: 0, end: clean3.length });
   const roleMainTags = /* @__PURE__ */ new Set(["main", ...elementsWith(clean3, ROLE_MAIN_ANY)]);
   const stats = textProfile(clean3);
   const tiers = [
@@ -12856,13 +13229,13 @@ function extractMainHtml(html) {
     if (bestIsList) {
       const listProse = kept.reduce((n, r) => n + stats(r.start, r.end).prose, 0);
       const prose = headlineProse(clean3, stats, outer.filter(linkList), Math.max(MIN_PROSE, listProse + 1));
-      if (prose !== void 0) return prose;
+      if (prose !== void 0) return from(prose.html, prose.region);
     }
     const keptLen = kept.reduce((n, r) => n + r.len, 0);
     if (keptLen < 500 && keptLen < visibleLength(clean3) * 0.3) return whole2;
     if (Number.isFinite(tier.most) && leavesMostOut(clean3, kept, stats, tier.most)) return whole2;
-    if (kept.length === 1) return clean3.slice(best.start, best.end);
-    return kept.map((r) => `<div>${clean3.slice(r.start, r.end)}</div>`).join("\n");
+    if (kept.length === 1) return from(clean3.slice(best.start, best.end), best);
+    return from(kept.map((r) => `<div>${clean3.slice(r.start, r.end)}</div>`).join("\n"), ...kept);
   }
   return whole2;
 }
@@ -12946,6 +13319,12 @@ async function named(url, res, opts) {
   if (!obstacle) return res;
   if ((obstacle.kind === "check" || obstacle.kind === "refused") && !res.text.trim()) {
     const doi = await unknownDoi(url, opts);
+    if (doi && obstacle.kind === "check")
+      return {
+        ...res,
+        note: [res.note, `The DOI registry knows no ${doi}: the link may be wrong, so check it before anybody is asked to pass this check.`].filter(Boolean).join(" "),
+        obstacle: { ...obstacle, signals: [...obstacle.signals, "DOI not registered"] }
+      };
     if (doi) {
       const { humanCheck: _check, ...read3 } = res;
       return {
@@ -13049,7 +13428,8 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
     res = await httpGet(url, { ...fetchOpts, userAgent: browserUa(), acceptLanguage: opts.acceptLanguage ?? "en-US,en;q=0.9" });
     asBrowser = true;
   }
-  if (!toldToWait && challengeUrl(res.url) && !challengeUrl(url)) {
+  const parked = challengeUrlVendor(res.url);
+  if (!toldToWait && parked && parked !== "google" && !challengeUrl(url)) {
     const again = await httpGet(
       url,
       asBrowser ? { ...fetchOpts, userAgent: contactUa() } : { ...fetchOpts, userAgent: browserUa(), acceptLanguage: opts.acceptLanguage ?? "en-US,en;q=0.9" }
@@ -13169,6 +13549,7 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
   const extracted = isHtml ? extractFromHtml(body, res.url, opts) : {
     text: dropTagCharacters(trimBlankLines(body)),
     consentDropped: 0,
+    hiddenDropped: void 0,
     title: void 0,
     canonical: void 0,
     metaDescription: void 0,
@@ -13179,13 +13560,14 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
   const blank = isHtml && !extracted.text.trim() ? `Read ${url} but its HTML holds no text${/<script[\s>]/i.test(body) ? ": its scripts draw the page, and only a browser runs them" : ""}.` : void 0;
   const paid = extracted.paywalled && extracted.text ? paidNote(url) : void 0;
   const led = isHtml && door ? `${url} led to a sign-in page (${res.url}): this is that page's text, not the one asked for.` : void 0;
-  const { paywalled, ...read3 } = extracted;
+  const { paywalled, hiddenDropped, ...read3 } = extracted;
   return {
     ...read3,
     ...paywalled ? { paywalled } : {},
+    ...hiddenDropped ? { hiddenDropped } : {},
     finalUrl: res.url,
     status: res.status,
-    note: [firecrawlNote, notDocument, cut2, blank, led, paid].filter(Boolean).join(" ") || void 0,
+    note: [firecrawlNote, notDocument, cut2, blank, led, paid, hiddenNote(hiddenDropped)].filter(Boolean).join(" ") || void 0,
     ...led ? { obstacle: door } : {},
     ...res.truncated ? { truncated: true } : {},
     ...validators
@@ -13193,7 +13575,7 @@ async function readNatively(url, opts, wantsPdf, wantsDoc, seen, firecrawlNote) 
 }
 function extractFromHtml(html, finalUrl, opts = {}) {
   const markdown = opts.format === "markdown";
-  const main = opts.fullPage ? html : extractMainHtml(html);
+  const { html: main, hidden } = opts.fullPage ? { html, hidden: void 0 } : mainContent(html);
   const stripped = markdown ? markdownAgainst(main, documentBaseUrl(html, finalUrl), opts.fullPage) : htmlToText(main, opts);
   const consent = opts.stripConsent && !opts.fullPage ? stripConsentBoilerplate(stripped, { markdown }) : { text: stripped, dropped: 0 };
   const clean3 = dropElements(html, METADATA_HIDDEN);
@@ -13202,6 +13584,7 @@ function extractFromHtml(html, finalUrl, opts = {}) {
   return {
     text: dropTagCharacters(consent.text),
     consentDropped: consent.dropped,
+    ...hidden?.parts ? { hiddenDropped: hidden } : {},
     title: title && dropTagCharacters(title),
     canonical: absoluteCanonical(canonicalHref(clean3), finalUrl),
     metaDescription: description && dropTagCharacters(description),
@@ -13276,7 +13659,7 @@ function focusedSnippet(text, question, opts = {}) {
   const maxSentences = Math.max(1, opts.maxSentences ?? 3);
   const lines = text.split("\n");
   const matcher = buildMatcher(question);
-  const sentences = [];
+  const sentences2 = [];
   const headingTerms = [/* @__PURE__ */ new Set()];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -13287,23 +13670,23 @@ function focusedSnippet(text, question, opts = {}) {
     for (const raw of line.split(/(?<=[.!?])\s+/)) {
       const t = raw.trim();
       if (t.length < 20) continue;
-      sentences.push({ text: t, line: i, section: headingTerms.length - 1, terms: matcher.matchLine(t), prose: PROSE_END.test(t) });
+      sentences2.push({ text: t, line: i, section: headingTerms.length - 1, terms: matcher.matchLine(t), prose: PROSE_END.test(t) });
     }
   }
-  if (!sentences.length) return lines.slice(0, 4).join(" ").slice(0, maxChars).trim();
+  if (!sentences2.length) return lines.slice(0, 4).join(" ").slice(0, maxChars).trim();
   const df = /* @__PURE__ */ new Map();
-  for (const s of sentences) for (const t of s.terms) df.set(t, (df.get(t) ?? 0) + 1);
-  const weight = (t) => Math.log(1 + sentences.length / (df.get(t) ?? 0.5));
+  for (const s of sentences2) for (const t of s.terms) df.set(t, (df.get(t) ?? 0) + 1);
+  const weight = (t) => Math.log(1 + sentences2.length / (df.get(t) ?? 0.5));
   let best;
-  for (let start2 = 0; start2 < sentences.length; start2++) {
-    if (!sentences[start2].terms.size) continue;
-    const section = sentences[start2].section;
+  for (let start2 = 0; start2 < sentences2.length; start2++) {
+    if (!sentences2[start2].terms.size) continue;
+    const section = sentences2[start2].section;
     const held = /* @__PURE__ */ new Set();
     const inProse = /* @__PURE__ */ new Set();
     let prose = 0;
     let chars = 0;
-    for (let end2 = start2; end2 < sentences.length && end2 - start2 < maxSentences; end2++) {
-      const s = sentences[end2];
+    for (let end2 = start2; end2 < sentences2.length && end2 - start2 < maxSentences; end2++) {
+      const s = sentences2[end2];
       if (s.section !== section || end2 > start2 && chars + s.text.length > maxChars) break;
       chars += s.text.length + 1;
       for (const t of s.terms) {
@@ -13317,9 +13700,9 @@ function focusedSnippet(text, question, opts = {}) {
       if (!best || score > best.score + 1e-9 || Math.abs(score - best.score) <= 1e-9 && prose > best.prose) best = { start: start2, end: end2, score, prose };
     }
   }
-  const { start, end } = best ?? { start: 0, end: Math.min(sentences.length, maxSentences) - 1 };
+  const { start, end } = best ?? { start: 0, end: Math.min(sentences2.length, maxSentences) - 1 };
   const seen = /* @__PURE__ */ new Set();
-  const chosen = sentences.slice(start, end + 1).filter((s) => !seen.has(s.text) && seen.add(s.text));
+  const chosen = sentences2.slice(start, end + 1).filter((s) => !seen.has(s.text) && seen.add(s.text));
   const heading = nearestHeading(lines, chosen[0].line);
   let out = chosen.map((s) => s.text).join(" ");
   if (heading && !out.startsWith(heading)) out = `${heading} \u2014 ${out}`;
@@ -13357,6 +13740,7 @@ var init_fetch = __esm({
     init_video();
     init_mode();
     init_junk();
+    init_challenge_url();
     init_walls();
     init_obstacle();
     init_shared();
@@ -14068,10 +14452,15 @@ async function render(url, opts, deps, timeoutMs, run) {
       );
       const finalUrl = typeof got.result?.value?.url === "string" ? got.result.value.url : nav.url;
       const html = typeof got.result?.value?.html === "string" ? got.result.value.html : "";
-      return { ...extractFromHtml(html, finalUrl, opts), finalUrl, status: statusNow(), extractor: "browser" };
+      const read3 = extractFromHtml(html, finalUrl, opts);
+      const note = hiddenNote(read3.hiddenDropped);
+      return { ...read3, finalUrl, status: statusNow(), extractor: "browser", ...note ? { note } : {} };
     };
-    const challenge = await detectChallenge(session);
+    const seen = await detectChallenge(session);
     const first = await take();
+    const quoted = !!seen && code < 400 && !provenByMarkup(seen.signals) && !!first.text.trim() && !isCheckSpeaking(`${first.title ?? ""}
+${first.text}`);
+    const challenge = quoted ? null : seen;
     const blocked = (c) => ({
       text: "",
       finalUrl: first.finalUrl,
@@ -14189,6 +14578,8 @@ async function read(url, opts) {
   const cancelled = () => new Error(`reading ${url} in the browser was cancelled`);
   const { signal } = opts;
   if (signal?.aborted) throw cancelled();
+  const offline = offlineRefusal(url);
+  if (offline) throw new Error(offline);
   const deps = browserDeps(opts.deps);
   const timeoutMs = opts.timeoutMs ?? envInt("BROWSER_TIMEOUT_MS", 3e4, 5e3, 3e5);
   const human = opts.human === true ? {} : opts.human || void 0;
@@ -14228,10 +14619,13 @@ var init_read = __esm({
     "use strict";
     init_ask();
     init_brand();
+    init_cache_mode();
     init_fetch();
+    init_html();
     init_cdp();
     init_challenge();
     init_human_check();
+    init_stand_in();
     init_deps();
     init_launch();
     init_discovery();
@@ -14572,6 +14966,7 @@ init_ask();
 init_brand();
 init_cache_mode();
 init_fetch();
+init_html();
 init_exec();
 init_walls();
 import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync12, rmSync as rmSync8, writeFileSync as writeFileSync7 } from "fs";
@@ -14791,6 +15186,7 @@ function httpUrl2(raw) {
   }
 }
 async function searchVia(h, queries, opts = {}) {
+  if (cacheMode().offline) return { harness: h, hits: [], notes: [`${h} was not asked to search: offline.`] };
   const r = await call(h, searchPrompt(queries, opts.perQuery ?? 8), SEARCH_SCHEMA, opts.timeoutMs ?? harnessTimeoutMs());
   if (!r.ok) return { harness: h, hits: [], notes: [`Harness search via ${r.error}.`] };
   const obj = firstJsonObject(r.answer);
@@ -14817,21 +15213,26 @@ function readPrompt(url) {
   ].join("\n");
 }
 function asText(raw) {
-  return /^\s*<(?:!doctype|html|head|body)\b/i.test(raw) ? htmlToText(extractMainHtml(raw)) : raw;
+  if (!/^\s*<(?:!doctype|html|head|body)\b/i.test(raw)) return { text: raw };
+  const { html, hidden } = mainContent(raw);
+  const note = hiddenNote(hidden);
+  return { text: htmlToText(html), ...note ? { note } : {} };
 }
 async function readVia(h, url, opts = {}) {
+  if (cacheMode().offline) return { harness: h, status: "failed", relayed: true, note: `${h} was not asked to read ${url}: offline.` };
   const r = await call(h, readPrompt(url), READ_SCHEMA, opts.timeoutMs ?? harnessTimeoutMs());
   if (!r.ok) return { harness: h, status: "failed", relayed: true, note: `Harness read of ${url} via ${r.error}.` };
   const raw = r.fetched.get(url) ?? [...r.fetched.values()][0];
   const obj = firstJsonObject(r.answer);
   if (raw?.trim()) {
+    const page = asText(raw);
     return {
       harness: h,
       status: "read",
       ...obj?.title ? { title: obj.title } : {},
-      text: asText(raw),
+      text: page.text,
       relayed: false,
-      note: `Read ${url} via ${h}'s own fetch tool.`
+      note: [`Read ${url} via ${h}'s own fetch tool.`, page.note].filter(Boolean).join(" ")
     };
   }
   if (obj?.status !== "read" || !obj.text?.trim()) return { harness: h, status: "blocked", relayed: true, note: `${h} could not read ${url} either.` };
@@ -14854,7 +15255,7 @@ function harnessWorthReading(read3) {
 }
 async function rescueViaHarnesses(url, read3, use, opts = {}) {
   if (!use.length || !harnessWorthReading(read3)) return { notes: [] };
-  if (offlineRefusal(url)) return { notes: ["No other agent was asked: offline."] };
+  if (cacheMode().offline) return { notes: ["No other agent was asked: offline."] };
   const notes = [];
   for (const h of use) {
     const got = await readVia(h, url, opts);
@@ -16616,9 +17017,9 @@ async function fetchSitemap(url, opts = {}) {
     opts.onDocument?.(next, fetched);
     if (doc.note) notes.push(doc.note);
     if (!doc.text?.trim()) continue;
-    const parsed = parseSitemap(doc.text);
-    for (const u of parsed.urls) out.urls.push(u);
-    for (const s of parsed.sitemaps) {
+    const parsed2 = parseSitemap(doc.text);
+    for (const u of parsed2.urls) out.urls.push(u);
+    for (const s of parsed2.sitemaps) {
       if (children.has(s)) continue;
       children.add(s);
       out.sitemaps.push(s);
@@ -16869,8 +17270,8 @@ async function searchViaKeyless(engine, query, opts = {}) {
       return { hits: [], note: `${spec.label} ${why}.`, throttled, ...r.status === 403 ? { blocked: true } : {}, status: r.status };
     }
     const before = hits.length;
-    const parsed = spec.parse(r.body, limit * 2);
-    if (parsed.length === 0 && looksLikeChallenge(r.body)) {
+    const parsed2 = spec.parse(r.body, limit * 2);
+    if (parsed2.length === 0 && looksLikeChallenge(r.body)) {
       if (p > 0) break;
       return {
         hits: [],
@@ -16880,12 +17281,12 @@ async function searchViaKeyless(engine, query, opts = {}) {
         status: r.status
       };
     }
-    const unread = parsed.length === 0 ? unreadPage(url, r.url, r.body) : void 0;
+    const unread = parsed2.length === 0 ? unreadPage(url, r.url, r.body) : void 0;
     if (unread) {
       if (p > 0) break;
       return { hits: [], note: `${spec.label} ${unread}`, status: r.status };
     }
-    for (const f of parsed) {
+    for (const f of parsed2) {
       const key = canonicalizeUrl(f.url);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -16929,6 +17330,7 @@ function resetSearxngProbeCache() {
   probeCache2.clear();
 }
 function probeSearxng(base3, explicit = false) {
+  if (offlineRefusal(base3)) return Promise.resolve(false);
   return probeCache2.get(`${base3}|${explicit}`, async () => {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS4);
@@ -17378,9 +17780,9 @@ function sameSite(url, origin) {
   try {
     const a = new URL(url);
     const b = new URL(origin);
-    const bare2 = (host) => host.replace(/^www\./, "");
+    const bare3 = (host) => host.replace(/^www\./, "");
     const scheme = a.protocol === b.protocol || b.protocol === "http:" && a.protocol === "https:";
-    return scheme && a.port === b.port && bare2(a.hostname) === bare2(b.hostname);
+    return scheme && a.port === b.port && bare3(a.hostname) === bare3(b.hostname);
   } catch {
     return false;
   }
@@ -17794,7 +18196,8 @@ async function crawlSite(seed, opts = {}) {
         ...got.title ? { title: got.title } : {},
         text: got.text,
         extractor: got.extractor ?? "native",
-        links: got.html ? linksFrom(got.html, got.finalUrl) : []
+        links: got.html ? linksFrom(got.html, got.finalUrl) : [],
+        ...got.hiddenDropped ? { hiddenDropped: got.hiddenDropped } : {}
       }
     };
   };
@@ -17872,6 +18275,11 @@ async function crawlSite(seed, opts = {}) {
     notes.push(`stopped after ${requests} page requests, ${failed2} of them failed \u2014 the ceiling for a ${maxPages}-page budget${queued}.`);
   else if (budgetStopped && pending.length) notes.push(`stopped at the ${maxPages}-page budget${queued}.`);
   if (skippedFiles) notes.push(`skipped ${skippedFiles} link(s) to images, media, fonts or archives without fetching them.`);
+  const hiding = pages.filter((p) => p.hiddenDropped);
+  if (hiding.length)
+    notes.push(
+      `left hidden text that nothing was seen to open out of ${hiding.length} page(s) (${hiding.reduce((n, p) => n + p.hiddenDropped.chars, 0)} characters; hiddenDropped on each).`
+    );
   return { pages, pending, disallowed, notes: [...await policyNotes(), ...notes] };
 }
 
@@ -18121,9 +18529,10 @@ function clip3(text, max) {
 var TOKEN_RE2 = /\[([^\]\n]+)\](?!\()/g;
 function* bracketTokens(text) {
   let i = text.indexOf("[");
+  let close = -1;
   let newline = -1;
   while (i >= 0) {
-    const close = text.indexOf("]", i + 1);
+    if (close < i) close = text.indexOf("]", i + 1);
     if (close < 0) return;
     if (newline < i) newline = (text.indexOf("\n", i) + 1 || text.length + 1) - 1;
     if (newline < close) {
@@ -18252,9 +18661,9 @@ function appendixMask(lines, opts = {}) {
   const mask = new Array(lines.length).fill(false);
   const extra = opts.headings ? statelessRegExp(opts.headings) : void 0;
   const isAppendix = (text) => {
-    const bare2 = text.replace(/:$/, "").trimEnd();
+    const bare3 = text.replace(/:$/, "").trimEnd();
     const folded = bareTitle(text).normalize("NFD").replace(new RegExp("\\p{M}+", "gu"), "").normalize("NFC").toLowerCase().replace(/\s+/g, " ");
-    return APPENDIX_TITLE.test(folded) || (extra?.test(bare2) ?? false);
+    return APPENDIX_TITLE.test(folded) || (extra?.test(bare3) ?? false);
   };
   const code = codeMask(lines);
   let level = 0;
@@ -18416,15 +18825,45 @@ function uncitedIds(cited, known) {
   return [...new Set(known)].filter((id) => !used.has(id));
 }
 function normalizeNumeralText(text) {
-  return text.replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,").replace(/([０-９])．(?=[０-９])/g, "$1.").replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 65248)).replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(\d)[\u2006-\u200A\u2019](?=\d{3}(?!\d))/g, "$1").replace(/(?<![\d.,])\d[\d.,]*/g, (run) => {
+  const narrow = text.replace(/([０-９])，(?=[０-９]{3}(?![０-９]))/g, "$1,").replace(/([０-９])．(?=[０-９])/g, "$1.").replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 65248));
+  return raisedPoints(narrow).replace(/(\d)[\u00A0\u202F'](?=\d)/g, "$1").replace(/(\d)[\u2006-\u200A\u2019](?=\d{3}(?!\d))/g, "$1").replace(/(?<![\d.,])\d[\d.,]*/g, (run) => {
     const [, groups = "", decimals] = /^(\d{1,3}(?:\.\d{3})+)(,\d+)?[.,]*$/.exec(run) ?? [];
-    const says = decimals || groups.indexOf(".") !== groups.lastIndexOf(".");
-    return says ? groups.replace(/\./g, "") + run.slice(groups.length) : run;
-  }).replace(/(?<!\d)\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
+    if (decimals) return `${groups.replace(/\./g, "")}.${run.slice(groups.length + 1)}`;
+    return groups.indexOf(".") !== groups.lastIndexOf(".") && !isAddress(groups) ? groups.replace(/\./g, "") + run.slice(groups.length) : run;
+  }).replace(/(?<![\d.])\d+(?:[, ]\d{3}(?!\d))+/g, (run) => {
     const year = /^(\d{4,}) (.*)$/s.exec(run);
     if (year) return `${year[1]} ${ungroup(year[2])}`;
     return /^\d{4,}/.test(run) ? run.replace(/,/g, "") : ungroup(run);
-  }).replace(/(?<![\d.\u00B7\u2219])(\d+)[\u00B7\u2219](?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))(?=\d+(?![\d\u00B7\u2219]|\.\d))/g, "$1.").replace(/(?<![\p{L}\p{N}_.)\]])\.(?=\d)/gu, "0.").replace(/(\d),(?=\d)/g, "$1.");
+  }).replace(new RegExp("(?<![\\p{L}\\p{N}_.)\\]])(?<!\\p{L}\\s{1,3}(?=\\.(?:19|20)\\d\\d(?!\\d)))\\.(?=\\d)", "gu"), "0.").replace(/(\d),(?=\d)/g, "$1.");
+}
+var isAddress = (groups) => {
+  const parts = groups.split(".");
+  return parts.length === 4 && parts.every((p) => Number(p) <= 255);
+};
+var RAISED_PAIR = /(?<![\p{L}\p{N}.\u00B7\u2219])(\d+)[\u00B7\u2219](?!10(?:\^|[\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207B]))(\d+)(?![\d\u00B7\u2219]|\.\d)/gu;
+var CALCULATED_AFTER = /^\s{0,3}(?:[=+*\u00F7\u2212]|\u00D7(?!\s?10))/;
+var CALCULATED_BEFORE = /(?:[\d)]\s{0,3}[=+\u2212]|[*\u00D7\u00F7])\s{0,3}$/;
+var RANGE_AFTER = /^\s?\u2013\s?\d+[\u00B7\u2219]\d/;
+function raisedPoints(text) {
+  if (!/\d[\u00B7\u2219]\d/.test(text)) return text;
+  let sure = false;
+  const pairs = [];
+  for (const m of text.matchAll(RAISED_PAIR)) {
+    const end = m.index + m[0].length;
+    const after = text.slice(end, end + 12);
+    if (CALCULATED_AFTER.test(after) || CALCULATED_BEFORE.test(text.slice(Math.max(0, m.index - 8), m.index))) continue;
+    const [, whole2, decimals] = m;
+    pairs.push({ point: m.index + whole2.length });
+    sure ||= whole2 === "0" || /^0\d/.test(decimals) || /^\s?%/.test(after) || RANGE_AFTER.test(after);
+  }
+  if (!sure) return text;
+  let out = "";
+  let from = 0;
+  for (const { point } of pairs) {
+    out += `${text.slice(from, point)}.`;
+    from = point + 1;
+  }
+  return out + text.slice(from);
 }
 function ungroup(run) {
   if (!run.includes(" ") || !run.includes(",")) return run.replace(/[, ]/g, "");
@@ -18633,8 +19072,8 @@ function listPhases(runDir, engineAbs, defs) {
   const run = resolve8(runDir);
   return defs.map((def) => {
     const worklist = join20(run, def.worklist);
-    const parsed = readJsonSafe(worklist);
-    const ids = def.ids(parsed, run, engineAbs);
+    const parsed2 = readJsonSafe(worklist);
+    const ids = def.ids(parsed2, run, engineAbs);
     const ready = ids !== void 0;
     const info = {
       name: def.name,
@@ -18642,9 +19081,9 @@ function listPhases(runDir, engineAbs, defs) {
       worklist,
       items: ids?.length ?? 0,
       ids: ids ?? [],
-      prerequisite: def.prerequisite(run, engineAbs, parsed)
+      prerequisite: def.prerequisite(run, engineAbs, parsed2)
     };
-    if (ready) Object.defineProperty(info, "parsed", { value: parsed, enumerable: false, writable: true, configurable: true });
+    if (ready) Object.defineProperty(info, "parsed", { value: parsed2, enumerable: false, writable: true, configurable: true });
     return info;
   });
 }
@@ -18785,14 +19224,14 @@ function capResponse(text, tool, maxBytes, artifact, advice = {}) {
 }
 function structuredContentFor(text, capped, hasSchema) {
   if (capped || !hasSchema) return void 0;
-  let parsed;
+  let parsed2;
   try {
-    parsed = JSON.parse(text);
+    parsed2 = JSON.parse(text);
   } catch {
     return void 0;
   }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
-  return parsed;
+  if (parsed2 === null || typeof parsed2 !== "object" || Array.isArray(parsed2)) return void 0;
+  return parsed2;
 }
 var LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 function isOriginAllowed(origin, allowed = []) {
@@ -19217,20 +19656,20 @@ async function runStdioServer(adapter, opts = {}) {
     for await (const line of rl) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      let parsed;
+      let parsed2;
       try {
-        parsed = JSON.parse(trimmed);
+        parsed2 = JSON.parse(trimmed);
       } catch {
         send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
         continue;
       }
-      if (Array.isArray(parsed)) {
-        const refusal2 = batchRefusal(parsed, negotiated);
+      if (Array.isArray(parsed2)) {
+        const refusal2 = batchRefusal(parsed2, negotiated);
         if (refusal2) {
           send({ jsonrpc: "2.0", id: null, error: { code: ERR_INVALID_REQUEST, message: refusal2 } });
           continue;
         }
-        const batch = parsed;
+        const batch = parsed2;
         track2(
           (async () => {
             const out = [];
@@ -19240,11 +19679,11 @@ async function runStdioServer(adapter, opts = {}) {
         );
         continue;
       }
-      if (parsed === null || typeof parsed !== "object") {
+      if (parsed2 === null || typeof parsed2 !== "object") {
         send({ jsonrpc: "2.0", id: null, error: { code: ERR_INVALID_REQUEST, message: "invalid request: expected a JSON-RPC object" } });
         continue;
       }
-      track2(dispatch(parsed, send).catch(reportInternal(send)));
+      track2(dispatch(parsed2, send).catch(reportInternal(send)));
     }
     await Promise.all(inFlight);
   } finally {
@@ -19372,15 +19811,15 @@ async function route(req, res, adapter, opts, slots) {
     sendJson(res, 400, { error: `could not read request body: ${e.message}` }, origin);
     return;
   }
-  let parsed;
+  let parsed2;
   try {
-    parsed = JSON.parse(raw);
+    parsed2 = JSON.parse(raw);
   } catch {
     sendJson(res, 200, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }, origin);
     return;
   }
-  if (Array.isArray(parsed)) {
-    const refusal2 = batchRefusal(parsed, declared);
+  if (Array.isArray(parsed2)) {
+    const refusal2 = batchRefusal(parsed2, declared);
     if (refusal2) {
       sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: ERR_INVALID_REQUEST, message: refusal2 } }, origin);
       return;
@@ -19404,7 +19843,7 @@ async function route(req, res, adapter, opts, slots) {
       release();
     }
   };
-  const single = Array.isArray(parsed) ? void 0 : parsed;
+  const single = Array.isArray(parsed2) ? void 0 : parsed2;
   const token = single?.params?._meta;
   const asked = typeof single?.id === "string" || typeof single?.id === "number";
   if (asked && token?.progressToken !== void 0 && accept.includes("text/event-stream")) {
@@ -19421,7 +19860,7 @@ data: ${JSON.stringify(m)}
   }
   const out = [];
   const collect = (m) => void out.push(m);
-  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  const messages = Array.isArray(parsed2) ? parsed2 : [parsed2];
   for (const m of messages) await handle(m, collect, { signal: lost.signal, notify: () => {
   } });
   if (out.length === 0) {
@@ -19429,7 +19868,7 @@ data: ${JSON.stringify(m)}
     res.end();
     return;
   }
-  sendJson(res, 200, Array.isArray(parsed) ? out : out[0], origin);
+  sendJson(res, 200, Array.isArray(parsed2) ? out : out[0], origin);
 }
 function bearerMatches(sent, token) {
   const m = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(sent ?? "");
@@ -19760,6 +20199,7 @@ export {
   looksLikeWall,
   lookupPackage,
   lookupPackageResult,
+  mainContent,
   mapGithubIssues,
   mapLimit,
   mapScrapeResponse,
