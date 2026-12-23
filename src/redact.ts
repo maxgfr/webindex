@@ -72,11 +72,31 @@ export function readFrom<T extends object>(url: string, kept: T): T {
   return shown === url ? kept : (mapStrings(kept, (s) => (s === shown ? url : s)) as T);
 }
 
-// What signing an address adds to it, and nothing that could name the page: a
-// share token or a session may be all that tells two of them apart.
-const SIGNING = /^(?:x-(?:amz|goog|ms|oss|cos)-.+|sig|signature|hmac|policy|expires|key-pair-id|awsaccesskeyid|googleaccessid|hdn\w*)$/i;
+// What signing an address adds to it, one scheme after the other. A name alone
+// proves nothing — `?policy=12`, `?signature=…` may be all that tells two pages
+// apart — so what a scheme adds is left out only where the whole of it stands.
+const SIGNING: { whole: RegExp[]; adds: RegExp }[] = [
+  // S3, Google Cloud Storage and Alibaba OSS, version 4.
+  ...["amz", "goog", "oss"].map((cloud) => ({
+    whole: [new RegExp(`^x-${cloud}-signature$`, "i"), new RegExp(`^x-${cloud}-credential$`, "i")],
+    adds: new RegExp(`^x-${cloud}-(?:algorithm|credential|date|expires|signedheaders|signature|signature-version|security-token)$`, "i"),
+  })),
+  // The same three before that, and CloudFront.
+  {
+    whole: [/^signature$/i, /^(?:expires|policy)$/i, /^(?:key-pair-id|awsaccesskeyid|googleaccessid|ossaccesskeyid)$/i],
+    adds: /^(?:signature|expires|policy|key-pair-id|awsaccesskeyid|googleaccessid|ossaccesskeyid)$/i,
+  },
+  // Azure Storage.
+  { whole: [/^sig$/i, /^sv$/i, /^s[ei]$/i], adds: /^(?:sig|st|se|skt|ske)$/i },
+];
+/** Akamai's token: one parameter, whose value ends in its signature. */
+const AKAMAI = /([?&](?:hdn\w*|__token__)=)[^&#\s]*\bhmac(?:=|%3D)[^&#\s]*/gi;
 
 /** An address as it stands however often it is signed again: for telling pages apart, never for showing. */
 export function withoutSignature(url: string): string {
-  return url.replace(PARAM_WHOLE, (whole, lead: string, name: string) => (SIGNING.test(decoded(name)) ? `${lead}${name}=` : whole));
+  const names = [...url.matchAll(PARAM_WHOLE)].map((m) => decoded(m[2]!));
+  const added = SIGNING.filter(({ whole }) => whole.every((part) => names.some((n) => part.test(n)))).map(({ adds }) => adds);
+  return url
+    .replace(AKAMAI, "$1")
+    .replace(PARAM_WHOLE, (all, lead: string, name: string) => (added.some((adds) => adds.test(decoded(name))) ? `${lead}${name}=` : all));
 }

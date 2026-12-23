@@ -55,8 +55,25 @@ describe("redactUrls", () => {
 describe("the key of a run read from a signed address", () => {
   const key = (url: string) => videoRunKey("web", "talk", url);
   it("does not change when the address is signed again", () => {
-    const signed = (sig: string) => `https://cdn.example.com/talk.mp4?v=1&X-Amz-Date=${sig}&X-Amz-Signature=${sig}&Expires=${sig}`;
+    const signed = (sig: string) =>
+      `https://cdn.example.com/talk.mp4?v=1&X-Amz-Date=${sig}&X-Amz-Credential=${sig}&X-Amz-Signature=${sig}&X-Amz-Expires=${sig}`;
     expect(key(signed("one"))).toBe(key(signed("two")));
+    const page = "https://cdn.example.com/talk.mp4?v=1";
+    for (const scheme of [
+      (sig: string) => `${page}&Expires=${sig}&Signature=${sig}&Key-Pair-Id=${sig}`,
+      (sig: string) => `${page}&Policy=${sig}&Signature=${sig}&Key-Pair-Id=${sig}`,
+      (sig: string) => `${page}&AWSAccessKeyId=id&Expires=${sig}&Signature=${sig}`,
+      (sig: string) => `${page}&sv=2024-11-04&sr=b&sp=r&st=${sig}&se=${sig}&sig=${sig}`,
+      (sig: string) => `${page}&hdnts=exp=${sig}~acl=/*~hmac=${sig}`,
+    ])
+      expect(key(scheme("one"))).toBe(key(scheme("two")));
+  });
+  it("tells apart two pages that differ by a parameter that only has the name of a signature", () => {
+    for (const name of ["signature", "sig", "policy", "expires", "hmac", "hdnts", "Key-Pair-Id", "x-amz-id"])
+      expect(key(`https://example.com/watch?${name}=one`), name).not.toBe(key(`https://example.com/watch?${name}=two`));
+    // Beside a signature too.
+    const signed = (v: string) => `https://example.com/watch?sig=${v}&X-Amz-Credential=c&X-Amz-Signature=s`;
+    expect(key(signed("one"))).not.toBe(key(signed("two")));
   });
   it("still tells apart two pages that differ by a token or a session", () => {
     expect(key("https://example.com/talk?token=aaa")).not.toBe(key("https://example.com/talk?token=bbb"));

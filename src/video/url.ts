@@ -12,6 +12,7 @@
 // and the explicit video commands accept any http(s) URL, leaving it to
 // yt-dlp to say whether there is a video there.
 
+import { createHash } from "node:crypto";
 import { withoutSignature } from "../redact.js";
 import { fnv1a64 } from "../url.js";
 
@@ -208,6 +209,17 @@ export function videoRunKey(site: string, id: string, pageUrl?: string): string 
   const key = safeKey(site, id);
   const altered = key !== `${site}-${id}`;
   return site === "web" || altered ? `${key.slice(0, 110)}-${shortHash(pageUrl ? withoutSignature(pageUrl) : id)}` : key;
+}
+
+/**
+ * What tells the page at `url` from every other, whatever part of its address
+ * is masked where the address is kept (see redactUrls): a hash of all of it,
+ * but for a signature, which changes, and a password, which no hash of an
+ * address should let anybody try to guess.
+ */
+export function pageHash(url: string): string {
+  const page = withoutSignature(url).replace(/^([a-z][a-z0-9+.-]*:\/\/[^/?#:@]*):[^/?#]*@/i, "$1@");
+  return createHash("sha256").update(page).digest("hex").slice(0, 32);
 }
 
 /**

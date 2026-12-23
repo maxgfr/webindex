@@ -8,7 +8,7 @@ import { bm25Score, buildBm25Index, type Bm25Doc } from "../rank.js";
 import { readWhole, replaceRun, restoreRun, setAside } from "./generation.js";
 import { transcribeVideo, videoDeps, type VideoLadderOptions, type VideoTranscriberId, type VideoTranscript } from "./ladder.js";
 import { formatStamp, transcriptMarkdown } from "./markdown.js";
-import { videoSource, videoUrlAt } from "./url.js";
+import { pageHash, videoSource, videoUrlAt } from "./url.js";
 import type { VideoSegment } from "./vtt.js";
 import { probeVideo, type VideoChapter, type VideoMeta } from "./ytdlp.js";
 
@@ -44,6 +44,12 @@ export interface VideoRunMeta extends VideoMeta {
   track?: string;
   /** The language the caller asked for, when it asked. */
   lang?: string;
+  /**
+   * Which page was asked for, as a hash (see pageHash): `webpageUrl` may be
+   * masked, and two pages then look alike. Absent for a file, and from the runs
+   * of earlier versions.
+   */
+  pageHash?: string;
   /** The file on this machine the run was read from (see fetchLocalRun); absent for a URL. */
   file?: string;
   fetchedAt: string;
@@ -160,9 +166,27 @@ export async function fetchVideoRun(url: string, root: string, opts: VideoLadder
   const r = await readRun(url, root, opts);
   if (r.ok || !opts.refresh) return r;
   if (r.id) return withOlderRun(r, join(root, r.id));
-  // The page was never reached to say which run it is: the one read from it says so.
+  return withOlderRun(r, runOfPage(root, url));
+}
+
+/**
+ * The latest run under `root` read from the page at `url`, when the page could
+ * not be reached to say which run is its own. Two pages may differ by a part
+ * of their address that is masked in what is kept: a run is only that of this
+ * very page, by its hash, or by its whole address where that is what it holds.
+ */
+function runOfPage(root: string, url: string): string | undefined {
   const page = videoSource(url, { anySite: true })?.url;
-  return withOlderRun(r, page && listVideoRuns(root).find((run) => run.meta.webpageUrl === redactUrls(page))?.dir);
+  if (!page) return undefined;
+  const hash = pageHash(page);
+  const readAt = (meta: VideoRunMeta) => Date.parse(String(meta.fetchedAt)) || 0;
+  return listVideoRuns(root)
+    .filter(({ dir, meta }) => {
+      if (meta.pageHash === hash) return true;
+      const kept = readWhole(dir, (d) => readJson<Partial<VideoRunMeta>>(join(d, "meta.json")));
+      return !kept?.signed && kept?.webpageUrl === page;
+    })
+    .sort((a, b) => readAt(b.meta) - readAt(a.meta))[0]?.dir;
 }
 
 /** fetchVideoRun, without what is left of an earlier read when a refresh fails: a corpus says of each video what this read gave. */
@@ -202,6 +226,7 @@ export async function readRun(url: string, root: string, opts: VideoLadderOption
     via: t.via,
     ...(t.track ? { track: t.track } : {}),
     ...(opts.lang ? { lang: opts.lang } : {}),
+    pageHash: pageHash(source.url),
     fetchedAt: new Date().toISOString(),
   };
   const markdown = transcriptMarkdown(t);

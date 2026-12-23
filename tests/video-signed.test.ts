@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { main } from "../src/cli.js";
+import { main, webindexAdapter } from "../src/cli.js";
 import { shAsync } from "../src/exec.js";
 import {
   extractFrames,
@@ -38,7 +38,15 @@ const run: VideoRunner = async (cmd, args, opts) => {
   if (args.includes("--flat-playlist")) return ok(JSON.stringify({ title: "P", entries: [{ _type: "url", id: "talk", title: "Talk", url: SIGNED }] }));
   if (args.includes("-J"))
     return ok(
-      JSON.stringify({ id: "talk", extractor_key: "Generic", title: "T", duration: 9, webpage_url: SIGNED, subtitles: { en: [] }, automatic_captions: {} }),
+      JSON.stringify({
+        id: "talk",
+        extractor_key: "Generic",
+        title: "T",
+        duration: 9,
+        webpage_url: opts?.input?.trim() ?? SIGNED,
+        subtitles: { en: [] },
+        automatic_captions: {},
+      }),
     );
   const o = args[args.indexOf("-o") + 1]!;
   if (args.includes("--load-info-json")) writeFileSync(join(dirname(o), "sub.en.vtt"), "WEBVTT\n\n00:01.000 --> 00:05.000\nhello elephants over there\n");
@@ -80,8 +88,35 @@ describe("a video read from a signed address", () => {
     // yt-dlp reads the real address, on its standard input.
     expect(inputs[0]).toBe(`${SIGNED}\n`);
     expect(argv.slice(-2)).not.toContain("--");
-    // Signed again, it is the same video.
-    expect(await fetchVideoRun(SIGNED.replace(MARK, "another"), root)).toMatchObject({ ok: true, reused: true });
+  });
+
+  it("is the same video signed again, and another one when any other part of its address differs", async () => {
+    const signed = (sig: string) => `https://cdn.example.com/talk.mp4?Expires=${sig}&Signature=${sig}&Key-Pair-Id=K`;
+    const first = await fetchVideoRun(signed("one"), root);
+    expect(first).toMatchObject({ ok: true, reused: false });
+    expect(await fetchVideoRun(signed("two"), root)).toMatchObject({ ok: true, reused: true });
+    // Nothing says of a lone `signature` that it does not choose the video.
+    expect(await fetchVideoRun(SIGNED, root)).toMatchObject({ ok: true, reused: false });
+    expect(await fetchVideoRun(SIGNED.replace(MARK, "another"), root)).toMatchObject({ ok: true, reused: false });
+    refuse = "ERROR: HTTP Error 500";
+    expect(await fetchVideoRun(signed("three"), root, { refresh: true })).toMatchObject({ ok: false, older: { dir: first.ok && first.dir } });
+  });
+
+  it("never answers for a video whose address differs by what is masked", async () => {
+    const watch = (token: string) => `https://example.com/watch?token=${token}`;
+    const first = await fetchVideoRun(watch("one"), root);
+    if (!first.ok) throw new Error(first.reason);
+    refuse = "ERROR: HTTP Error 500";
+    const other = await fetchVideoRun(watch("two"), root, { refresh: true });
+    expect(other.ok).toBe(false);
+    expect(other).not.toHaveProperty("older");
+    await expect(webindexAdapter().callTool("webindex_video_fetch", { url: watch("two"), refresh: true, dir: root })).rejects.toThrow(/^No transcript for/);
+    expect(await fetchVideoRun(watch("one"), root, { refresh: true })).toMatchObject({ ok: false, older: { dir: first.dir } });
+    // As the published version wrote it: the address whole, and no hash.
+    const { signed: _, pageHash: __, ...meta } = first.meta as unknown as Record<string, unknown>;
+    writeFileSync(join(first.dir, "meta.json"), JSON.stringify({ ...meta, webpageUrl: watch("one") }));
+    expect(await fetchVideoRun(watch("one"), root, { refresh: true })).toMatchObject({ ok: false, older: { dir: first.dir } });
+    expect(await fetchVideoRun(watch("two"), root, { refresh: true })).not.toHaveProperty("older");
   });
 
   it("leaves it out of every reason", async () => {
