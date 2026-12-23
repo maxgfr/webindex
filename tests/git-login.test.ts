@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { envName } from "../src/brand.js";
-import { resetHaveCache, sh } from "../src/exec.js";
+import { resetHaveCache, sh, shAsync } from "../src/exec.js";
 import { ensureClone, ensureHistoryDepth, resetHistoryDepthCache, resolveRepo } from "../src/repo.js";
 
 const USER = "ci-reader";
@@ -165,6 +165,22 @@ describe.skipIf(process.platform === "win32")("a login in the address of a repos
     expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("third");
     expect(secret(kept(dir))).toEqual([]);
     expect(secret(readFileSync(started, "utf8"))).toEqual([]);
+  });
+
+  it("leaves the settings of a repository that is not one of its clones as they are", async () => {
+    const host = await forge();
+    const dir = join(root, "work");
+    expect((await shAsync("git", ["clone", "-q", "--depth", "1", `http://${LOGIN}@${host}/acme/private.git`, dir])).ok).toBe(true);
+    const config = readFileSync(join(dir, ".git", "config"), "utf8");
+    expect(config).toContain(`url = http://${LOGIN}@${host}/acme/private.git\n`);
+    // The fetch fails, then succeeds with the login git finds there by itself.
+    vi.stubEnv("GIT_ALLOW_PROTOCOL", "none");
+    expect(await ensureHistoryDepth(dir)).toMatchObject({ ok: false });
+    expect(readFileSync(join(dir, ".git", "config"), "utf8")).toBe(config);
+    vi.stubEnv("GIT_ALLOW_PROTOCOL", "http");
+    expect(await ensureHistoryDepth(dir)).toEqual({ ok: true });
+    expect(sh("git", ["-C", dir, "rev-list", "--count", "HEAD"]).stdout.trim()).toBe("2");
+    expect(readFileSync(join(dir, ".git", "config"), "utf8")).toBe(config);
   });
 
   it("is given to its own site only, a redirect's target not included", async () => {

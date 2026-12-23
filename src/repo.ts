@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, rmdirSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { brand, env, envInt, envName, MAX_TIMER_MS, userTmpDir } from "./brand.js";
 import { cacheMode, offlineRefusal } from "./cache-mode.js";
 import { have, sh, shAsync } from "./exec.js";
@@ -467,8 +467,17 @@ function remember(dir: string, remote: Remote): void {
   if (remote.login) logins.set(dir, remote);
 }
 
+/** Whether `dir` is a clone ensureClone keeps, and not a repository somebody works in. */
+function isOurClone(dir: string): boolean {
+  try {
+    return dirname(realpathSync(dir)) === realpathSync(repoCacheRoot());
+  } catch {
+    return false;
+  }
+}
+
 /**
- * The environment for a fetch in the clone at `dir`. An earlier version left the
+ * The environment for a fetch in the clone at `dir`, one of ours (isOurClone). An earlier version left the
  * login in the clone's own `origin`: it is taken out of there, and used this once
  * when the caller brings none. A login goes to the site it was given for only.
  */
@@ -689,7 +698,8 @@ async function computeHistoryDepth(dir: string, opts: { deepen?: number }): Prom
   // clone with no blobs and nothing saying so: the next call found no filter to
   // undo, and vouched for the full history of a blobless object database.
   const unfiltered = partial ? ["-c", "remote.origin.partialclonefilter="] : [];
-  const gitEnv = await originEnv(dir);
+  // Somebody's own repository keeps its settings: git reads the login there by itself.
+  const gitEnv = isOurClone(dir) ? await originEnv(dir) : remoteEnv();
   const full = await shAsync(
     "git",
     ["-C", dir, ...unfiltered, "fetch", "--quiet", ...(partial ? ["--refetch"] : []), ...(shallow ? ["--unshallow"] : []), "origin"],
