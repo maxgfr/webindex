@@ -378,7 +378,8 @@ declare function videoSource(url: string, opts?: {
  * `<site>-<id>`. yt-dlp's catch-all extractor names a page by its last path
  * segment — `a.com/talks/intro` and `b.org/course/intro` are both `intro` — so
  * a `web` key, and any id that had to be made filesystem-safe, also carries a
- * hash of the page it came from: two pages never share a run.
+ * hash of the page it came from: two pages never share a run, and one signed
+ * again keeps its own.
  */
 declare function videoRunKey(site: string, id: string, pageUrl?: string): string;
 /**
@@ -417,6 +418,7 @@ declare function sh(cmd: string, args: string[], opts?: {
  */
 declare function shAsync(cmd: string, args: string[], opts?: {
     cwd?: string;
+    input?: string;
     timeoutMs?: number;
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
@@ -427,7 +429,8 @@ type VideoRunner = (cmd: string, args: string[], opts?: {
     timeoutMs?: number;
     cwd?: string;
     signal?: AbortSignal;
-    env?: NodeJS.ProcessEnv;
+    env?: NodeJS.ProcessEnv /** Written to its standard input. */;
+    input?: string;
 }) => Promise<ShResult>;
 interface VideoChapter {
     start: number;
@@ -455,7 +458,10 @@ interface VideoMeta {
     subtitles: string[];
     /** Languages with auto-captions — the original (`<lang>-orig`), YouTube's machine translations, Dailymotion's `<lang>-auto`. */
     autoCaptions: string[];
+    /** The page, as it may be shown and kept: see redactUrls. */
     webpageUrl: string;
+    /** The page's address held a secret, now left out of `webpageUrl`: only the address itself opens the page again. */
+    signed?: true;
     /** A stream that is on air now, or scheduled: there is nothing whole to transcribe yet. */
     live?: "live" | "upcoming";
 }
@@ -644,6 +650,13 @@ type VideoRunResult = {
     ok: false;
     id?: string;
     reason: string;
+    /** A refresh failed, and the run read before it is still there: what searches and frames go on using, as old as its `fetchedAt`. */
+    older?: {
+        dir: string;
+        transcript: string;
+        meta: VideoRunMeta;
+        segments: number;
+    };
 };
 /** A run already on disk: its metadata and segments, or undefined when either is missing or unreadable. */
 declare function readVideoRun(dir: string): {
@@ -661,6 +674,9 @@ declare function readVideoRun(dir: string): {
  * one. Under NO_WRITE nothing is written, and nothing is collected either —
  * the transcript comes back in `markdown`: a long-lived MCP server would
  * otherwise keep every transcript it ever read in memory.
+ *
+ * A refresh that fails deletes nothing: the run read earlier stays, and comes
+ * back in `older` with its date in the reason.
  */
 declare function fetchVideoRun(url: string, root: string, opts?: VideoLadderOptions & {
     refresh?: boolean;
@@ -690,10 +706,17 @@ declare function listVideoRuns(dir: string): {
 /** A corpus directory's V# labels (from its corpus.json), keyed by video id; empty for any other directory. */
 declare function corpusLabels(dir: string): Map<string, string>;
 /**
+ * The runs under `dir` that its last corpus could not read, by id, with the
+ * reason. A transcript left there by an earlier read says nothing of what the
+ * video holds now; one read since that corpus was written does.
+ */
+declare function unreadInCorpus(dir: string): Map<string, string>;
+/**
  * Search the transcripts under `dir` — one run, or every run in it — for a
  * question: ~45 s passages ranked by BM25F, chapter titles weighted as
  * headings. Each hit is labelled with its video's V# when `dir` is a corpus
- * (see fetchVideoCorpus), or `labels` says so; with its id otherwise.
+ * (see fetchVideoCorpus), or `labels` says so; with its id otherwise. A video
+ * the corpus could not read answers nothing (see unreadInCorpus).
  */
 declare function searchVideoRuns(dir: string, query: string, opts?: {
     limit?: number;
@@ -744,7 +767,11 @@ declare function extractFrames(runDir: string, opts?: {
     effort?: FrameEffort;
     deps?: Partial<VideoDeps>;
     signal?: AbortSignal;
-    /** The video's URL, as the caller approved it; else the page the run was read from. */
+    /**
+     * The video's URL, as the caller approved it; else the page the run was
+     * read from. Needed for a run read from a signed address, which keeps no
+     * copy of the signature.
+     */
     url?: string;
     /** Only the known video hosts, and never yt-dlp's catch-all extractor (an MCP policy). */
     knownHostsOnly?: boolean;
@@ -772,18 +799,23 @@ declare function localIdentity(path: string): {
  * Read a video file into `<root>/<key>/` (see localIdentity) — the same run a
  * URL gives — or reuse the run already there, unless `refresh`, or the run
  * was read in another language than `lang` asks. A subtitle file beside the
- * video is read first; whisper transcribes it otherwise. Never throws.
+ * video is read first; whisper transcribes it otherwise. The two are the
+ * `manual-subs` and `whisper` rungs of the ladder, and off when those are
+ * (`<PREFIX>_VIDEO_ENGINES`, `<PREFIX>_WHISPER_MAX=0`): then no command runs.
+ * Never throws.
  *
  * meta.json is written last and records the file (`file`), so localFileOf
  * finds it again for frames. Under NO_WRITE the transcript comes back in
- * `markdown` and nothing is written.
+ * `markdown` and nothing is written. A refresh that fails leaves the run there
+ * was, and says so (see fetchVideoRun).
  */
-declare function fetchLocalRun(file: string, root: string, opts?: {
+declare function fetchLocalRun(file: string, root: string, opts?: LocalRunOptions): Promise<VideoRunResult>;
+interface LocalRunOptions {
     refresh?: boolean;
     lang?: string;
     deps?: Partial<VideoDeps>;
     signal?: AbortSignal;
-}): Promise<VideoRunResult>;
+}
 /** The file a run was read from, when it was read from disk and the file is still there. */
 declare function localFileOf(runDir: string): string | undefined;
 /**
@@ -844,9 +876,17 @@ type CorpusResult = {
     corpus: string;
     videos: CorpusVideo[];
     title?: string;
-} | {
+    /** How many of the listed videos could not be read; each says why. */
+    unread?: number;
+}
+/** When no listed video could be read, the corpus is written all the same, and named here with its rows. */
+ | {
     ok: false;
     reason: string;
+    dir?: string;
+    corpus?: string;
+    videos?: CorpusVideo[];
+    title?: string;
 };
 /** CORPUS.md: the V1…Vn table an answer cites from. */
 declare function corpusMarkdown(c: VideoCorpus, root: string): string;
@@ -854,13 +894,21 @@ declare function corpusMarkdown(c: VideoCorpus, root: string): string;
  * Read a playlist or channel into `root`: every listed video kept as its own
  * run (an existing one reused), then CORPUS.md and corpus.json naming them
  * V1…Vn in listing order. A video that cannot be read keeps its label, with
- * the reason, so the numbering never shifts under an answer.
+ * the reason, so the numbering never shifts under an answer; when that is all
+ * of them the result is not `ok`.
  */
 declare function fetchVideoCorpus(url: string, root: string, opts?: VideoLadderOptions & {
     limit?: number;
     refresh?: boolean;
     onVideo?: (done: number, total: number, title: string) => void;
 }): Promise<CorpusResult>;
+
+/**
+ * `text` with the secret part of every URL in it replaced: the value of a
+ * signature, token or key by `REDACTED`, in the query and the fragment, and
+ * `user:password@` dropped. Any other URL comes back as it was.
+ */
+declare function redactUrls(text: string): string;
 
 interface WsOptions {
     /** Handshake budget (default 10 s). */
@@ -4696,9 +4744,23 @@ declare function resetNoWrite(): void;
  * is a folder they cannot find. Sortable lexicographically, which is what makes
  * `ls` order runs chronologically for free.
  *
+ * It names a second, not a run: claimRunDir makes the folder, and gives two
+ * runs of the same second one each.
+ *
  * The Date is a parameter so tests can pin it. Callers pass nothing.
  */
 declare function runId(d?: Date): string;
+/**
+ * Create a run's own folder under `parent`, and return its path:
+ * `<parent>/run-YYYYMMDD-HHMMSS`, or `…-2`, `…-3` when that second already has
+ * one. runId alone names the same folder for two runs started in one second —
+ * two agents, a loop — and each then wrote its files over the other's.
+ *
+ * The folder is claimed by creating it, which one process at most can do, so
+ * a name given here is nobody else's. Under no-write nothing is created and
+ * the first name comes back: nothing will be written there either.
+ */
+declare function claimRunDir(parent: string, name?: string): string;
 /**
  * Shell-single-quote a value for a command line this engine EMITS — the
  * free-text question and every path in an orchestration runbook.
@@ -6074,4 +6136,4 @@ declare function readResource(uri: string, moduleDir?: string): ResourceContents
 declare class ResourceError extends Error {
 }
 
-export { ALL_HARNESSES, ANNOTATIONS_SINCE, ANYDOC_SPEC, ASSUMED_HTTP_PROTOCOL, type Artifact, type AutostartDeps, type AutostartResult, BATCHES_REMOVED_IN, BATCH_SIZE, type Bm25Doc, type Bm25Index, type Brand, type AXNode as BrowserAXNode, type ActionResult as BrowserActionResult, type BrowserBinary, type Challenge as BrowserChallenge, type ChallengeSignature as BrowserChallengeSignature, type CloseReadsOptions as BrowserCloseReadsOptions, type DetectOptions as BrowserDetectOptions, type HumanHandoff as BrowserHumanHandoff, type HumanOutcome as BrowserHumanOutcome, type BrowserKind, type NetworkEntry as BrowserNetworkEntry, type OpenOptions as BrowserOpenOptions, type ReadPageOptions as BrowserReadOptions, type RenderOptions as BrowserRenderOptions, type RenderResult as BrowserRenderResult, BrowserSession, type SnapshotOptions as BrowserSnapshotOptions, type SnapshotResult as BrowserSnapshotResult, COMPOSE_YAML, CP1252_C1, type CacheEntry, type CacheMode, type CacheStats, type CapAdvice, type ChangeVerdict, type ClaimUnit, type ClaimUnitOptions, type CliSpec, type CommandArgs, type CorpusResult, type CorpusVideo, type CrawlOptions, type CrawlResult, type CrawledPage, DEAD_LINK_STATUS, DEFAULT_MAX_RESPONSE_BYTES, DOC_EXTENSIONS, DOC_EXTRACTORS, type DocExtraction, type DocExtractorId, type DocFormat, type DocLadderOptions, ENGINE_VERSION, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, EVIDENCE_TOKEN, EXIT_FAILURE, EXIT_HUMAN, EXIT_OK, EXIT_USAGE, type EmbedResult, type EngineHit, type EngineResult, type ExcerptWindow, type ExpandedKeyword, type ExtractResult, type ExtractorId, FILE_LINE_TOKEN, FIRECRAWL_DEFAULT_BASE, FIRECRAWL_ENV, FIRECRAWL_IMAGE_DIGEST, FIRECRAWL_IMAGE_TAG, FIRECRAWL_LOCAL_VERSION, FIRECRAWL_PLAYWRIGHT_DIGEST, FIRECRAWL_POSTGRES_DIGEST, FRAME_EFFORT, type Feed, type FeedItem, type Fingerprint, type FirecrawlCrawlDoc, type FirecrawlCrawlRun, type FirecrawlEngine, type FirecrawlHit, type FirecrawlLocalUpdateState, type FirecrawlOptions, type FirecrawlReadyOptions, type FirecrawlRole, type FirecrawlScrape, type FirecrawlSearchOptions, type ForgeItem, type ForgeKind, type ForgeOptions, type ForgeResult, type FrameEffort, type FrameKind, type FramesResult, type Fusable, HUMAN_ASK_TIMEOUT_MS, type HandleOptions, type HarnessHit, type HarnessName, type HarnessRead, type HarnessRescue, type HarnessRunner, type HarnessSearch, type HiddenText, type HostPage, type HostPageOptions, type HttpOptions, type HttpResult, type HumanAnswer, type HumanAskMode, type HumanAskOptions, type HumanAskPage, type HumanAskRunner, type HumanAskText, type HumanCheck, type HumanCheckInput, type HumanCheckVendor, type HumanLang, type HybridDoc, type HybridHit, InvalidParamsError, type JsonRpcMessage, type JsonSchema, type JsonSchemaProp, KEYLESS_ENGINES, type KeylessEngine, type KeywordMatcher, type KeywordVariant, LATEST_PROTOCOL, LOCAL_FILE_DOMAIN, type ListedVideo, type LocalProbe, MIN_USEFUL_CHARS, type MarkdownOptions, type McpAdapter, type McpServer, type ObstacleInput, type OrchestrateOptions, type OrchestrateResult, PDF_EXTRACTORS, PDF_INSPECTOR_SPEC, PDF_URL_RE, PROGRESS_MESSAGE_SINCE, PROTOCOL_VERSIONS, type PackageFacts, type PackageLookup, type PackageResolution, type PageMetadata, type ParsedArgs, type PdfExtraction, type PdfExtractorId, type PdfLadderOptions, type PdfVerdict, type PhaseDefinition, type PhaseEmission, type PhaseInfo, type PromptDecl, PromptError, type PromptResult, type ProtocolVersion, type ProvidedBy, RICH_TOOLS_SINCE, type Ranked, type ReadObstacle, type ReadObstacleKind, type RegistryKind, type RepoFacts, type RepoFactsResult, type RepoRef, type ResolvedHarnesses, type ResolvedProvider, type ResourceContents, type ResourceDecl, ResourceError, type Robots, type RobotsRule, type RungOutcome, type RungReport, type RunningHttpServer, SEARXNG_DEFAULT_BASE, SEARXNG_SETTINGS_YAML, SERVICE_PROFILES, SMALL_WORKLIST, SOURCE_TOKEN, STACK_SERVICES, type ScrapeAttempt, type SearchHit, type SearchOptions, type SearchResult, type SearchRung, type ServerOptions, type ShResult, type Sitemap, type StackAction, type StackDeps, type StackResult, type StackRun, type StdioOptions, TOKEN_RE, type Table, type ToolAnnotations, type ToolCallContext, type ToolDecl, ToolError, type ToolOutcome, UNDER_COVERED_MIN, type UpkeepResult, UsageError, VIDEO_TRANSCRIBERS, type VectorHit, type VectorPoint, type VideoChapter, type VideoCorpus, type VideoDeps, type VideoFrame, type VideoHit, type VideoLadderOptions, type VideoMeta, type VideoProbe, type VideoRunMeta, type VideoRunResult, type VideoRunner, type VideoSegment, type VideoSource, type VideoTranscriberId, type VideoTranscript, WORKFLOW_FORBIDDEN, accentPattern, acceptLanguageHeader, addressedIdCount, apiBase, apiPrefix, appendixMask, applyRelevanceFloor, argBool, argInt, argList, argOneOf, argValue, arxivIdFromUrl, askHuman, assessExtractedText, assessPdfText, assessTranscript, autostartFirecrawlLocal, awaitHostSlot, backOffHost, baseLang, batchRefusal, bestExcerpt, bm25MatchedTerms, bm25Score, bm25Tokenize, bracketedTokensIn, brand, browserHome, browserUa, buildBm25Index, buildMatcher, cacheClean, cacheDir, cacheMode, cachePath, cacheStats, cachedFetchAndExtract, canShowWindow as canShowBrowserWindow, canonicalRepo, canonicalRepoRef, canonicalizeUrl, capExtract, capResponse, challengePage, challengeUrl, charsetFromContentType, charsetFromHtml, citationTokensIn, classifyChallenge as classifyBrowserChallenge, classifyYtdlpError, cleanInline, closeBrowserReads, codeMask, collectCitations, compareVersions, configure, contactUa, contentCoverage, contentHash, corpusLabels, corpusMarkdown, cosine, coverageWindow, crawlConcurrency, crawlSite, createServer, danglingTokens, ddgRedirectTarget, ddgRegion, deaccent, declaresPaidContent, decodeBody, decodeEntities, decodeLocal, dedupeByUrl, dedupeNearDuplicates, defaultUa, deleteCollection, deriveCitableUrl, detectBrowserBinary, detectHarness, detectHumanCheck, detectRateLimited, discoverFeeds, diversify, docFlagRegex, docFormatForContentType, docFormatForUrl, documentedFlags, doiFromUrl, domainOf, downloadSubtitle, dropSkipChrome, embed, embedModel, embedOne, embedPrefixes, embeddingsDisabled, emitWorkflowScript, enabledDocExtractors, enabledExtractors, enabledTranscribers, engineFromHealth, ensureClone, ensureCollection, ensureComposeMaterialized, ensureDir, ensureHistoryDepth, env, envFlag, envInt, envName, escapeRegExp, excerptWindows, expandTokens, externalHosts, extractClaimUnits, extractDocument, extractFrames, extractFromHtml, extractJsonLd, extractLocalFrames, extractMainHtml, extractMetaTags, extractNumerals, extractPdf, extractTables, fetchAndExtract, fetchFeed, fetchLocalRun, fetchRobots, fetchSitemap, fetchVideoCorpus, fetchVideoRun, fingerprint, firecrawlAutostartSetting, firecrawlAutostartState, firecrawlAutoupdateSetting, firecrawlBase, firecrawlEngine, firecrawlIsExplicit, firecrawlLocalAutoStarted, firecrawlLocalInstalled, firecrawlLocalPid, firecrawlLocalUpdateState, firecrawlReady, firecrawlRole, firecrawlStackEngine, firecrawlText, firstJsonObject, fnv1a64, fnv1a64Words, focusedSnippet, foldTerm, forgeAuthHeaders, forgeKind, forgeRef, formatStamp, fuse, hammingDistance, harnessMaxReads, harnessTextUsable, harnessTimeoutMs, harnessVersion, harnessWorthReading, hasChanged, have, headCommit, helpCoversFlag, hostDelayMs, htmlCanonicalUrl, htmlTitle, htmlToMarkdown, htmlToText, httpGet, httpJson, humanAskMode, humanAskText, humanAskTimeoutMs, humanCheckLabel, humanLang, hybridSearch, isAllowed, isApiEndpoint, isCacheFresh, isCitableUrl, isInvokedDirectly, isKeylessEngine, isLocalVideo, isNoWrite, isOriginAllowed, isProtocolVersion, isStopword, isWordedWall, jsonLine, keepFirecrawlLocalCurrent, keylessEngines, keywords, knownVideo, linksFrom, listPhases, listReleases, listResources, listTags, listVideoRuns, listVideos, localFileOf, localIdentity, looksLikeChallenge, looksLikeFirecrawl, looksLikeJunkExtraction, looksLikePdfUrl, looksLikeWall, lookupPackage, lookupPackageResult, mainContent, mapGithubIssues, mapLimit, mapScrapeResponse, mapSearchResponse, markFirecrawlDown, markdownToText, markedQuoteMask, matcherFromTokens, maxCrawlDelayMs, mergeSegments, metaDescriptionOf, missingFromHelp, nearestHeading, negotiateProtocol, normalize, normalizeDoi, normalizeNumeralText, normalizeRepoUrl, notifyHuman, notifyHumanDone, ocrBudgetLeft, ocrPdf, ocrTools, officeToText, ollamaBase, oneWriterFooter, openBrowserSession, orMasks, orchestrateRun, originUrl, pageDelayMs, pageMetadata, parseArgs, parseDdgHtml, parseDdgLite, parseFeed, parseFileLine, parseMojeek, parseRetryAfter, parseRobots, parseSitemap, parseVtt, pdfToText, pipedEnum, politeDelayMs, positionalText, probeFirecrawl, probeOllama, probeQdrant, probeSearxng, probeVideo, proseOutweighsWall, pubmedAbstractUrl, qdrantBase, qualifiedTerms, rankedKeywords, readCapped, readCappedBytes, readFellShort, readHostPage, readJsonSafe, readManifest, readObstacle, readOpencodeEvents, readRenderedPage, readResource, readVia, readVideoRun, recencyScore, renderAsset, renderSnapshot as renderBrowserSnapshot, repoCacheRoot, repoFacts, repoFactsResult, rescueViaHarnesses, rescueViaWayback, resetBrand, resetCacheMode, resetCanonicalRepoCache, resetDocLadderCache, resetFirecrawlAutostart, resetFirecrawlProbeCache, resetHaveCache, resetHistoryDepthCache, resetHostSchedule, resetNoWrite, resetOcrBudget, resetOcrTools, resetOllamaProbe, resetPdfLadderCache, resetQdrantProbe, resetRobotsCache, resetRunLocks, resetSearxngProbeCache, resetVideoLadderCache, resolveHarnesses, resolvePackage, resolvePackageResult, resolveProvider, resolveRegion, resolveRepo, resolveSkillRoot, revalidationHeaders, rrf, runFirecrawlCrawl, runId, runStdioServer, runWithInput, runbookMd, sameCommit, scrapeViaFirecrawl, search, searchIssues, searchVectors, searchVia, searchViaFirecrawl, searchViaKeyless, searchViaSearxng, searchVideoRuns, searxngBase, searxngIsExplicit, searxngLanguage, setCacheMode, setHarnessRunner, setNoWrite, setVideoDeps, sh, shAsync, shq, simhash, siteOf, skillName, sleep, slugify, sniffDocument, splitRegistryPrefix, stackControl, stampSeconds, startHttpServer, storeHostPage, stripConsentBoilerplate, stripHtmlComments, stripInlineCode, stripTags, structuredContentFor, subtokens, tableToMarkdown, takeArtifacts, termCoverage, throttleReason, toBatches, transcribeVideo, transcriptMarkdown, uncitedIds, underCovered, unitTexts, unknownEngines, upsert, urlDeclaresIdentity, usefulChars, validateArgs, videoMetaFromInfo, videoRoot, videoRunKey, videoSource, videoUrlAt, wallPattern, whisperBudgetLeft, whisperModel, withRunLock, worthAHarness, writeArtifact, writeFileAtomic, writeManifest, youtubeListKind, youtubeVideoId, ytdlpVersionAge };
+export { ALL_HARNESSES, ANNOTATIONS_SINCE, ANYDOC_SPEC, ASSUMED_HTTP_PROTOCOL, type Artifact, type AutostartDeps, type AutostartResult, BATCHES_REMOVED_IN, BATCH_SIZE, type Bm25Doc, type Bm25Index, type Brand, type AXNode as BrowserAXNode, type ActionResult as BrowserActionResult, type BrowserBinary, type Challenge as BrowserChallenge, type ChallengeSignature as BrowserChallengeSignature, type CloseReadsOptions as BrowserCloseReadsOptions, type DetectOptions as BrowserDetectOptions, type HumanHandoff as BrowserHumanHandoff, type HumanOutcome as BrowserHumanOutcome, type BrowserKind, type NetworkEntry as BrowserNetworkEntry, type OpenOptions as BrowserOpenOptions, type ReadPageOptions as BrowserReadOptions, type RenderOptions as BrowserRenderOptions, type RenderResult as BrowserRenderResult, BrowserSession, type SnapshotOptions as BrowserSnapshotOptions, type SnapshotResult as BrowserSnapshotResult, COMPOSE_YAML, CP1252_C1, type CacheEntry, type CacheMode, type CacheStats, type CapAdvice, type ChangeVerdict, type ClaimUnit, type ClaimUnitOptions, type CliSpec, type CommandArgs, type CorpusResult, type CorpusVideo, type CrawlOptions, type CrawlResult, type CrawledPage, DEAD_LINK_STATUS, DEFAULT_MAX_RESPONSE_BYTES, DOC_EXTENSIONS, DOC_EXTRACTORS, type DocExtraction, type DocExtractorId, type DocFormat, type DocLadderOptions, ENGINE_VERSION, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, EVIDENCE_TOKEN, EXIT_FAILURE, EXIT_HUMAN, EXIT_OK, EXIT_USAGE, type EmbedResult, type EngineHit, type EngineResult, type ExcerptWindow, type ExpandedKeyword, type ExtractResult, type ExtractorId, FILE_LINE_TOKEN, FIRECRAWL_DEFAULT_BASE, FIRECRAWL_ENV, FIRECRAWL_IMAGE_DIGEST, FIRECRAWL_IMAGE_TAG, FIRECRAWL_LOCAL_VERSION, FIRECRAWL_PLAYWRIGHT_DIGEST, FIRECRAWL_POSTGRES_DIGEST, FRAME_EFFORT, type Feed, type FeedItem, type Fingerprint, type FirecrawlCrawlDoc, type FirecrawlCrawlRun, type FirecrawlEngine, type FirecrawlHit, type FirecrawlLocalUpdateState, type FirecrawlOptions, type FirecrawlReadyOptions, type FirecrawlRole, type FirecrawlScrape, type FirecrawlSearchOptions, type ForgeItem, type ForgeKind, type ForgeOptions, type ForgeResult, type FrameEffort, type FrameKind, type FramesResult, type Fusable, HUMAN_ASK_TIMEOUT_MS, type HandleOptions, type HarnessHit, type HarnessName, type HarnessRead, type HarnessRescue, type HarnessRunner, type HarnessSearch, type HiddenText, type HostPage, type HostPageOptions, type HttpOptions, type HttpResult, type HumanAnswer, type HumanAskMode, type HumanAskOptions, type HumanAskPage, type HumanAskRunner, type HumanAskText, type HumanCheck, type HumanCheckInput, type HumanCheckVendor, type HumanLang, type HybridDoc, type HybridHit, InvalidParamsError, type JsonRpcMessage, type JsonSchema, type JsonSchemaProp, KEYLESS_ENGINES, type KeylessEngine, type KeywordMatcher, type KeywordVariant, LATEST_PROTOCOL, LOCAL_FILE_DOMAIN, type ListedVideo, type LocalProbe, MIN_USEFUL_CHARS, type MarkdownOptions, type McpAdapter, type McpServer, type ObstacleInput, type OrchestrateOptions, type OrchestrateResult, PDF_EXTRACTORS, PDF_INSPECTOR_SPEC, PDF_URL_RE, PROGRESS_MESSAGE_SINCE, PROTOCOL_VERSIONS, type PackageFacts, type PackageLookup, type PackageResolution, type PageMetadata, type ParsedArgs, type PdfExtraction, type PdfExtractorId, type PdfLadderOptions, type PdfVerdict, type PhaseDefinition, type PhaseEmission, type PhaseInfo, type PromptDecl, PromptError, type PromptResult, type ProtocolVersion, type ProvidedBy, RICH_TOOLS_SINCE, type Ranked, type ReadObstacle, type ReadObstacleKind, type RegistryKind, type RepoFacts, type RepoFactsResult, type RepoRef, type ResolvedHarnesses, type ResolvedProvider, type ResourceContents, type ResourceDecl, ResourceError, type Robots, type RobotsRule, type RungOutcome, type RungReport, type RunningHttpServer, SEARXNG_DEFAULT_BASE, SEARXNG_SETTINGS_YAML, SERVICE_PROFILES, SMALL_WORKLIST, SOURCE_TOKEN, STACK_SERVICES, type ScrapeAttempt, type SearchHit, type SearchOptions, type SearchResult, type SearchRung, type ServerOptions, type ShResult, type Sitemap, type StackAction, type StackDeps, type StackResult, type StackRun, type StdioOptions, TOKEN_RE, type Table, type ToolAnnotations, type ToolCallContext, type ToolDecl, ToolError, type ToolOutcome, UNDER_COVERED_MIN, type UpkeepResult, UsageError, VIDEO_TRANSCRIBERS, type VectorHit, type VectorPoint, type VideoChapter, type VideoCorpus, type VideoDeps, type VideoFrame, type VideoHit, type VideoLadderOptions, type VideoMeta, type VideoProbe, type VideoRunMeta, type VideoRunResult, type VideoRunner, type VideoSegment, type VideoSource, type VideoTranscriberId, type VideoTranscript, WORKFLOW_FORBIDDEN, accentPattern, acceptLanguageHeader, addressedIdCount, apiBase, apiPrefix, appendixMask, applyRelevanceFloor, argBool, argInt, argList, argOneOf, argValue, arxivIdFromUrl, askHuman, assessExtractedText, assessPdfText, assessTranscript, autostartFirecrawlLocal, awaitHostSlot, backOffHost, baseLang, batchRefusal, bestExcerpt, bm25MatchedTerms, bm25Score, bm25Tokenize, bracketedTokensIn, brand, browserHome, browserUa, buildBm25Index, buildMatcher, cacheClean, cacheDir, cacheMode, cachePath, cacheStats, cachedFetchAndExtract, canShowWindow as canShowBrowserWindow, canonicalRepo, canonicalRepoRef, canonicalizeUrl, capExtract, capResponse, challengePage, challengeUrl, charsetFromContentType, charsetFromHtml, citationTokensIn, claimRunDir, classifyChallenge as classifyBrowserChallenge, classifyYtdlpError, cleanInline, closeBrowserReads, codeMask, collectCitations, compareVersions, configure, contactUa, contentCoverage, contentHash, corpusLabels, corpusMarkdown, cosine, coverageWindow, crawlConcurrency, crawlSite, createServer, danglingTokens, ddgRedirectTarget, ddgRegion, deaccent, declaresPaidContent, decodeBody, decodeEntities, decodeLocal, dedupeByUrl, dedupeNearDuplicates, defaultUa, deleteCollection, deriveCitableUrl, detectBrowserBinary, detectHarness, detectHumanCheck, detectRateLimited, discoverFeeds, diversify, docFlagRegex, docFormatForContentType, docFormatForUrl, documentedFlags, doiFromUrl, domainOf, downloadSubtitle, dropSkipChrome, embed, embedModel, embedOne, embedPrefixes, embeddingsDisabled, emitWorkflowScript, enabledDocExtractors, enabledExtractors, enabledTranscribers, engineFromHealth, ensureClone, ensureCollection, ensureComposeMaterialized, ensureDir, ensureHistoryDepth, env, envFlag, envInt, envName, escapeRegExp, excerptWindows, expandTokens, externalHosts, extractClaimUnits, extractDocument, extractFrames, extractFromHtml, extractJsonLd, extractLocalFrames, extractMainHtml, extractMetaTags, extractNumerals, extractPdf, extractTables, fetchAndExtract, fetchFeed, fetchLocalRun, fetchRobots, fetchSitemap, fetchVideoCorpus, fetchVideoRun, fingerprint, firecrawlAutostartSetting, firecrawlAutostartState, firecrawlAutoupdateSetting, firecrawlBase, firecrawlEngine, firecrawlIsExplicit, firecrawlLocalAutoStarted, firecrawlLocalInstalled, firecrawlLocalPid, firecrawlLocalUpdateState, firecrawlReady, firecrawlRole, firecrawlStackEngine, firecrawlText, firstJsonObject, fnv1a64, fnv1a64Words, focusedSnippet, foldTerm, forgeAuthHeaders, forgeKind, forgeRef, formatStamp, fuse, hammingDistance, harnessMaxReads, harnessTextUsable, harnessTimeoutMs, harnessVersion, harnessWorthReading, hasChanged, have, headCommit, helpCoversFlag, hostDelayMs, htmlCanonicalUrl, htmlTitle, htmlToMarkdown, htmlToText, httpGet, httpJson, humanAskMode, humanAskText, humanAskTimeoutMs, humanCheckLabel, humanLang, hybridSearch, isAllowed, isApiEndpoint, isCacheFresh, isCitableUrl, isInvokedDirectly, isKeylessEngine, isLocalVideo, isNoWrite, isOriginAllowed, isProtocolVersion, isStopword, isWordedWall, jsonLine, keepFirecrawlLocalCurrent, keylessEngines, keywords, knownVideo, linksFrom, listPhases, listReleases, listResources, listTags, listVideoRuns, listVideos, localFileOf, localIdentity, looksLikeChallenge, looksLikeFirecrawl, looksLikeJunkExtraction, looksLikePdfUrl, looksLikeWall, lookupPackage, lookupPackageResult, mainContent, mapGithubIssues, mapLimit, mapScrapeResponse, mapSearchResponse, markFirecrawlDown, markdownToText, markedQuoteMask, matcherFromTokens, maxCrawlDelayMs, mergeSegments, metaDescriptionOf, missingFromHelp, nearestHeading, negotiateProtocol, normalize, normalizeDoi, normalizeNumeralText, normalizeRepoUrl, notifyHuman, notifyHumanDone, ocrBudgetLeft, ocrPdf, ocrTools, officeToText, ollamaBase, oneWriterFooter, openBrowserSession, orMasks, orchestrateRun, originUrl, pageDelayMs, pageMetadata, parseArgs, parseDdgHtml, parseDdgLite, parseFeed, parseFileLine, parseMojeek, parseRetryAfter, parseRobots, parseSitemap, parseVtt, pdfToText, pipedEnum, politeDelayMs, positionalText, probeFirecrawl, probeOllama, probeQdrant, probeSearxng, probeVideo, proseOutweighsWall, pubmedAbstractUrl, qdrantBase, qualifiedTerms, rankedKeywords, readCapped, readCappedBytes, readFellShort, readHostPage, readJsonSafe, readManifest, readObstacle, readOpencodeEvents, readRenderedPage, readResource, readVia, readVideoRun, recencyScore, redactUrls, renderAsset, renderSnapshot as renderBrowserSnapshot, repoCacheRoot, repoFacts, repoFactsResult, rescueViaHarnesses, rescueViaWayback, resetBrand, resetCacheMode, resetCanonicalRepoCache, resetDocLadderCache, resetFirecrawlAutostart, resetFirecrawlProbeCache, resetHaveCache, resetHistoryDepthCache, resetHostSchedule, resetNoWrite, resetOcrBudget, resetOcrTools, resetOllamaProbe, resetPdfLadderCache, resetQdrantProbe, resetRobotsCache, resetRunLocks, resetSearxngProbeCache, resetVideoLadderCache, resolveHarnesses, resolvePackage, resolvePackageResult, resolveProvider, resolveRegion, resolveRepo, resolveSkillRoot, revalidationHeaders, rrf, runFirecrawlCrawl, runId, runStdioServer, runWithInput, runbookMd, sameCommit, scrapeViaFirecrawl, search, searchIssues, searchVectors, searchVia, searchViaFirecrawl, searchViaKeyless, searchViaSearxng, searchVideoRuns, searxngBase, searxngIsExplicit, searxngLanguage, setCacheMode, setHarnessRunner, setNoWrite, setVideoDeps, sh, shAsync, shq, simhash, siteOf, skillName, sleep, slugify, sniffDocument, splitRegistryPrefix, stackControl, stampSeconds, startHttpServer, storeHostPage, stripConsentBoilerplate, stripHtmlComments, stripInlineCode, stripTags, structuredContentFor, subtokens, tableToMarkdown, takeArtifacts, termCoverage, throttleReason, toBatches, transcribeVideo, transcriptMarkdown, uncitedIds, underCovered, unitTexts, unknownEngines, unreadInCorpus, upsert, urlDeclaresIdentity, usefulChars, validateArgs, videoMetaFromInfo, videoRoot, videoRunKey, videoSource, videoUrlAt, wallPattern, whisperBudgetLeft, whisperModel, withRunLock, worthAHarness, writeArtifact, writeFileAtomic, writeManifest, youtubeListKind, youtubeVideoId, ytdlpVersionAge };

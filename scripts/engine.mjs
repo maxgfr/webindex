@@ -243,22 +243,22 @@ function* contentStreams(buf) {
       for (const f of filters) {
         if (!data) break;
         const cap = Math.min(MAX_STREAM_BYTES, budget);
-        let decoded;
-        if (f === "ASCII85Decode" || f === "A85") decoded = ascii85Decode(data.toString("latin1"), cap);
-        else if (f === "ASCIIHexDecode" || f === "AHx") decoded = asciiHexDecode(data.toString("latin1"));
-        else if (f === "FlateDecode" || f === "Fl") decoded = inflateCapped(data, cap);
-        if (decoded === TOO_BIG) budget -= cap;
-        data = decoded instanceof Buffer ? decoded : void 0;
+        let decoded2;
+        if (f === "ASCII85Decode" || f === "A85") decoded2 = ascii85Decode(data.toString("latin1"), cap);
+        else if (f === "ASCIIHexDecode" || f === "AHx") decoded2 = asciiHexDecode(data.toString("latin1"));
+        else if (f === "FlateDecode" || f === "Fl") decoded2 = inflateCapped(data, cap);
+        if (decoded2 === TOO_BIG) budget -= cap;
+        data = decoded2 instanceof Buffer ? decoded2 : void 0;
       }
     } else {
       const cap = Math.min(MAX_STREAM_BYTES, budget);
       if (/~>\s*$/.test(s.slice(Math.max(start, stop - 8), stop))) {
-        const decoded = ascii85Decode(data.toString("latin1"), cap);
-        if (decoded === TOO_BIG) {
+        const decoded2 = ascii85Decode(data.toString("latin1"), cap);
+        if (decoded2 === TOO_BIG) {
           budget -= cap;
           continue;
         }
-        data = decoded ?? data;
+        data = decoded2 ?? data;
       }
       const inflated = inflateCapped(data, cap);
       if (inflated === TOO_BIG) {
@@ -724,6 +724,44 @@ var init_ocr = __esm({
     DEFAULT_MAX_DOCS = 3;
     DEFAULT_LANG = "eng";
     spent = 0;
+  }
+});
+
+// src/cache-mode.ts
+function whenOnlineAgain(forget2) {
+  onlineAgain.push(forget2);
+}
+function change(next) {
+  const left = mode.offline && !next.offline;
+  mode = next;
+  if (left) for (const forget2 of onlineAgain) forget2();
+}
+function setCacheMode(next) {
+  change({ ...mode, ...next });
+}
+function cacheMode() {
+  return { ...mode };
+}
+function resetCacheMode() {
+  change({ refresh: false, offline: false });
+}
+function offlineRefusal(url) {
+  if (!mode.offline) return void 0;
+  let host;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return void 0;
+  }
+  return LOOPBACK_HOST.test(host) ? void 0 : `offline: ${host} was not asked`;
+}
+var mode, onlineAgain, LOOPBACK_HOST;
+var init_cache_mode = __esm({
+  "src/cache-mode.ts"() {
+    "use strict";
+    mode = { refresh: false, offline: false };
+    onlineAgain = [];
+    LOOPBACK_HOST = /^(?:localhost|(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
   }
 });
 
@@ -1548,35 +1586,6 @@ var init_html = __esm({
   }
 });
 
-// src/cache-mode.ts
-function setCacheMode(next) {
-  mode = { ...mode, ...next };
-}
-function cacheMode() {
-  return { ...mode };
-}
-function resetCacheMode() {
-  mode = { refresh: false, offline: false };
-}
-function offlineRefusal(url) {
-  if (!mode.offline) return void 0;
-  let host;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    return void 0;
-  }
-  return LOOPBACK_HOST.test(host) ? void 0 : `offline: ${host} was not asked`;
-}
-var mode, LOOPBACK_HOST;
-var init_cache_mode = __esm({
-  "src/cache-mode.ts"() {
-    "use strict";
-    mode = { refresh: false, offline: false };
-    LOOPBACK_HOST = /^(?:localhost|(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
-  }
-});
-
 // src/pdf/npx.ts
 import { isAbsolute } from "path";
 function npxTimeoutMs() {
@@ -1697,6 +1706,9 @@ var init_npx = __esm({
       "ERR_SOCKET_TIMEOUT"
     ]);
     proven = /* @__PURE__ */ new Set();
+    whenOnlineAgain(() => {
+      registryDown = void 0;
+    });
     installed = /* @__PURE__ */ new Map();
     NOISE_RE = /^(?:npm (?:warn|WARN|notice)\b|\(node:\d+\)|\(Use `node --|\^+$|at\s|Node\.js v\d)/;
     THROW_SITE_RE = /^(?:file:\/\/|\/|[A-Za-z]:\\)\S*:\d+$/;
@@ -1816,6 +1828,7 @@ var init_ladder = __esm({
   "src/pdf/ladder.ts"() {
     "use strict";
     init_brand();
+    init_cache_mode();
     init_html();
     init_exec();
     init_npx();
@@ -1825,6 +1838,7 @@ var init_ladder = __esm({
     PDF_EXTRACTORS = ["pdf-inspector", "anydoc", "firecrawl", "pdftotext", "native", "ocr"];
     PDFTOTEXT_TIMEOUT_MS = 6e4;
     dead = /* @__PURE__ */ new Map();
+    whenOnlineAgain(() => dead.clear());
     warnedEngineValues = /* @__PURE__ */ new Set();
   }
 });
@@ -2747,6 +2761,7 @@ var init_ladder2 = __esm({
   "src/doc/ladder.ts"() {
     "use strict";
     init_brand();
+    init_cache_mode();
     init_html();
     init_exec();
     init_ladder();
@@ -2755,6 +2770,7 @@ var init_ladder2 = __esm({
     init_office();
     DOC_EXTRACTORS = ["anydoc", "firecrawl", "builtin"];
     dead2 = /* @__PURE__ */ new Map();
+    whenOnlineAgain(() => dead2.clear());
   }
 });
 
@@ -2765,6 +2781,46 @@ var init_doc = __esm({
     init_formats();
     init_ladder2();
     init_office();
+  }
+});
+
+// src/redact.ts
+function redactValue(name, value) {
+  const key = decoded(name);
+  if (SECRET.test(key)) return NUMBERED.test(key) && /^\d{1,6}$/.test(value) ? value : "REDACTED";
+  if (!/%3A%2F%2F/i.test(value)) return value;
+  const inner = decoded(value);
+  const kept = redactUrls(inner);
+  return kept === inner ? value : encodeURIComponent(kept);
+}
+function redactUrls(text) {
+  const param = WHOLE.test(text) ? PARAM_WHOLE : PARAM;
+  return text.replace(
+    URLS,
+    (url) => url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1").replace(param, (_whole, lead, name, value) => `${lead}${name}=${redactValue(name, value)}`)
+  );
+}
+function withoutSignature(url) {
+  return url.replace(PARAM_WHOLE, (whole2, lead, name) => SIGNING.test(decoded(name)) ? `${lead}${name}=` : whole2);
+}
+var URLS, WHOLE, PARAM, PARAM_WHOLE, SECRET, NUMBERED, decoded, SIGNING;
+var init_redact = __esm({
+  "src/redact.ts"() {
+    "use strict";
+    URLS = /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s"'<>`\\]+/gi;
+    WHOLE = /^[a-z][a-z0-9+.-]{0,30}:\/\/\S+$/i;
+    PARAM = /([?&#;])([^=&#;?\s]+)=([^&#;\s)\]]+)/g;
+    PARAM_WHOLE = /([?&#;])([^=&#;?\s]+)=([^&#;\s]+)/g;
+    SECRET = /^x-(?:amz|goog|ms|oss|cos)-|(?:^|[-_.])(?:sig|sign|signature|hmac|token|auth|authorization|key|secret|password|passwd|pwd|pass|jwt|session|sid|credentials?|policy|ticket|hdn\w*)(?:$|[-_.])|(?:token|secret|signature|password|apikey|accesskey|keyid|sessionid|authkey)$/i;
+    NUMBERED = /^(?:key|session|sid|ticket)$/i;
+    decoded = (s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s;
+      }
+    };
+    SIGNING = /^(?:x-(?:amz|goog|ms|oss|cos)-.+|sig|signature|hmac|policy|expires|key-pair-id|awsaccesskeyid|googleaccessid|hdn\w*)$/i;
   }
 });
 
@@ -2930,7 +2986,7 @@ function videoRunKey(site, id, pageUrl) {
   if (site === "youtube" && VIDEO_ID.test(id)) return id;
   const key = safeKey(site, id);
   const altered = key !== `${site}-${id}`;
-  return site === "web" || altered ? `${key.slice(0, 110)}-${shortHash(pageUrl ?? id)}` : key;
+  return site === "web" || altered ? `${key.slice(0, 110)}-${shortHash(pageUrl ? withoutSignature(pageUrl) : id)}` : key;
 }
 function videoUrlAt(webpageUrl, seconds3) {
   const t = Math.max(0, Math.floor(seconds3));
@@ -2948,6 +3004,7 @@ var VIDEO_ID, YOUTUBE_HOSTS, onHost, HOSTS, safeKey, shortHash;
 var init_url2 = __esm({
   "src/video/url.ts"() {
     "use strict";
+    init_redact();
     init_url();
     VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
     YOUTUBE_HOSTS = ["youtube.com", "youtube-nocookie.com"];
@@ -3079,10 +3136,15 @@ function shAsync(cmd, args, opts = {}) {
     };
     let child;
     try {
-      child = spawn3(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn3(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: [opts.input === void 0 ? "ignore" : "pipe", "pipe", "pipe"] });
     } catch (e) {
       done({ ok: false, status: 1, stdout: "", stderr: e.message });
       return;
+    }
+    if (opts.input !== void 0) {
+      child.stdin?.on("error", () => {
+      });
+      child.stdin?.end(opts.input);
     }
     let stdout = "";
     let stderr = "";
@@ -3137,8 +3199,15 @@ function ytdlpExtraArgs() {
 function runYtdlp(args, opts = {}) {
   if (cacheMode().offline) return Promise.resolve({ ok: false, status: 1, stdout: "", stderr: YTDLP_OFFLINE });
   const strict = opts.knownOnly ? ["--use-extractors", "default,-generic"] : [];
-  const argv = [...strict, ...args, ...ytdlpExtraArgs(), ...opts.url ? ["--", opts.url] : []];
-  return (opts.run ?? defaultVideoRunner)("yt-dlp", argv, { timeoutMs: opts.timeoutMs ?? PROBE_TIMEOUT_MS, signal: opts.signal });
+  const { url } = opts;
+  const secret = url !== void 0 && redactUrls(url) !== url;
+  const argv = [...strict, ...args, ...ytdlpExtraArgs(), ...secret ? ["--batch-file", "-"] : url ? ["--", url] : []];
+  return (opts.run ?? defaultVideoRunner)("yt-dlp", argv, {
+    timeoutMs: opts.timeoutMs ?? PROBE_TIMEOUT_MS,
+    signal: opts.signal,
+    ...secret ? { input: `${url}
+` } : {}
+  });
 }
 function siteOf(extractor) {
   const e = extractor.toLowerCase().split(":")[0].replace(/[^a-z0-9]/g, "");
@@ -3170,7 +3239,8 @@ function videoMetaFromInfo(info, sourceUrl) {
   const id = str(info.id);
   if (!id) return void 0;
   const site = siteOf(str(info.extractor_key) ?? str(info.extractor) ?? "youtube");
-  const webpageUrl = httpUrl(str(info.webpage_url)) ?? httpUrl(str(info.original_url)) ?? httpUrl(sourceUrl) ?? `https://www.youtube.com/watch?v=${id}`;
+  const page = httpUrl(str(info.webpage_url)) ?? httpUrl(str(info.original_url)) ?? httpUrl(sourceUrl) ?? `https://www.youtube.com/watch?v=${id}`;
+  const webpageUrl = redactUrls(page);
   const date = str(info.upload_date);
   const tracks = (v) => v && typeof v === "object" ? Object.keys(v).filter((k) => k !== "live_chat") : [];
   const { typed, machine } = splitMachineTracks(site, tracks(info.subtitles));
@@ -3183,7 +3253,7 @@ function videoMetaFromInfo(info, sourceUrl) {
   return {
     id,
     site,
-    key: videoRunKey(site, id, webpageUrl),
+    key: videoRunKey(site, id, page),
     title: str(info.title) ?? id,
     channel: str(info.channel) ?? str(info.uploader),
     uploadDate: date && /^\d{8}$/.test(date) ? `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}` : void 0,
@@ -3193,6 +3263,7 @@ function videoMetaFromInfo(info, sourceUrl) {
     subtitles: typed,
     autoCaptions: [...tracks(info.automatic_captions), ...machine],
     webpageUrl,
+    ...webpageUrl !== page ? { signed: true } : {},
     ...info.live_status === "is_live" || info.is_live === true ? { live: "live" } : {},
     ...info.live_status === "is_upcoming" ? { live: "upcoming" } : {}
   };
@@ -3233,8 +3304,8 @@ function classifyYtdlpError(stderr, site) {
     return `age-restricted video \u2014 it needs a signed-in session: ${envName("YTDLP_ARGS")}="--cookies-from-browser firefox"`;
   }
   if (/not a bot|sign in to confirm|po[ _-]?token|HTTP Error 403/i.test(s)) {
-    const said = /(?:ERROR|WARNING): \[([\w:+-]+)\]/.exec(s)?.[1];
-    const who = said ? siteOf(said) : site ?? "youtube";
+    const said2 = /(?:ERROR|WARNING): \[([\w:+-]+)\]/.exec(s)?.[1];
+    const who = said2 ? siteOf(said2) : site ?? "youtube";
     return `${SITE_NAMES[who] ?? "the site"} refused yt-dlp \u2014 ${unblock}`;
   }
   if (/has been removed|account .*terminated|no longer available|copyright claim/i.test(s)) return "video removed";
@@ -3243,7 +3314,8 @@ function classifyYtdlpError(stderr, site) {
   if (/DRM protected/i.test(s)) return "the site serves this video under DRM: its picture and sound cannot be downloaded (subtitles still can)";
   if (/unsupported url|no video (?:formats|could be found)|no media found|there's no video/i.test(s)) return "no video at this URL (yt-dlp found none)";
   const line = s.split("\n").map((l) => l.trim()).find((l) => l.startsWith("ERROR:"));
-  return `yt-dlp failed: ${(line ?? s.trim().split("\n")[0] ?? "").replace(/^ERROR:\s*/, "").slice(0, 200) || "no output"}`;
+  const said = redactUrls(line ?? s.trim().split("\n")[0] ?? "");
+  return `yt-dlp failed: ${said.replace(/^ERROR:\s*/, "").slice(0, 200) || "no output"}`;
 }
 async function withTempDir(label, fn) {
   const dir = mkdtempSync2(join3(tmpdir3(), `${brand().name}-${label}-`));
@@ -3315,6 +3387,7 @@ var init_ytdlp = __esm({
     init_brand();
     init_cache_mode();
     init_exec2();
+    init_redact();
     init_url2();
     defaultVideoRunner = (cmd, args, opts) => shAsync(cmd, args, opts);
     PROBE_TIMEOUT_MS = 12e4;
@@ -3470,6 +3543,9 @@ function resetWhisperBudget() {
 function whisperBudgetLeft() {
   return Math.max(0, envInt("WHISPER_MAX", DEFAULT_MAX) - spent2);
 }
+function whisperOff() {
+  return envInt("WHISPER_MAX", DEFAULT_MAX) === 0 ? `whisper is switched off (${envName("WHISPER_MAX")}=0)` : void 0;
+}
 function whisperModel() {
   return env("WHISPER_MODEL") ?? DEFAULT_MODEL;
 }
@@ -3615,6 +3691,8 @@ async function subtitleRung(auto, meta, info, opts, deps) {
   return { segments: mergeSegments(parseVtt(got.vtt, { rolling }), chapterStarts(meta)), track: track2 };
 }
 async function whisperRung(meta, info, opts, deps) {
+  const off = whisperOff();
+  if (off) return { failure: off };
   const missing = ["uvx", "ffmpeg"].filter((c) => !deps.have(c));
   if (missing.length) return { failure: "whisper needs uvx and ffmpeg", unavailable: true };
   if (whisperBudgetLeft() <= 0) return { failure: `this run's whisper budget is spent (raise ${envName("WHISPER_MAX")})` };
@@ -3632,10 +3710,10 @@ async function transcribeVideo(url, opts = {}) {
     reason: reason2
   });
   const source2 = videoSource(url, { anySite: !opts.knownHostsOnly });
-  if (!source2) return none(`not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${url}`);
+  if (!source2) return none(`not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}`);
   const deps = videoDeps(opts.deps);
   const rungs = enabledTranscribers(opts.engines);
-  if (!rungs.length) return none(`every transcript rung is switched off (${envName("VIDEO_ENGINES")})`);
+  if (!rungs.length) return none(everyRungOff());
   const probe = opts.probed ?? await probeVideo(source2.url, deps.run, opts.signal, opts.knownHostsOnly);
   if ("error" in probe) return none(probe.error);
   const { meta, info } = probe;
@@ -3676,13 +3754,14 @@ async function transcribeVideo(url, opts = {}) {
   else reason = [...new Set([gateReason, ...failures].filter(Boolean))].join("; ");
   return none(reason || "no transcript", meta);
 }
-var VIDEO_TRANSCRIBERS, processDeps, dead3, MIN_WORDS_PER_MINUTE, base, chapterStarts, plain;
+var VIDEO_TRANSCRIBERS, processDeps, dead3, everyRungOff, MIN_WORDS_PER_MINUTE, base, chapterStarts, plain;
 var init_ladder3 = __esm({
   "src/video/ladder.ts"() {
     "use strict";
     init_brand();
     init_exec2();
     init_ladder();
+    init_redact();
     init_url2();
     init_vtt();
     init_whisper();
@@ -3690,6 +3769,7 @@ var init_ladder3 = __esm({
     VIDEO_TRANSCRIBERS = ["manual-subs", "auto-subs", "whisper"];
     processDeps = {};
     dead3 = /* @__PURE__ */ new Map();
+    everyRungOff = () => `every transcript rung is switched off (${envName("VIDEO_ENGINES")})`;
     MIN_WORDS_PER_MINUTE = 5;
     base = (tag) => tag.toLowerCase().split(/[-_]/)[0];
     chapterStarts = (meta) => meta.chapters.map((c) => c.start);
@@ -3766,7 +3846,7 @@ var init_markdown = __esm({
 });
 
 // src/no-write.ts
-import { mkdirSync, renameSync, unlinkSync, writeFileSync as writeFileSync4 } from "fs";
+import { lstatSync, mkdirSync, readFileSync as readFileSync5, renameSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync4 } from "fs";
 function setNoWrite(on) {
   flagged = on;
 }
@@ -3800,6 +3880,21 @@ function writeFileAtomic(path, content, mode2) {
     throw e;
   }
 }
+function allOrNothing(paths, write) {
+  const before = paths.map((path) => {
+    const was = lstatSync(path, { throwIfNoEntry: false });
+    return { path, there: was !== void 0, content: was?.isFile() ? readFileSync5(path) : void 0 };
+  });
+  try {
+    write();
+  } catch (e) {
+    for (const f of before) {
+      if (f.content !== void 0) writeFileAtomic(f.path, f.content);
+      else if (!f.there) rmSync3(f.path, { force: true });
+    }
+    throw e;
+  }
+}
 function takeArtifacts() {
   return collected.splice(0, collected.length);
 }
@@ -3819,7 +3914,7 @@ var init_no_write = __esm({
 });
 
 // src/private-dir.ts
-import { chmodSync, lstatSync, mkdirSync as mkdirSync2 } from "fs";
+import { chmodSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2 } from "fs";
 import { dirname } from "path";
 function openPrivateTmpDir(dir, create) {
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
@@ -3830,7 +3925,7 @@ function openPrivateTmpDir(dir, create) {
     if (create) mkdirPrivate(p);
     let st;
     try {
-      st = lstatSync(p);
+      st = lstatSync2(p);
     } catch (e) {
       if (e.code === "ENOENT") return {};
       return { refused: `${p} cannot be inspected (${e.message})` };
@@ -5040,7 +5135,7 @@ var init_rank = __esm({
 });
 
 // src/video/run.ts
-import { existsSync as existsSync3, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync } from "fs";
+import { existsSync as existsSync3, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync } from "fs";
 import { join as join5, resolve } from "path";
 function videoRoot(out) {
   const named2 = (out?.trim() ? out : void 0) ?? env("VIDEO_DIR");
@@ -5059,11 +5154,41 @@ function readVideoRun(dir) {
   const meta = readJson(join5(dir, "meta.json"));
   const segments = readJson(join5(dir, "segments.json"));
   if (!meta?.id || !Array.isArray(segments)) return void 0;
-  return { meta, segments };
+  const webpageUrl = redactUrls(String(meta.webpageUrl ?? ""));
+  return { meta: webpageUrl && webpageUrl !== meta.webpageUrl ? { ...meta, webpageUrl, signed: true } : meta, segments };
+}
+function writeRun(dir, segments, markdown, meta) {
+  ensureDir(dir);
+  const [segmentsPath, transcriptPath, metaPath] = ["segments.json", "TRANSCRIPT.md", "meta.json"].map((f) => join5(dir, f));
+  allOrNothing([segmentsPath, transcriptPath, metaPath], () => {
+    writeArtifact(segmentsPath, `${JSON.stringify(segments, null, 1)}
+`);
+    writeArtifact(transcriptPath, markdown);
+    writeArtifact(metaPath, `${JSON.stringify(meta, null, 2)}
+`);
+  });
+}
+function withOlderRun(r, dir) {
+  if (r.ok || !dir) return r;
+  const run = readVideoRun(dir);
+  const transcript = join5(dir, "TRANSCRIPT.md");
+  if (!run || !existsSync3(transcript)) return r;
+  return {
+    ...r,
+    reason: `${r.reason} \u2014 the refresh failed; what is kept is the older copy, read on ${readOn(run.meta)}`,
+    older: { dir, transcript, meta: run.meta, segments: run.segments.length }
+  };
 }
 async function fetchVideoRun(url, root, opts = {}) {
+  const r = await readRun(url, root, opts);
+  if (r.ok || !opts.refresh) return r;
+  if (r.id) return withOlderRun(r, join5(root, r.id));
+  const page = videoSource(url, { anySite: true })?.url;
+  return withOlderRun(r, page && listVideoRuns(root).find((run) => run.meta.webpageUrl === redactUrls(page))?.dir);
+}
+async function readRun(url, root, opts = {}) {
   const source2 = videoSource(url, { anySite: !opts.knownHostsOnly });
-  if (!source2) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${url}` };
+  if (!source2) return { ok: false, reason: `not a video URL${opts.knownHostsOnly ? " on a known video host" : ""}: ${redactUrls(url)}` };
   const kept = (key) => {
     const dir2 = join5(root, key);
     const run = opts.refresh ? void 0 : readVideoRun(dir2);
@@ -5098,12 +5223,7 @@ async function fetchVideoRun(url, root, opts = {}) {
   const done = { ok: true, id, dir, transcript: transcriptPath, reused: false, meta, segments: t.segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    ensureDir(dir);
-    writeArtifact(join5(dir, "segments.json"), `${JSON.stringify(t.segments, null, 1)}
-`);
-    writeArtifact(transcriptPath, markdown);
-    writeArtifact(join5(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}
-`);
+    writeRun(dir, t.segments, markdown, meta);
   } catch (e) {
     return { ok: false, id, reason: `cannot write the run in ${dir}: ${e.message}` };
   }
@@ -5152,12 +5272,24 @@ function corpusLabels(dir) {
   for (const v of c?.videos ?? []) if (typeof v.id === "string" && typeof v.label === "string") out.set(v.id, v.label);
   return out;
 }
+function unreadInCorpus(dir) {
+  const c = readJson(join5(dir, "corpus.json"));
+  const out = /* @__PURE__ */ new Map();
+  for (const v of Array.isArray(c?.videos) ? c.videos : []) {
+    if (typeof v?.id !== "string" || typeof v.reason !== "string") continue;
+    const readAt = Date.parse(String(readJson(join5(dir, v.id, "meta.json"))?.fetchedAt));
+    if (!(readAt > Date.parse(String(c.createdAt)))) out.set(v.id, v.reason);
+  }
+  return out;
+}
 function searchVideoRuns(dir, query, opts = {}) {
   const labels = opts.labels ?? corpusLabels(dir);
   const docs = [];
+  const unread = unreadInCorpus(dir);
   for (const run of listVideoRuns(dir)) {
     const { meta } = run;
     const key = meta.key ?? meta.id;
+    if (unread.has(key)) continue;
     for (const parts of passageGroups(
       run.segments,
       (meta.chapters ?? []).map((c) => c.start).sort((a, b) => a - b)
@@ -5191,13 +5323,14 @@ function searchVideoRuns(dir, query, opts = {}) {
     };
   });
 }
-var baseLang2, readJson, PASSAGE_S, chapterAt;
+var baseLang2, readJson, readOn, PASSAGE_S, chapterAt;
 var init_run = __esm({
   "src/video/run.ts"() {
     "use strict";
     init_brand();
     init_no_write();
     init_private_dir();
+    init_redact();
     init_rank();
     init_ladder3();
     init_markdown();
@@ -5206,11 +5339,12 @@ var init_run = __esm({
     baseLang2 = (tag) => tag.toLowerCase().replace(/-orig$/, "").split(/[-_]/)[0];
     readJson = (path) => {
       try {
-        return JSON.parse(readFileSync5(path, "utf8"));
+        return JSON.parse(readFileSync6(path, "utf8"));
       } catch {
         return void 0;
       }
     };
+    readOn = (meta) => typeof meta.fetchedAt === "string" ? meta.fetchedAt.slice(0, 10) : "a day it does not say";
     PASSAGE_S = 45;
     chapterAt = (chapters, t) => [...chapters].sort((a, b) => b.start - a.start).find((c) => c.start <= t + 0.5)?.title;
   }
@@ -5311,8 +5445,8 @@ var init_dhash = __esm({
 
 // src/video/frames.ts
 import { randomUUID } from "crypto";
-import { copyFileSync, cpSync, existsSync as existsSync4, mkdirSync as mkdirSync3, readdirSync as readdirSync4, readFileSync as readFileSync6, renameSync as renameSync2, rmSync as rmSync3 } from "fs";
-import { join as join6, resolve as resolve2 } from "path";
+import { constants, copyFileSync, existsSync as existsSync4, lstatSync as lstatSync3, mkdirSync as mkdirSync3, readdirSync as readdirSync4, readFileSync as readFileSync7, renameSync as renameSync2, rmSync as rmSync4 } from "fs";
+import { basename, join as join6, resolve as resolve2 } from "path";
 function parseShowinfo(stderr) {
   const out = [];
   for (const m of stderr.matchAll(/\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:(-?[\d.]+)/g)) out[Number(m[1])] = Number(m[2]);
@@ -5337,17 +5471,79 @@ function capFrames(frames, max) {
   }
   return kept;
 }
+function earlierFrames(runDir) {
+  let listed;
+  try {
+    listed = JSON.parse(readFileSync7(join6(runDir, "frames.json"), "utf8"));
+  } catch {
+    return [];
+  }
+  const files = (Array.isArray(listed) ? listed : []).map((f) => f?.file);
+  return [...new Set(files)].filter((f) => typeof f === "string" && FRAME_FILE.test(f) && lstat(join6(runDir, f))?.isFile() === true);
+}
+function framesRefused(runDir) {
+  const path = join6(runDir, "frames");
+  const at = lstat(path);
+  return at && !at.isDirectory() ? `${path} is ${at.isSymbolicLink() ? "a link" : "not a directory"}: move it away first` : void 0;
+}
+function replaceFrames(runDir, staged, files, describe2) {
+  const framesDir = join6(runDir, "frames");
+  const refused = framesRefused(runDir);
+  if (refused) throw new Error(refused);
+  const existed = existsSync4(framesDir);
+  const earlier = earlierFrames(runDir);
+  const taken = files.find((f) => lstat(join6(runDir, f)) && !earlier.includes(f));
+  if (taken) throw new Error(`${join6(runDir, taken)} is already there, and no extraction listed it: move it away first`);
+  const own = `${framesDir}.${process.pid}.${randomUUID()}`;
+  const incoming = `${own}.new`;
+  const aside = `${own}.old`;
+  const placed = [];
+  const moved = [];
+  let keepAside = false;
+  try {
+    mkdirSync3(incoming);
+    for (const f of files) copyFileSync(join6(staged, basename(f)), join6(incoming, basename(f)), constants.COPYFILE_EXCL);
+    mkdirSync3(aside);
+    mkdirSync3(framesDir, { recursive: true });
+    for (const f of earlier) {
+      renameSync2(join6(runDir, f), join6(aside, basename(f)));
+      moved.push(f);
+    }
+    for (const f of files) {
+      renameSync2(join6(incoming, basename(f)), join6(runDir, f));
+      placed.push(f);
+    }
+    allOrNothing([join6(runDir, "frames.json"), join6(runDir, "FRAMES.md")], describe2);
+  } catch (e) {
+    keepAside = true;
+    try {
+      for (const f of placed) rmSync4(join6(runDir, f), { force: true });
+      for (const f of moved) renameSync2(join6(aside, basename(f)), join6(runDir, f));
+      if (!existed) rmSync4(framesDir, { recursive: true, force: true });
+      keepAside = false;
+    } catch {
+      throw new Error(`${e.message}; the earlier frames are in ${aside}`);
+    }
+    throw e;
+  } finally {
+    rmSync4(incoming, { recursive: true, force: true });
+    if (!keepAside) rmSync4(aside, { recursive: true, force: true });
+  }
+}
 async function extractFrames(runDir, opts = {}) {
   if (isNoWrite()) return { ok: false, reason: "frames are image files, and nothing may be written (NO_WRITE)" };
   const run = readVideoRun(runDir);
   if (!run) return { ok: false, reason: `no video run in ${runDir} \u2014 fetch the video first` };
   const deps = videoDeps(opts.deps);
   if (!deps.have("ffmpeg")) return { ok: false, reason: "frames need ffmpeg" };
+  const refused = framesRefused(runDir);
+  if (refused) return { ok: false, reason: `cannot write the frames in ${runDir}: ${refused}` };
   const effort = opts.effort ?? "med";
   const { meta, segments } = run;
   const local2 = opts.file === void 0 ? void 0 : resolve2(opts.file);
   if (local2 !== void 0 && !existsSync4(local2)) return { ok: false, reason: `no video file at ${local2}` };
   const source2 = local2 === void 0 ? videoSource(opts.url ?? meta.webpageUrl, { anySite: !opts.knownHostsOnly }) : void 0;
+  if (local2 === void 0 && opts.url === void 0 && meta.signed) return { ok: false, reason: "the run was read from a signed link: pass the URL again" };
   if (local2 === void 0 && !source2) return { ok: false, reason: `the run in ${runDir} names no page this may download the video from` };
   const duration = meta.duration ?? 0;
   const download = async (tmp) => {
@@ -5407,7 +5603,7 @@ async function extractFrames(runDir, opts = {}) {
     candidates2.forEach((c, i) => copyFileSync(c.path, join6(candDir, `${String(i + 1).padStart(4, "0")}.jpg`)));
     const raw = join6(tmp, "hash.raw");
     await ffmpeg(["-loglevel", "error", "-i", join6(candDir, "%04d.jpg"), "-vf", "scale=9:8,format=gray", "-f", "rawvideo", "-y", raw]);
-    const hashes = existsSync4(raw) ? dhashStream(readFileSync6(raw)) : [];
+    const hashes = existsSync4(raw) ? dhashStream(readFileSync7(raw)) : [];
     const kept = [];
     for (const [i, c] of candidates2.entries()) {
       const hash = hashes.length === candidates2.length ? hashes[i] : void 0;
@@ -5427,23 +5623,26 @@ async function extractFrames(runDir, opts = {}) {
     const sceneNote = scenes.ok ? "" : `; scene detection failed (${lastLine2(scenes.stderr)})`;
     const note = `${plural(frames.length, "frame")} (effort ${effort}: at most ${FRAME_EFFORT[effort]}) from ${plural(candidates2.length, "candidate")} \u2014 scene changes above ${SCENE_THRESHOLD}, one per chapter start, ${plural(dropped, "near-duplicate")} dropped${sceneNote}`;
     const framesDir = join6(runDir, "frames");
-    const incoming = `${framesDir}.${process.pid}.${randomUUID()}.new`;
+    const markdown = join6(runDir, "FRAMES.md");
     try {
-      cpSync(staged, incoming, { recursive: true });
-      rmSync3(framesDir, { recursive: true, force: true });
-      renameSync2(incoming, framesDir);
-      writeArtifact(join6(runDir, "frames.json"), `${JSON.stringify(frames, null, 2)}
+      replaceFrames(
+        runDir,
+        staged,
+        placed.map((p) => p.file),
+        () => {
+          writeArtifact(join6(runDir, "frames.json"), `${JSON.stringify(frames, null, 2)}
 `);
-      const markdown = writeArtifact(join6(runDir, "FRAMES.md"), framesMarkdown(meta, frames, note));
+          writeArtifact(markdown, framesMarkdown(meta, frames, note));
+        }
+      );
       return { ok: true, dir: framesDir, markdown, frames, candidates: candidates2.length, duplicates: dropped, effort, note };
     } catch (e) {
-      rmSync3(incoming, { recursive: true, force: true });
       return { ok: false, reason: `cannot write the frames in ${runDir}: ${e.message}` };
     }
   };
   return withRunLock(`frames:${resolve2(runDir)}`, () => withTempDir("frames", extract));
 }
-var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp;
+var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp, FRAME_FILE, lstat;
 var init_frames = __esm({
   "src/video/frames.ts"() {
     "use strict";
@@ -5465,13 +5664,15 @@ var init_frames = __esm({
     JPEG_FILTER = "scale='min(1280,iw)':-2:out_range=full,format=yuvj420p";
     plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
     fileStamp = (t) => formatStamp(t).replace(/:/g, "-");
+    FRAME_FILE = /^frames\/\d{4,}_(?:\d+-)?\d{2}-\d{2}\.jpg$/;
+    lstat = (path) => lstatSync3(path, { throwIfNoEntry: false });
   }
 });
 
 // src/video/local.ts
 import { createHash } from "crypto";
-import { existsSync as existsSync5, readdirSync as readdirSync5, readFileSync as readFileSync7, statSync as statSync2 } from "fs";
-import { basename, dirname as dirname2, extname, join as join7, resolve as resolve3 } from "path";
+import { existsSync as existsSync5, readdirSync as readdirSync5, readFileSync as readFileSync8, statSync as statSync2 } from "fs";
+import { basename as basename2, dirname as dirname2, extname, join as join7, resolve as resolve3 } from "path";
 import { pathToFileURL } from "url";
 function isLocalVideo(target) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return false;
@@ -5482,7 +5683,7 @@ function isLocalVideo(target) {
   }
 }
 function localIdentity(path) {
-  const stem = basename(path, extname(path));
+  const stem = basename2(path, extname(path));
   const m = /^(.*?)\s*\[([A-Za-z0-9_-]{11})\]$/.exec(stem);
   if (m) return { key: m[2], title: m[1].trim() || m[2], youtubeId: m[2] };
   const slug = stem.normalize("NFKD").replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 80) || "video";
@@ -5508,14 +5709,20 @@ async function ffprobe(path, run, signal) {
   }
 }
 function sidecarSubtitle(path, lang) {
-  const stem = basename(path, extname(path));
+  const stem = basename2(path, extname(path));
   let names;
   try {
     names = readdirSync5(dirname2(path));
   } catch {
     return void 0;
   }
-  const subs = names.filter((n) => n.startsWith(`${stem}.`) && /\.(?:vtt|srt)$/i.test(n)).sort((a, b) => Number(a.toLowerCase().endsWith(".srt")) - Number(b.toLowerCase().endsWith(".srt")) || (a < b ? -1 : a > b ? 1 : 0)).map((n) => ({ file: join7(dirname2(path), n), track: n.slice(stem.length + 1, -4) || void 0 }));
+  const longer = names.filter((n) => n.startsWith(`${stem}.`) && VIDEO_FILE.test(n)).map((n) => basename2(n, extname(n)));
+  const own = (sub) => {
+    if (!sub.startsWith(`${stem}.`) || !/\.(?:vtt|srt)$/i.test(sub)) return false;
+    const tag = sub.slice(stem.length + 1, -4);
+    return (tag === "" || SUBTITLE_TAG.test(tag)) && !longer.some((v) => v !== stem && sub.startsWith(`${v}.`));
+  };
+  const subs = names.filter(own).sort((a, b) => Number(a.toLowerCase().endsWith(".srt")) - Number(b.toLowerCase().endsWith(".srt")) || (a < b ? -1 : a > b ? 1 : 0)).map((n) => ({ file: join7(dirname2(path), n), track: n.slice(stem.length + 1, -4) || void 0 }));
   if (!lang) return subs[0];
   return subs.find((s) => s.track !== void 0 && base2(s.track) === base2(lang));
 }
@@ -5556,10 +5763,14 @@ async function whisperFile(path, duration, lang, run, signal) {
     if (w.status === 124) return timedOut;
     const out = join7(dir, "speech.json");
     if (!w.ok || !existsSync5(out)) return { failed: `whisper: ${lastLine(w.stderr) || "failed"}` };
-    return { segments: whisperSegments(readFileSync7(out, "utf8")) };
+    return { segments: whisperSegments(readFileSync8(out, "utf8")) };
   });
 }
 async function fetchLocalRun(file, root, opts = {}) {
+  const r = await readLocalRun(file, root, opts);
+  return !r.ok && r.id && opts.refresh ? withOlderRun(r, join7(root, r.id)) : r;
+}
+async function readLocalRun(file, root, opts) {
   const path = resolve3(file);
   const { key, title, youtubeId } = localIdentity(path);
   if (!isLocalVideo(path)) return { ok: false, id: key, reason: `no video file at ${path}` };
@@ -5570,6 +5781,14 @@ async function fetchLocalRun(file, root, opts = {}) {
     const kept = readVideoRun(dir);
     if (kept && existsSync5(transcriptPath) && servesLang(kept.meta, opts.lang))
       return { ok: true, id: key, dir, transcript: transcriptPath, reused: true, meta: kept.meta, segments: kept.segments.length };
+  }
+  const rungs = enabledTranscribers();
+  if (!rungs.length) return { ok: false, id: key, reason: everyRungOff() };
+  const sub = rungs.includes("manual-subs") ? sidecarSubtitle(path, opts.lang) : void 0;
+  if (!sub) {
+    const off = rungs.includes("whisper") ? whisperOff() : `whisper is switched off (${envName("VIDEO_ENGINES")})`;
+    const looked = rungs.includes("manual-subs") ? `no ${opts.lang ? `${opts.lang} ` : ""}subtitle file beside the video, and ` : "";
+    if (off) return { ok: false, id: key, reason: `${looked}${off}` };
   }
   const probed3 = await ffprobe(path, run, opts.signal);
   if ("error" in probed3) return { ok: false, id: key, reason: probed3.error };
@@ -5589,9 +5808,8 @@ async function fetchLocalRun(file, root, opts = {}) {
   let segments;
   let via;
   let track2;
-  const sub = sidecarSubtitle(path, opts.lang);
   if (sub) {
-    segments = mergeSegments(parseVtt(readFileSync7(sub.file, "utf8")), starts);
+    segments = mergeSegments(parseVtt(readFileSync8(sub.file, "utf8")), starts);
     via = "manual-subs";
     track2 = sub.track;
   } else {
@@ -5615,12 +5833,7 @@ async function fetchLocalRun(file, root, opts = {}) {
   const done = { ok: true, id: key, dir, transcript: transcriptPath, reused: false, meta: runMeta, segments: segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    ensureDir(dir);
-    writeArtifact(join7(dir, "segments.json"), `${JSON.stringify(segments, null, 1)}
-`);
-    writeArtifact(transcriptPath, markdown);
-    writeArtifact(join7(dir, "meta.json"), `${JSON.stringify(runMeta, null, 2)}
-`);
+    writeRun(dir, segments, markdown, runMeta);
   } catch (e) {
     return { ok: false, id: key, reason: `cannot write the run in ${dir}: ${e.message}` };
   }
@@ -5633,7 +5846,7 @@ function localFileOf(runDir) {
 function extractLocalFrames(runDir, file, opts = {}) {
   return extractFrames(runDir, { ...opts, file });
 }
-var lastLine, base2;
+var lastLine, base2, SUBTITLE_TAG, VIDEO_FILE;
 var init_local = __esm({
   "src/video/local.ts"() {
     "use strict";
@@ -5648,6 +5861,8 @@ var init_local = __esm({
     init_ytdlp();
     lastLine = (stderr) => stderr.trim().split("\n").pop() ?? "";
     base2 = (tag) => tag.toLowerCase().split(/[-_]/)[0];
+    SUBTITLE_TAG = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*(?:\.(?:forced|sdh|cc))?$/i;
+    VIDEO_FILE = /\.(?:mp4|m4v|mkv|webm|mov|avi|wmv|flv|ts|mts|m2ts|mpe?g|ogv|3gp|mp3|m4a|ogg|opus|wav|flac|aac)$/i;
   }
 });
 
@@ -5694,7 +5909,7 @@ function listingUrl(url) {
 async function listVideos(url, opts = {}) {
   const u = /^https?:\/\//i.test(url) ? url : void 0;
   if (!u || !youtubeListKind(url) && (opts.knownHostsOnly || knownVideo(url)))
-    return { error: `not a playlist or channel URL${opts.knownHostsOnly ? " on YouTube" : ""}: ${url}` };
+    return { error: `not a playlist or channel URL${opts.knownHostsOnly ? " on YouTube" : ""}: ${redactUrls(url)}` };
   const limit = Math.max(1, Math.trunc(opts.limit ?? DEFAULT_LIMIT));
   const r = await runYtdlp(["--flat-playlist", "-J", "--playlist-end", String(limit), "--no-warnings"], {
     run: videoDeps(opts.deps).run,
@@ -5759,10 +5974,10 @@ async function fetchVideoCorpus(url, root, opts = {}) {
   if (isNoWrite()) return { ok: false, reason: "a corpus is kept on disk, and nothing may be written (NO_WRITE)" };
   const listed = await listVideos(url, { limit: opts.limit, deps: opts.deps, signal: opts.signal, knownHostsOnly: opts.knownHostsOnly });
   if ("error" in listed) return { ok: false, reason: listed.error };
-  if (!listed.videos.length) return { ok: false, reason: `no videos listed at ${url}` };
+  if (!listed.videos.length) return { ok: false, reason: `no videos listed at ${redactUrls(url)}` };
   let done = 0;
   const videos = await mapLimit(listed.videos, CORPUS_CONCURRENCY, async (v, i) => {
-    const r = await fetchVideoRun(v.url, root, { ...opts });
+    const r = await readRun(v.url, root, { ...opts });
     opts.onVideo?.(++done, listed.videos.length, r.ok ? r.meta.title : v.title);
     const base3 = {
       label: `V${i + 1}`,
@@ -5772,7 +5987,7 @@ async function fetchVideoCorpus(url, root, opts = {}) {
     };
     return r.ok ? { ...base3, ...r.meta.duration !== void 0 ? { duration: r.meta.duration } : {}, via: r.meta.via, dir: r.dir, reused: r.reused } : { ...base3, reason: r.reason };
   });
-  const corpus = { source: url, ...listed.title ? { title: listed.title } : {}, createdAt: (/* @__PURE__ */ new Date()).toISOString(), videos };
+  const corpus = { source: redactUrls(url), ...listed.title ? { title: listed.title } : {}, createdAt: (/* @__PURE__ */ new Date()).toISOString(), videos };
   let path;
   try {
     ensureDir(root);
@@ -5782,7 +5997,10 @@ async function fetchVideoCorpus(url, root, opts = {}) {
   } catch (e) {
     return { ok: false, reason: `cannot write the corpus in ${root}: ${e.message}` };
   }
-  return { ok: true, dir: root, corpus: path, videos, ...listed.title ? { title: listed.title } : {} };
+  const written = { dir: root, corpus: path, videos, ...listed.title ? { title: listed.title } : {} };
+  const unread = videos.filter((v) => !v.dir).length;
+  if (unread === videos.length) return { ok: false, reason: "none of the listed videos had a transcript", ...written };
+  return { ok: true, ...written, unread };
 }
 var LIST_TIMEOUT_MS, DEFAULT_LIMIT, CORPUS_CONCURRENCY;
 var init_list = __esm({
@@ -5790,6 +6008,7 @@ var init_list = __esm({
     "use strict";
     init_no_write();
     init_pool();
+    init_redact();
     init_ladder3();
     init_markdown();
     init_run();
@@ -5819,7 +6038,7 @@ var init_video = __esm({
 });
 
 // src/cli-kit.ts
-import { basename as basename2 } from "path";
+import { basename as basename3 } from "path";
 function parseArgs(argv, spec) {
   const commands = new Set(spec.commands);
   const valueFlags = new Set(spec.valueFlags);
@@ -5948,7 +6167,7 @@ function pipedEnum(line, flag) {
 }
 function isInvokedDirectly(argv1 = process.argv[1], cli = brand().cli) {
   if (!argv1) return false;
-  return basename2(argv1).replace(/\.(mjs|cjs|js)$/, "") === cli;
+  return basename3(argv1).replace(/\.(mjs|cjs|js)$/, "") === cli;
 }
 var EXIT_OK, EXIT_FAILURE, EXIT_USAGE, EXIT_HUMAN, UsageError;
 var init_cli_kit = __esm({
@@ -6788,13 +7007,13 @@ var init_ask = __esm({
 });
 
 // src/browser/detect.ts
-import { accessSync, constants, statSync as statSync3 } from "fs";
+import { accessSync, constants as constants2, statSync as statSync3 } from "fs";
 import { homedir } from "os";
 import { posix, win32 } from "path";
 function isLaunchable(path) {
   try {
     if (!statSync3(path).isFile()) return false;
-    if (process.platform !== "win32") accessSync(path, constants.X_OK);
+    if (process.platform !== "win32") accessSync(path, constants2.X_OK);
     return true;
   } catch {
     return false;
@@ -6998,9 +7217,9 @@ var init_discovery = __esm({
 });
 
 // src/browser/profile.ts
-import { chmodSync as chmodSync2, copyFileSync as copyFileSync2, existsSync as existsSync6, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readdirSync as readdirSync6, readFileSync as readFileSync8, realpathSync, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync5 } from "fs";
+import { chmodSync as chmodSync2, copyFileSync as copyFileSync2, existsSync as existsSync6, lstatSync as lstatSync4, mkdirSync as mkdirSync4, readdirSync as readdirSync6, readFileSync as readFileSync9, realpathSync, rmSync as rmSync5, statSync as statSync4, writeFileSync as writeFileSync5 } from "fs";
 import { homedir as homedir2 } from "os";
-import { basename as basename3, join as join9, resolve as resolve4, sep } from "path";
+import { basename as basename4, join as join9, resolve as resolve4, sep } from "path";
 function browserHome() {
   return env("BROWSER_DIR") ?? brand().browserDir ?? join9(homedir2(), `.${brand().name}`, "browser");
 }
@@ -7018,7 +7237,7 @@ function profileKindFile(name = "default") {
 }
 function readProfileKind(name = "default") {
   try {
-    const kind = readFileSync8(profileKindFile(name), "utf8").trim();
+    const kind = readFileSync9(profileKindFile(name), "utf8").trim();
     return isBrowserKind(kind) ? kind : void 0;
   } catch {
     return void 0;
@@ -7060,7 +7279,7 @@ function ensurePrivateDir(path) {
   } catch (e) {
     if (e.code !== "EEXIST") throw e;
   }
-  const st = lstatSync2(path);
+  const st = lstatSync4(path);
   if (st.isSymbolicLink()) throw new Error(`${path} is a symbolic link`);
   if (!st.isDirectory()) throw new Error(`${path} is not a directory`);
   if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
@@ -7076,7 +7295,7 @@ function realish(path) {
     return realpathSync(p);
   } catch {
     const parent = resolve4(p, "..");
-    return parent === p ? p : join9(realish(parent), basename3(p));
+    return parent === p ? p : join9(realish(parent), basename4(p));
   }
 }
 var PROFILE_NAME, MAC_KEYCHAINS;
@@ -7097,7 +7316,7 @@ var init_profile = __esm({
 
 // src/browser/state.ts
 import { randomUUID as randomUUID2 } from "crypto";
-import { appendFileSync, closeSync, existsSync as existsSync7, linkSync, openSync, readFileSync as readFileSync9, renameSync as renameSync3, rmSync as rmSync5, statSync as statSync5, unlinkSync as unlinkSync2, writeSync } from "fs";
+import { appendFileSync, closeSync, existsSync as existsSync7, linkSync, openSync, readFileSync as readFileSync10, renameSync as renameSync3, rmSync as rmSync6, statSync as statSync5, unlinkSync as unlinkSync2, writeSync } from "fs";
 import { join as join10 } from "path";
 function checkTargetId(id) {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(id)) throw new Error(`invalid target id: ${JSON.stringify(id)}`);
@@ -7105,7 +7324,7 @@ function checkTargetId(id) {
 }
 function readJson2(path) {
   try {
-    return JSON.parse(readFileSync9(path, "utf8"));
+    return JSON.parse(readFileSync10(path, "utf8"));
   } catch {
     return null;
   }
@@ -7126,18 +7345,18 @@ function writeSession(s, o) {
 }
 function clearSession(o) {
   if (isNoWrite()) return;
-  rmSync5(join10(homeOf(o), "session.json"), { force: true });
+  rmSync6(join10(homeOf(o), "session.json"), { force: true });
 }
 function clearRefs(targetId, o) {
   const id = targetId === void 0 ? void 0 : checkTargetId(targetId);
   if (isNoWrite()) return;
   const dir = join10(homeOf(o), "refs");
-  rmSync5(id === void 0 ? dir : join10(dir, `${id}.json`), { recursive: true, force: true });
+  rmSync6(id === void 0 ? dir : join10(dir, `${id}.json`), { recursive: true, force: true });
 }
 function clearNetwork(targetId, o) {
   const path = targetId === void 0 ? join10(homeOf(o), "network") : networkFile(targetId, o);
   if (isNoWrite()) return;
-  rmSync5(path, { recursive: true, force: true });
+  rmSync6(path, { recursive: true, force: true });
 }
 function pidAlive(pid) {
   try {
@@ -7149,7 +7368,7 @@ function pidAlive(pid) {
 }
 function readOrNull(path) {
   try {
-    return readFileSync9(path, "utf8");
+    return readFileSync10(path, "utf8");
   } catch {
     return null;
   }
@@ -7195,12 +7414,12 @@ function moveAsideStale(path, judged, token) {
       if (e.code !== "EEXIST") throw e;
     }
   } finally {
-    rmSync5(aside, { force: true });
+    rmSync6(aside, { force: true });
   }
 }
 function holds(path, token) {
   try {
-    const held = JSON.parse(readFileSync9(path, "utf8"));
+    const held = JSON.parse(readFileSync10(path, "utf8"));
     return held.pid === process.pid && held.token === token;
   } catch {
     return false;
@@ -8661,12 +8880,12 @@ var init_markdown2 = __esm({
       /** An emphasis just written that ends in punctuation, whose closing marker a letter pushed next would spoil. */
       flanked;
       text(raw) {
-        const decoded = decodeEntities(raw.includes("<") ? raw.replace(LOOSE_TAG_RE, " ") : raw).replace(HTML_SPACE, " ");
-        if (!decoded) return;
-        const core = decoded.trim();
-        if (decoded[0] === " ") this.space();
-        if (core) this.push(this.inCode() ? core : escapeText(core, { before: this.joinsBefore(decoded[0] !== " "), after: decoded[decoded.length - 1] !== " " }));
-        if (core && decoded[decoded.length - 1] === " ") this.space();
+        const decoded2 = decodeEntities(raw.includes("<") ? raw.replace(LOOSE_TAG_RE, " ") : raw).replace(HTML_SPACE, " ");
+        if (!decoded2) return;
+        const core = decoded2.trim();
+        if (decoded2[0] === " ") this.space();
+        if (core) this.push(this.inCode() ? core : escapeText(core, { before: this.joinsBefore(decoded2[0] !== " "), after: decoded2[decoded2.length - 1] !== " " }));
+        if (core && decoded2[decoded2.length - 1] === " ") this.space();
       }
       space() {
         if (this.parts.length) this.pendingSpace = true;
@@ -9360,7 +9579,7 @@ function standIn(text, signs = {}) {
   if (speaks(text, SHELL)) return { status: 0, what: "a page that asks for JavaScript or cookies" };
   return void 0;
 }
-var MAX_CHARS, opens, LEAD, LINK, ONLY_LINKS, HOST_FIRST, TITLED, BARE_HOST, bare, tries, HUMAN, CHECK, isCheckSpeaking, PLACE, ACCOUNT, SECRET, COME_IN, SIGN_IN, ASKS_SECRET, COME_IN_TO_READ, DEAD, REASON, REFUSED, REACH, TARGET, TOOL, TOOL_MAX_CHARS, SHELL, TITLE_SHARE, statusIn;
+var MAX_CHARS, opens, LEAD, LINK, ONLY_LINKS, HOST_FIRST, TITLED, BARE_HOST, bare, tries, HUMAN, CHECK, isCheckSpeaking, PLACE, ACCOUNT, SECRET2, COME_IN, SIGN_IN, ASKS_SECRET, COME_IN_TO_READ, DEAD, REASON, REFUSED, REACH, TARGET, TOOL, TOOL_MAX_CHARS, SHELL, TITLE_SHARE, statusIn;
 var init_stand_in = __esm({
   "src/stand-in.ts"() {
     "use strict";
@@ -9444,7 +9663,7 @@ var init_stand_in = __esm({
     isCheckSpeaking = (text, beside = "nothing") => speaks(text, CHECK, beside === "nothing" ? 1 : 2);
     PLACE = "(?:page|url|link|address|site|website|article|document|file|content|resource|request)";
     ACCOUNT = "(?:e-?mail|user ?name|user id|login|identifiant|adresse e-?mail|benutzername|usuario|correo(?: electronico)?|phone)(?:(?: address)?(?: or (?:e-?mail|user ?name|phone)(?: address| number)?)?)?";
-    SECRET = "(?:password|pass ?code|mot de passe|passwort|kennwort|contrasena|senha|parola d'ordine)";
+    SECRET2 = "(?:password|pass ?code|mot de passe|passwort|kennwort|contrasena|senha|parola d'ordine)";
     COME_IN = "(?:sign|log) ?(?:in|on)|se connecter|connexion|connectez-vous|identifiez-vous|anmelden|einloggen|iniciar sesion|inicia sesion|accedi|entrar";
     SIGN_IN = {
       says: opens(
@@ -9452,7 +9671,7 @@ var init_stand_in = __esm({
         `(?:please )?(?:${COME_IN}),? (?:to|with|using|or|a|pour|avec|um|mit|para|con)\\b`,
         `(?:you (?:must|need to|have to)|please|members? (?:must|only)) (?:be )?(?:sign|log)(?:ged)? ?in\\b`,
         `${ACCOUNT}\\s*[*:]*$`,
-        `(?:enter |your |votre |ihr |su |tu )*${SECRET}\\s*[*:]*$`,
+        `(?:enter |your |votre |ihr |su |tu )*${SECRET2}\\s*[*:]*$`,
         "(?:forgot(?:ten)?|lost|reset)\\b.*(?:password|username)|mot de passe oublie|passwort vergessen|(?:olvidaste|has olvidado|olvido)\\b"
       ),
       goesWith: opens(
@@ -9463,7 +9682,7 @@ var init_stand_in = __esm({
         "creer un compte|s'inscrire|konto erstellen|registrieren|crear (?:una )?cuenta|registrate"
       )
     };
-    ASKS_SECRET = new RegExp(`(?:^|\\n)[\\s#*_]*(?:(?:enter|your|votre|ihr|su|tu) )*${SECRET}\\s*[*:]*\\s*(?:\\n|$)`, "i");
+    ASKS_SECRET = new RegExp(`(?:^|\\n)[\\s#*_]*(?:(?:enter|your|votre|ihr|su|tu) )*${SECRET2}\\s*[*:]*\\s*(?:\\n|$)`, "i");
     COME_IN_TO_READ = opens(
       `(?:you (?:must|need to|have to)|please|members? (?:must|only)) (?:be )?(?:sign|log)(?:ged)? ?in\\b`,
       `(?:please )?(?:${COME_IN}),? (?:to|pour|um|para)\\b.*(?:continu|read|view|access|see|proceed|lire|acced|lesen|leer|ver)`
@@ -9902,7 +10121,7 @@ var init_host_page = __esm({
 });
 
 // src/cache.ts
-import { existsSync as existsSync9, mkdirSync as mkdirSync5, readFileSync as readFileSync10, readdirSync as readdirSync7, rmSync as rmSync6, statSync as statSync7 } from "fs";
+import { existsSync as existsSync9, mkdirSync as mkdirSync5, readFileSync as readFileSync11, readdirSync as readdirSync7, rmSync as rmSync7, statSync as statSync7 } from "fs";
 import { createHash as createHash3 } from "crypto";
 import { join as join14 } from "path";
 function cacheDir() {
@@ -10004,7 +10223,7 @@ function readCacheMeta(url, acceptLanguage, extractor, variant) {
   const { meta, body } = entryPaths(url, acceptLanguage, extractor, variant);
   if (!existsSync9(meta)) return void 0;
   try {
-    const entry = JSON.parse(readFileSync10(meta, "utf8"));
+    const entry = JSON.parse(readFileSync11(meta, "utf8"));
     return typeof entry.cachedAt === "number" ? { entry, body } : void 0;
   } catch {
     return void 0;
@@ -10012,7 +10231,7 @@ function readCacheMeta(url, acceptLanguage, extractor, variant) {
 }
 function readCacheBody({ entry, body }) {
   try {
-    const text = existsSync9(body) ? readFileSync10(body, "utf8") : entry.text;
+    const text = existsSync9(body) ? readFileSync11(body, "utf8") : entry.text;
     if (!text?.trim()) return void 0;
     const { bodyHash, ...rest } = entry;
     if (bodyHash !== void 0 && bodyHash !== hashBody(text)) return void 0;
@@ -10169,7 +10388,7 @@ function ownFile(name) {
 }
 function readEntryMeta(abs) {
   try {
-    const entry = JSON.parse(readFileSync10(abs, "utf8"));
+    const entry = JSON.parse(readFileSync11(abs, "utf8"));
     return entry && typeof entry.cachedAt === "number" && typeof entry.finalUrl === "string" ? entry : void 0;
   } catch {
     return void 0;
@@ -10220,7 +10439,7 @@ function cacheClean(all = false, now = Date.now()) {
   const present = new Set(names);
   const remove = (name) => {
     try {
-      rmSync6(join14(dir, name), { force: true });
+      rmSync7(join14(dir, name), { force: true });
       return true;
     } catch {
       return false;
@@ -10308,14 +10527,14 @@ import { spawn as spawn4, spawnSync as spawnSync3 } from "child_process";
 import {
   accessSync as accessSync2,
   closeSync as closeSync2,
-  constants as constants2,
+  constants as constants3,
   existsSync as existsSync10,
-  lstatSync as lstatSync3,
+  lstatSync as lstatSync5,
   mkdirSync as mkdirSync6,
   openSync as openSync2,
-  readFileSync as readFileSync11,
+  readFileSync as readFileSync12,
   realpathSync as realpathSync2,
-  rmSync as rmSync7,
+  rmSync as rmSync8,
   statSync as statSync8,
   writeFileSync as writeFileSync6
 } from "fs";
@@ -10345,7 +10564,7 @@ function untrustedStack() {
     let body;
     let unreadable = false;
     try {
-      body = readFileSync11(a.path, "utf8");
+      body = readFileSync12(a.path, "utf8");
     } catch (e) {
       unreadable = e.code === "EACCES";
     }
@@ -10365,7 +10584,7 @@ function untrustedStack() {
   }
   for (const p of [top, ...paths]) {
     try {
-      const st = p === top && chosen ? statSync8(p) : lstatSync3(p);
+      const st = p === top && chosen ? statSync8(p) : lstatSync5(p);
       if (st.isSymbolicLink()) return `${p} is a symbolic link`;
       if (st.uid !== uid) return hint(p, `${p} belongs to another user`);
       if (st.mode & 2 && !(st.isDirectory() && st.mode & 512)) return `${p} is writable by anyone`;
@@ -10377,7 +10596,7 @@ function untrustedStack() {
 }
 function writeIfChanged(path, content) {
   try {
-    if (existsSync10(path) && readFileSync11(path, "utf8") === content) return;
+    if (existsSync10(path) && readFileSync12(path, "utf8") === content) return;
     mkdirSync6(dirname3(path), { recursive: true, mode: 448 });
     writeFileSync6(path, content);
   } catch {
@@ -10526,7 +10745,7 @@ function firecrawlLocalAutoStarted(deps = {}) {
 function readPidFile(path) {
   let raw;
   try {
-    raw = readFileSync11(path, "utf8");
+    raw = readFileSync12(path, "utf8");
   } catch {
     return void 0;
   }
@@ -10584,10 +10803,10 @@ function localControl(action, tag, deps) {
     if (ours !== void 0) {
       kill(ours);
       for (const end = Date.now() + LOCAL_STOP_WAIT_MS; Date.now() < end && commandOf(ours)?.includes(LOCAL_BIN); ) sleepSync(100);
-      rmSync7(files.pid, { force: true });
+      rmSync8(files.pid, { force: true });
       return { message: `${tag}: stopped firecrawl-local (pid ${ours}).`, code: 0 };
     }
-    rmSync7(files.pid, { force: true });
+    rmSync8(files.pid, { force: true });
     const h2 = probe(`${LOCAL_BASE}/health`, 0);
     if (!h2) return { message: `${tag}: firecrawl-local is not running.`, code: 0 };
     return heldBy(h2) ?? { message: `${tag}: firecrawl-local answers at ${LOCAL_BASE} but was not started by ${cli} \u2014 stop it where it was started.`, code: 1 };
@@ -10618,7 +10837,7 @@ function localControl(action, tag, deps) {
   const version = h ? engineFromHealth(h.body) : void 0;
   if (version?.kind !== "firecrawl-local") {
     kill(started.pid);
-    rmSync7(files.pid, { force: true });
+    rmSync8(files.pid, { force: true });
     const tail = logTail(files.log);
     return {
       message: `${tag}: firecrawl-local did not answer ${LOCAL_BASE}/health within ${LOCAL_UP_TIMEOUT_MS / 1e3} s \u2014 stopped it. Its log: ${files.log}${tail ? `
@@ -10699,7 +10918,7 @@ async function startLocalOnce(deps, opts) {
   const release = (pid2) => {
     if (claim !== "ours") return;
     const rec = readPidFile(files.pid);
-    if (rec === void 0 ? isEmptyFile(files.pid) : rec.pid === pid2) rmSync7(files.pid, { force: true });
+    if (rec === void 0 ? isEmptyFile(files.pid) : rec.pid === pid2) rmSync8(files.pid, { force: true });
   };
   if (!started.pid) {
     release();
@@ -10733,13 +10952,13 @@ function claimStart(path, commandOf) {
     }
     const rec = readPidFile(path);
     if (rec ? commandOf(rec.pid)?.includes(LOCAL_BIN) : isEmptyFile(path) && fileAgeMs(path) < CLAIM_STALE_MS) return "busy";
-    rmSync7(path, { force: true });
+    rmSync8(path, { force: true });
   }
   return "busy";
 }
 function isEmptyFile(path) {
   try {
-    return readFileSync11(path, "utf8").trim() === "";
+    return readFileSync12(path, "utf8").trim() === "";
   } catch {
     return false;
   }
@@ -10813,7 +11032,7 @@ function updateFacts(deps) {
 }
 function readUpdateAttempt(path) {
   try {
-    const o = JSON.parse(readFileSync11(path, "utf8"));
+    const o = JSON.parse(readFileSync12(path, "utf8"));
     if (typeof o.version !== "string" || typeof o.at !== "number") return void 0;
     return { version: o.version, at: o.at, ...typeof o.ok === "boolean" ? { ok: o.ok } : {} };
   } catch {
@@ -10839,7 +11058,7 @@ function claimUpdate(path) {
       if (e.code !== "EEXIST") return false;
     }
     if (updateRunning(path)) return false;
-    rmSync7(path, { force: true });
+    rmSync8(path, { force: true });
   }
   return false;
 }
@@ -10856,7 +11075,7 @@ function updateLocalInBackground(deps) {
   }
   if (!claimUpdate(files.updateLock)) return { started: false, why: "another install holds the claim" };
   if (recent(readUpdateAttempt(files.updateState))) {
-    rmSync7(files.updateLock, { force: true });
+    rmSync8(files.updateLock, { force: true });
     return { started: false, why: `${facts.validated} was tried in the last 24 h` };
   }
   const at = Date.now();
@@ -10868,7 +11087,7 @@ function updateLocalInBackground(deps) {
   );
   if (!started.pid) {
     writeUpdateAttempt(files.updateState, { version: facts.validated, at, ok: false });
-    rmSync7(files.updateLock, { force: true });
+    rmSync8(files.updateLock, { force: true });
     return { started: false, why: `could not start cargo${started.error ? ` \u2014 ${started.error}` : ""}` };
   }
   return { started: true, why: `${installCommand()} (pid ${started.pid}), log ${files.updateLog}` };
@@ -10903,7 +11122,7 @@ async function restartIfStale(deps) {
   for (const end = Date.now() + LOCAL_STOP_WAIT_MS; running() && Date.now() < end; ) await new Promise((r) => setTimeout(r, pollMs));
   if (running()) return { why: `${LOCAL_BIN} ${engine.version} (pid ${live.pid}) did not stop within ${LOCAL_STOP_WAIT_MS / 1e3} s \u2014 left running` };
   const files = localFiles();
-  if (readPidFile(files.pid)?.pid === live.pid) rmSync7(files.pid, { force: true });
+  if (readPidFile(files.pid)?.pid === live.pid) rmSync8(files.pid, { force: true });
   const started = await startLocalOnce(deps, { auto: live.auto });
   return {
     restarted: true,
@@ -10980,7 +11199,7 @@ function defaultWhich(cmd) {
       const p = join15(dir, cmd + ext);
       try {
         if (!statSync8(p).isFile()) continue;
-        if (!win) accessSync2(p, constants2.X_OK);
+        if (!win) accessSync2(p, constants3.X_OK);
         return p;
       } catch {
       }
@@ -11019,7 +11238,7 @@ function defaultAlive(pid) {
 }
 function logTail(path, lines = 5) {
   try {
-    return readFileSync11(path, "utf8").trimEnd().split("\n").slice(-lines).map((l) => `  ${l}`).join("\n");
+    return readFileSync12(path, "utf8").trimEnd().split("\n").slice(-lines).map((l) => `  ${l}`).join("\n");
   } catch {
     return "";
   }
@@ -13267,16 +13486,16 @@ async function fetchAndExtract(url, opts = {}) {
     const text = dropTagCharacters(transcriptMarkdown(t));
     if (!text && !PURE_VIDEO_HOSTS.has(video.site)) {
       const page = await fetchAndExtract(url, { ...opts, video: false });
-      return { ...page, note: [`No video read at ${url} (${t.reason ?? "no transcript"}); read as a page.`, page.note].filter(Boolean).join(" ") };
+      return { ...page, note: [`No video read at ${redactUrls(url)} (${t.reason ?? "no transcript"}); read as a page.`, page.note].filter(Boolean).join(" ") };
     }
     return {
       text,
       title: t.meta?.title,
-      finalUrl: t.meta?.webpageUrl ?? url,
+      finalUrl: t.meta?.webpageUrl ?? redactUrls(url),
       status: text ? 200 : 0,
       documentType: "video",
       ...t.via ? { extractor: t.via } : {},
-      ...t.reason ? { note: `No transcript for ${url}: ${t.reason}.` } : {}
+      ...t.reason ? { note: `No transcript for ${redactUrls(url)}: ${t.reason}.` } : {}
     };
   }
   const raw = opts.fullPage ? void 0 : githubRawUrl(url);
@@ -13744,6 +13963,7 @@ var init_fetch = __esm({
     init_walls();
     init_obstacle();
     init_shared();
+    init_redact();
     init_structured();
     init_trim();
     DEFAULT_BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -14658,6 +14878,7 @@ init_brand();
 init_pdf();
 init_doc();
 init_video();
+init_redact();
 
 // src/browser.ts
 init_session();
@@ -14969,7 +15190,7 @@ init_fetch();
 init_html();
 init_exec();
 init_walls();
-import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync12, rmSync as rmSync8, writeFileSync as writeFileSync7 } from "fs";
+import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync13, rmSync as rmSync9, writeFileSync as writeFileSync7 } from "fs";
 import { tmpdir as tmpdir4 } from "os";
 import { join as join16 } from "path";
 var ALL_HARNESSES = ["claude", "codex", "opencode"];
@@ -15124,7 +15345,7 @@ async function call(h, prompt, schema, timeoutMs) {
     if (h === "codex") {
       let answer = "";
       try {
-        answer = readFileSync12(inv.outFile, "utf8");
+        answer = readFileSync13(inv.outFile, "utf8");
       } catch {
         answer = r.stdout;
       }
@@ -15140,7 +15361,7 @@ async function call(h, prompt, schema, timeoutMs) {
     if (!ev.answer.trim() && !ev.fetched.size && ev.error) return { ok: false, answer: "", fetched, error: `opencode: ${ev.error}` };
     return { ok: true, answer: ev.answer, fetched: ev.fetched };
   } finally {
-    rmSync8(work, { recursive: true, force: true });
+    rmSync9(work, { recursive: true, force: true });
   }
 }
 var SEARCH_SCHEMA = {
@@ -15421,8 +15642,8 @@ init_private_dir();
 init_text();
 init_shared();
 import { createHash as createHash4, randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync11, mkdirSync as mkdirSync7, readdirSync as readdirSync8, renameSync as renameSync4, rmSync as rmSync9, statSync as statSync9 } from "fs";
-import { basename as basename4, isAbsolute as isAbsolute3, join as join17, resolve as resolve6 } from "path";
+import { existsSync as existsSync11, mkdirSync as mkdirSync7, readdirSync as readdirSync8, renameSync as renameSync4, rmSync as rmSync10, rmdirSync, statSync as statSync9 } from "fs";
+import { basename as basename5, isAbsolute as isAbsolute3, join as join17, resolve as resolve6 } from "path";
 function repoCacheRoot() {
   return env("REPO_DIR") ?? brand().repoDir ?? userTmpDir("repos");
 }
@@ -15441,7 +15662,7 @@ function resolveRepo(raw, opts = {}) {
   if (trimmed && opts.local !== false) {
     const asPath = resolve6(trimmed);
     if (existsSync11(asPath) && statSync9(asPath).isDirectory()) {
-      return { raw: trimmed, host: "local", isLocal: true, slug: `local-${slugify(`${basename4(asPath)}-${asPath}`)}` };
+      return { raw: trimmed, host: "local", isLocal: true, slug: `local-${slugify(`${basename5(asPath)}-${asPath}`)}` };
     }
   }
   const p = filePath(trimmed);
@@ -15449,7 +15670,7 @@ function resolveRepo(raw, opts = {}) {
     return {
       raw: trimmed,
       host: "file",
-      ...basename4(p) ? { repo: basename4(p) } : {},
+      ...basename5(p) ? { repo: basename5(p) } : {},
       cloneUrl: trimmed,
       isLocal: false,
       slug: `file-${repoSlug(p)}`
@@ -15589,15 +15810,70 @@ async function obtainClone(ref, dir, opts) {
       }
     }
   }
-  if (existsSync11(join17(target, ".git"))) return opts.refresh ? refreshClone(ref, target, opts.branch) : target;
+  if (existsSync11(join17(target, ".git"))) {
+    if (opts.refresh) return refreshClone(ref, target, opts.branch);
+    remember(target, splitLogin(ref.cloneUrl));
+    return target;
+  }
   return freshClone(ref, dir, opts.branch);
 }
 function shownUrl(cloneUrl) {
-  return (cloneUrl ?? "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+  return (cloneUrl ?? "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1");
+}
+function splitLogin(remote) {
+  const m = /^(https?:\/\/)([^/?#]*)@(.*)$/is.exec(remote);
+  if (!m) return { url: remote };
+  const url = `${m[1]}${m[3]}`;
+  const colon = m[2].indexOf(":");
+  const decoded2 = (s) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const user = decoded2(colon < 0 ? m[2] : m[2].slice(0, colon));
+  const password = colon < 0 ? void 0 : decoded2(m[2].slice(colon + 1));
+  if (/[\r\n\0]/.test(`${user}${password ?? ""}`)) throw new Error(`the login in the address of ${shownUrl(remote)} holds a line break, which git refuses`);
+  if (!user && !password) return { url };
+  return { url, login: { user, ...password !== void 0 ? { password } : {} } };
+}
+var LOGIN_HELPER = `!f() { if test "$1" = get; then printf 'username=%s\\npassword=%s\\n' "$GIT_REMOTE_LOGIN_USER" "$GIT_REMOTE_LOGIN_PASSWORD"; fi; }; f`;
+var siteOf2 = (url) => /^https?:\/\/[^/?#]+/i.exec(url)?.[0].toLowerCase() ?? "";
+function loginEnv({ url, login }) {
+  if (!login) return {};
+  const settings = login.password === void 0 ? [[`credential.${siteOf2(url)}.username`, login.user]] : [
+    [`credential.${siteOf2(url)}.helper`, ""],
+    [`credential.${siteOf2(url)}.helper`, LOGIN_HELPER]
+  ];
+  const from = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  return {
+    ...login.password === void 0 ? {} : { GIT_REMOTE_LOGIN_USER: login.user, GIT_REMOTE_LOGIN_PASSWORD: login.password },
+    GIT_CONFIG_COUNT: String(from + settings.length),
+    ...Object.fromEntries(
+      settings.flatMap(([k, v], i) => [
+        [`GIT_CONFIG_KEY_${from + i}`, k],
+        [`GIT_CONFIG_VALUE_${from + i}`, v]
+      ])
+    )
+  };
+}
+var logins = /* @__PURE__ */ new Map();
+function remember(dir, remote) {
+  if (remote.login) logins.set(dir, remote);
+}
+async function originEnv(dir, asked) {
+  const read3 = await shAsync("git", ["-C", dir, "config", "--get", "remote.origin.url"], { timeoutMs: 1e4 });
+  const origin = splitLogin(read3.stdout.trim());
+  if (origin.login) await shAsync("git", ["-C", dir, "config", "remote.origin.url", origin.url], { timeoutMs: 1e4 });
+  const use = [asked, origin, logins.get(dir)].find((r) => r?.login && siteOf2(r.url) === siteOf2(origin.url));
+  if (!use) return remoteEnv();
+  remember(dir, use);
+  return { ...remoteEnv(), ...loginEnv(use) };
 }
 function gitSaid(ref, r) {
   const said = r.stderr.trim() || `exit ${r.status}`;
-  const shown = ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said;
+  const shown = (ref.cloneUrl ? said.split(ref.cloneUrl).join(shownUrl(ref.cloneUrl)) : said).replace(/(https?:\/\/)[^\s/?#]*@/gi, "$1");
   return askedToSignIn(r) ? `repository not found, or private and git has no credentials for it (git said: ${shown})` : shown;
 }
 function askedToSignIn(r) {
@@ -15611,23 +15887,24 @@ async function refreshClone(ref, dir, branch) {
   deepened.delete(dir);
   const probe = await shAsync("git", ["-C", dir, "rev-parse", "--is-shallow-repository"], { timeoutMs: 1e4 });
   const shallow = probe.stdout.trim() !== "false";
+  const gitEnv = await originEnv(dir, splitLogin(ref.cloneUrl));
   const fetched = await shAsync("git", ["-C", dir, "fetch", "--quiet", ...shallow ? ["--depth", "1"] : [], "origin", branch ?? "HEAD"], {
     timeoutMs: fetchTimeoutMs(),
-    env: remoteEnv()
+    env: gitEnv
   });
   if (!fetched.ok) {
     throw Object.assign(new Error(`refresh failed for ${shownUrl(ref.cloneUrl)}: ${gitSaid(ref, fetched)} (the cached tree at ${dir} is unchanged)`), {
       cachedTree: dir
     });
   }
-  const reset = await shAsync("git", ["-C", dir, "reset", "--quiet", "--hard", "FETCH_HEAD"], { timeoutMs: fetchTimeoutMs() });
+  const reset = await shAsync("git", ["-C", dir, "reset", "--quiet", "--hard", "FETCH_HEAD"], { timeoutMs: fetchTimeoutMs(), env: gitEnv });
   if (!reset.ok) throw new Error(`refresh of ${dir} fetched ${shownUrl(ref.cloneUrl)} but could not check it out: ${gitSaid(ref, reset)}`);
   return dir;
 }
 var STALE_STAGING_MS = 24 * 60 * 60 * 1e3;
 function discard(path) {
   try {
-    rmSync9(path, { recursive: true, force: true });
+    rmSync10(path, { recursive: true, force: true });
   } catch {
   }
 }
@@ -15635,20 +15912,27 @@ function sweepStaging(staging) {
   try {
     for (const name of readdirSync8(staging)) {
       const at = join17(staging, name);
-      if (Date.now() - statSync9(at).mtimeMs > STALE_STAGING_MS) rmSync9(at, { recursive: true, force: true });
+      if (Date.now() - statSync9(at).mtimeMs > STALE_STAGING_MS) rmSync10(at, { recursive: true, force: true });
     }
   } catch {
   }
+}
+function setAside(dir) {
+  if (!existsSync11(dir) || existsSync11(join17(dir, ".git"))) return;
+  if (readdirSync8(dir).length === 0) rmdirSync(dir);
+  else renameSync4(dir, `${dir}.not-a-clone-${randomBytes2(4).toString("hex")}`);
 }
 async function freshClone(ref, dir, branch) {
   if (offlineRemote(ref.cloneUrl)) throw new Error(`offline: ${shownUrl(ref.cloneUrl)} is not in the clone cache, and was not cloned`);
   const staging = join17(repoCacheRoot(), ".partial");
   mkdirSync7(staging, { recursive: true });
   sweepStaging(staging);
+  const remote = splitLogin(ref.cloneUrl);
+  const gitEnv = { ...remoteEnv(), ...loginEnv(remote) };
   const attempt = async (filter) => {
-    const tmp = join17(staging, `${basename4(dir)}-${process.pid}-${randomBytes2(4).toString("hex")}`);
-    const args = ["clone", "--depth", "1", ...filter ? ["--filter=blob:none"] : [], ...branch ? ["--branch", branch] : [], "--", ref.cloneUrl, tmp];
-    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs(), env: remoteEnv() });
+    const tmp = join17(staging, `${basename5(dir)}-${process.pid}-${randomBytes2(4).toString("hex")}`);
+    const args = ["clone", "--depth", "1", ...filter ? ["--filter=blob:none"] : [], ...branch ? ["--branch", branch] : [], "--", remote.url, tmp];
+    const r = await shAsync("git", args, { timeoutMs: cloneTimeoutMs(), env: gitEnv });
     if (!r.ok) discard(tmp);
     return { r, tmp };
   };
@@ -15669,13 +15953,14 @@ async function freshClone(ref, dir, branch) {
     }
   }
   if (!existsSync11(done.tmp) || readdirSync8(done.tmp).length === 0) throw new Error(`clone produced an empty tree for ${shownUrl(ref.cloneUrl)}`);
-  if (existsSync11(dir) && !existsSync11(join17(dir, ".git"))) rmSync9(dir, { recursive: true, force: true });
   try {
+    setAside(dir);
     renameSync4(done.tmp, dir);
   } catch (e) {
     discard(done.tmp);
     if (!existsSync11(join17(dir, ".git"))) throw new Error(`could not move the clone of ${shownUrl(ref.cloneUrl)} into ${dir}: ${e.message}`);
   }
+  remember(dir, remote);
   return dir;
 }
 var deepened = /* @__PURE__ */ new Map();
@@ -15700,10 +15985,11 @@ async function computeHistoryDepth(dir, opts) {
   if (offlineRemote(originUrl(dir)))
     return { ok: false, note: "The full history was not fetched: offline. What this clone holds is limited to its latest commits." };
   const unfiltered = partial ? ["-c", "remote.origin.partialclonefilter="] : [];
+  const gitEnv = await originEnv(dir);
   const full = await shAsync(
     "git",
     ["-C", dir, ...unfiltered, "fetch", "--quiet", ...partial ? ["--refetch"] : [], ...shallow ? ["--unshallow"] : [], "origin"],
-    { timeoutMs: historyTimeoutMs(), env: remoteEnv() }
+    { timeoutMs: historyTimeoutMs(), env: gitEnv }
   );
   if (full.ok) {
     if (partial) await shAsync("git", ["-C", dir, "config", "remote.origin.partialclonefilter", ""], { timeoutMs: 1e4 });
@@ -15712,7 +15998,7 @@ async function computeHistoryDepth(dir, opts) {
   if (shallow && !partial) {
     const deepen = await shAsync("git", ["-C", dir, "fetch", "--quiet", `--deepen=${opts.deepen ?? 500}`, "origin"], {
       timeoutMs: fetchTimeoutMs(),
-      env: remoteEnv()
+      env: gitEnv
     });
     return deepen.ok ? { ok: true, note: `History deepened to ~${opts.deepen ?? 500} commits (full unshallow failed); older changes may be missing.` } : { ok: false, note: "Shallow clone could not be deepened (offline?); history is limited to the latest commit." };
   }
@@ -16753,9 +17039,9 @@ function proseText(block, atom, ...names) {
     const el = elements(block, name, 1)[0];
     if (!el) continue;
     const declared = htmlAttributes(el.attrs).get("type")?.toLowerCase();
-    const decoded = declared === "xhtml" ? "" : xmlText(el.inner);
-    const type = declared ?? (atom ? "text" : name === "title" && !looksLikeHtml(decoded) ? "text" : "html");
-    const text = type === "xhtml" ? fragmentText2(el.inner) : type === "text" || type === "text/plain" ? collapse2(decoded) : fragmentText2(decoded);
+    const decoded2 = declared === "xhtml" ? "" : xmlText(el.inner);
+    const type = declared ?? (atom ? "text" : name === "title" && !looksLikeHtml(decoded2) ? "text" : "html");
+    const text = type === "xhtml" ? fragmentText2(el.inner) : type === "text" || type === "text/plain" ? collapse2(decoded2) : fragmentText2(decoded2);
     if (text) return text;
   }
   return void 0;
@@ -17582,19 +17868,33 @@ init_no_write();
 // src/run.ts
 init_no_write();
 import { join as join18 } from "path";
-import { readFileSync as readFileSync13 } from "fs";
+import { mkdirSync as mkdirSync8, readFileSync as readFileSync14 } from "fs";
 function pad(n) {
   return String(n).padStart(2, "0");
 }
 function runId(d = /* @__PURE__ */ new Date()) {
   return `run-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
+function claimRunDir(parent, name = runId()) {
+  const first = join18(parent, name);
+  if (isNoWrite()) return first;
+  ensureDir(parent);
+  for (let n = 1; ; n++) {
+    const dir = n === 1 ? first : `${first}-${n}`;
+    try {
+      mkdirSync8(dir);
+      return dir;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
+  }
+}
 function shq(s) {
   return `'${s.replace(/\r\n?|\n/g, " ").replaceAll("'", `'"'"'`)}'`;
 }
 function readJsonSafe(path) {
   try {
-    return JSON.parse(readFileSync13(path, "utf8"));
+    return JSON.parse(readFileSync14(path, "utf8"));
   } catch {
     return void 0;
   }
@@ -18954,13 +19254,13 @@ function assertWorkflowSafe(script, phaseName) {
 }
 var OWN_CONSTANTS = /* @__PURE__ */ new Set(["meta", "RUN", "ENGINE", "WORKLIST", "AGENTS", "BATCHES", "SCHEMA", "contract", "results"]);
 var oneLine = (s) => s.replace(/[\r\n\u2028\u2029]+/g, " ");
-function emitWorkflowScript(phase, emission, runAbs, engineAbs, smallWorklist, constants3 = {}) {
+function emitWorkflowScript(phase, emission, runAbs, engineAbs, smallWorklist, constants4 = {}) {
   const cli = brand().cli;
   const scriptPath = join19(runAbs, "orchestration", `${phase.name}.workflow.mjs`);
   const meta = { name: `${cli}-${phase.name}`, description: emission.description(phase.items), phases: [{ title: emission.title }] };
   const batches = phaseBatches(phase, emission, smallWorklist);
   const hint = emission.applyHint(runAbs, engineAbs, phase);
-  for (const name of Object.keys(constants3)) {
+  for (const name of Object.keys(constants4)) {
     if (!/^[A-Za-z_$][\w$]*$/.test(name) || OWN_CONSTANTS.has(name)) {
       throw new Error(
         `workflow script for phase "${phase.name}": "${name}" is not a usable constant name \u2014 an identifier, other than ${[...OWN_CONSTANTS].join(", ")}.`
@@ -18992,7 +19292,7 @@ function emitWorkflowScript(phase, emission, runAbs, engineAbs, smallWorklist, c
     // read from disk by the subagent. A judge panel is the case that needs it:
     // each judge is handed the decision and its cited evidence verbatim,
     // precisely so it never has to open the run folder it is judging.
-    ...Object.entries(constants3).map(([name, value]) => `const ${name} = ${JSON.stringify(value)}`),
+    ...Object.entries(constants4).map(([name, value]) => `const ${name} = ${JSON.stringify(value)}`),
     ``,
     `function contract(role, extra) {`,
     `  return 'Read and follow the dispatch contract at ' + AGENTS + '/' + role + '.md VERBATIM.\\n'`,
@@ -19247,8 +19547,8 @@ init_brand();
 
 // src/mcp/resources.ts
 init_brand();
-import { existsSync as existsSync13, readdirSync as readdirSync9, readFileSync as readFileSync14, realpathSync as realpathSync3, statSync as statSync10 } from "fs";
-import { basename as basename5, dirname as dirname4, join as join21, relative, resolve as resolve9, sep as sep3 } from "path";
+import { existsSync as existsSync13, readdirSync as readdirSync9, readFileSync as readFileSync15, realpathSync as realpathSync3, statSync as statSync10 } from "fs";
+import { basename as basename6, dirname as dirname4, join as join21, relative, resolve as resolve9, sep as sep3 } from "path";
 import { fileURLToPath } from "url";
 var skillName = () => brand().name;
 var URI_SCHEME = "skill://";
@@ -19266,7 +19566,7 @@ function listResources(moduleDir) {
   if (!existsSync13(refDir)) return out;
   for (const file of readdirSync9(refDir).sort()) {
     if (!file.endsWith(".md")) continue;
-    out.push(describe(root, join21("references", file), `${skillName()} reference: ${basename5(file, ".md")}`));
+    out.push(describe(root, join21("references", file), `${skillName()} reference: ${basename6(file, ".md")}`));
   }
   return out;
 }
@@ -19294,7 +19594,7 @@ function readResource(uri, moduleDir) {
     throw new ResourceError(`resource path escapes the skill root: ${uri}`);
   }
   if (!statSync10(targetReal).isFile()) throw new ResourceError(`not a file: ${uri}`);
-  return { uri, mimeType: "text/markdown", text: readFileSync14(targetReal, "utf8") };
+  return { uri, mimeType: "text/markdown", text: readFileSync15(targetReal, "utf8") };
 }
 var ResourceError = class extends Error {
 };
@@ -19312,7 +19612,7 @@ function describe(root, rel, fallbackTitle) {
 function firstProse(file) {
   let text;
   try {
-    text = readFileSync14(file, "utf8");
+    text = readFileSync15(file, "utf8");
   } catch {
     return void 0;
   }
@@ -20032,6 +20332,7 @@ export {
   charsetFromContentType,
   charsetFromHtml,
   citationTokensIn,
+  claimRunDir,
   classifyChallenge as classifyBrowserChallenge,
   classifyYtdlpError,
   cleanInline,
@@ -20269,6 +20570,7 @@ export {
   readVia,
   readVideoRun,
   recencyScore,
+  redactUrls,
   renderAsset,
   renderSnapshot as renderBrowserSnapshot,
   repoCacheRoot,
@@ -20357,6 +20659,7 @@ export {
   underCovered,
   unitTexts,
   unknownEngines,
+  unreadInCorpus,
   upsert,
   urlDeclaresIdentity,
   usefulChars,
