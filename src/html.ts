@@ -606,7 +606,10 @@ export function dropHidden(html: string): { html: string; leftOut: LeftOut[] } {
     if (r.from < at || (reached[next] && reached[next]!.at < r.to) || reachable(r)) continue;
     const text = textTo(r.gapEnd) - textTo(r.gap);
     if (!holds(text * 2)) continue;
-    out += `${html.slice(at, r.from)} `;
+    out += html.slice(at, r.from);
+    // What stood on both sides of an inline element touches on the screen, in the
+    // middle of a word or a number too; "<" stays apart, or it would open a tag.
+    if (!INLINE_TAGS.has(r.el.name) || out.endsWith("<")) out += " ";
     at = r.to;
     dropped += text;
     if (text && !r.chrome) leftOut.push({ at: out.length, chars: text });
