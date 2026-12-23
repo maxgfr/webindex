@@ -96,7 +96,7 @@ import { dropTagCharacters, hiddenNote } from "./html.js";
 import { apiBase, type ForgeKind, forgeAuthHeaders, forgeRef, listReleases, listTags, repoFactsResult, searchIssues } from "./forge.js";
 import { configuredForgeHosts, normalizeForgeHost } from "./forge-host.js";
 import { type RegistryKind, resolvePackageResult, splitRegistryPrefix } from "./registry.js";
-import { redactUrls } from "./redact.js";
+import { redactUrls, shownRead } from "./redact.js";
 import { bm25MatchedTerms, bm25Score, bm25Tokenize, buildBm25Index, dedupeNearDuplicates, diversify } from "./rank.js";
 import {
   argBool,
@@ -733,7 +733,7 @@ function exitAfterOutput(code: number): void {
 }
 
 function fail(msg: string): never {
-  process.stderr.write(`webindex: ${msg}\n`);
+  process.stderr.write(`webindex: ${redactUrls(msg)}\n`);
   process.exit(EXIT_FAILURE);
 }
 
@@ -742,7 +742,7 @@ function fail(msg: string): never {
  * then exit 1 once stdout is out (see exitAfterOutput). The caller returns.
  */
 function failAfterOutput(msg: string): void {
-  process.stderr.write(`webindex: ${msg}\n`);
+  process.stderr.write(`webindex: ${redactUrls(msg)}\n`);
   exitAfterOutput(EXIT_FAILURE);
 }
 
@@ -758,7 +758,7 @@ function failAfterOutput(msg: string): void {
  * (`webindex robots <url> && fetch it`) is exactly such a script.
  */
 function usage(msg: string): never {
-  process.stderr.write(`webindex: ${msg}\n`);
+  process.stderr.write(`webindex: ${redactUrls(msg)}\n`);
   process.exit(EXIT_USAGE);
 }
 
@@ -1912,7 +1912,7 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
             : []),
           `extractor: ${r.extractor ?? "native"}`,
         ];
-        return { text: `${r.text}\n\n---\n${trailer.join("\n")}` };
+        return { text: `${r.text}\n\n---\n${trailer.map(redactUrls).join("\n")}` };
       }
       if (name === "webindex_search") {
         const q = String(args.query ?? "").trim();
@@ -2029,7 +2029,7 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
 
         if (name === "webindex_robots") {
           const r = await fetchRobots(url, robotsOpts);
-          return { text: JSON.stringify({ url, allowed: isAllowed(r, url), ...r }, null, 2) };
+          return { text: JSON.stringify({ url: redactUrls(url), allowed: isAllowed(r, url), ...r }, null, 2) };
         }
         if (name === "webindex_sitemap") {
           const robots = await fetchRobots(url, robotsOpts);
@@ -2093,7 +2093,7 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
           maxPages: max,
           signal,
           ...(guard ? { authorizeUrl: guard } : {}),
-          onPage: (page) => ctx?.progress(++read, max, page.url),
+          onPage: (page) => ctx?.progress(++read, max, redactUrls(page.url)),
           ...(args.depth !== undefined ? { maxDepth: Number(args.depth) } : {}),
           ...(typeof args.prefix === "string" && args.prefix ? { prefix: args.prefix } : {}),
           ...(args.sitemap === false ? { useSitemap: false } : {}),
@@ -2102,10 +2102,9 @@ export function webindexAdapter(policy: WebindexToolPolicy = {}): McpAdapter & {
         return {
           text: JSON.stringify(
             {
-              pages: r.pages.map((p) => ({ url: p.url, depth: p.depth, title: p.title, text: p.text })),
-              disallowed: r.disallowed,
+              ...shownRead({ pages: r.pages.map((p) => ({ url: p.url, depth: p.depth, title: p.title, text: p.text })), disallowed: r.disallowed }),
               pending: r.pending.length,
-              notes: r.notes,
+              notes: r.notes.map(redactUrls),
             },
             null,
             2,
@@ -2180,7 +2179,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     await dispatch(argv);
   } catch (e) {
     if (!(e instanceof UsageError) && !(e instanceof ToolError)) throw e;
-    process.stderr.write(`webindex: ${e.message}\n`);
+    process.stderr.write(`webindex: ${redactUrls(e.message)}\n`);
     process.exit(e instanceof UsageError ? EXIT_USAGE : EXIT_FAILURE);
   }
 }
@@ -2258,13 +2257,13 @@ async function fetchSeveral<R>(
   const report = (i: number): void => {
     const r = results[i]!;
     if (!r.text) {
-      process.stderr.write(`webindex: nothing readable at ${urls[i]}${r.note ? ` — ${r.note}` : ""}\n`);
+      process.stderr.write(redactUrls(`webindex: nothing readable at ${urls[i]}${r.note ? ` — ${r.note}` : ""}\n`));
       return;
     }
     if (json) return;
-    process.stdout.write(`${wrote ? "\n" : ""}==> ${urls[i]} <==\n${r.text}\n`);
+    process.stdout.write(`${wrote ? "\n" : ""}==> ${redactUrls(urls[i]!)} <==\n${r.text}\n`);
     wrote = true;
-    if (r.note) process.stderr.write(`  ${r.note}\n`);
+    if (r.note) process.stderr.write(`  ${redactUrls(r.note)}\n`);
   };
   await mapLimit(urls, envInt("FETCH_CONCURRENCY", 4, 1, 16), async (url, i) => {
     results[i] = await fetchOne(url);
@@ -2394,29 +2393,30 @@ async function dispatch(argv: string[]): Promise<void> {
       if (!rescue.harness) return { ...r, ...(note ? { note } : {}) };
       return { ...r, text: rescue.text as string, title: r.title || rescue.title, note, harness: rescue.harness, relayed: rescue.relayed === true };
     };
-    const record = (url: string, r: FetchedPage) => ({
-      url,
-      // Where the text actually came from — after redirects — and the
-      // address the page gives for itself: what a citation needs.
-      finalUrl: r.finalUrl,
-      canonical: r.canonical,
-      title: r.title,
-      extractor: r.extractor,
-      documentType: r.documentType,
-      status: r.status,
-      cached: r.cached === true,
-      chars: r.text.length,
-      note: r.note,
-      ...(r.obstacle ? { obstacle: r.obstacle } : {}),
-      ...(r.humanCheck ? { humanCheck: r.humanCheck } : {}),
-      ...(r.provided ? { provided: r.provided } : {}),
-      ...(r.paywalled ? { paywalled: true } : {}),
-      text: r.text,
-      fullPage,
-      consentDropped: r.consentDropped ?? 0,
-      ...(r.hiddenDropped ? { hiddenDropped: r.hiddenDropped } : {}),
-      ...(r.harness ? { harness: r.harness, relayed: r.relayed === true } : {}),
-    });
+    const record = (url: string, r: FetchedPage) =>
+      shownRead({
+        url,
+        // Where the text actually came from — after redirects — and the
+        // address the page gives for itself: what a citation needs.
+        finalUrl: r.finalUrl,
+        canonical: r.canonical,
+        title: r.title,
+        extractor: r.extractor,
+        documentType: r.documentType,
+        status: r.status,
+        cached: r.cached === true,
+        chars: r.text.length,
+        note: r.note,
+        ...(r.obstacle ? { obstacle: r.obstacle } : {}),
+        ...(r.humanCheck ? { humanCheck: r.humanCheck } : {}),
+        ...(r.provided ? { provided: r.provided } : {}),
+        ...(r.paywalled ? { paywalled: true } : {}),
+        text: r.text,
+        fullPage,
+        consentDropped: r.consentDropped ?? 0,
+        ...(r.hiddenDropped ? { hiddenDropped: r.hiddenDropped } : {}),
+        ...(r.harness ? { harness: r.harness, relayed: r.relayed === true } : {}),
+      });
     if (urls.length > 1) {
       await fetchSeveral(urls, readOne, json, record);
       return;
@@ -2430,7 +2430,7 @@ async function dispatch(argv: string[]): Promise<void> {
       // A prefix cut at the size cap, a document link that served a web page,
       // a Firecrawl fallback: said beside the text, as search says its notes,
       // rather than only when there is no text at all.
-      if (r.note) process.stderr.write(`  ${r.note}\n`);
+      if (r.note) process.stderr.write(`  ${redactUrls(r.note)}\n`);
     }
     if (!r.text) fail(`nothing readable at ${url}${r.note ? ` — ${r.note}` : ""}`);
     return;
@@ -2686,7 +2686,7 @@ async function dispatch(argv: string[]): Promise<void> {
     if (cmd === "robots") {
       const r = await fetchRobots(target);
       const allowed = isAllowed(r, target);
-      emit({ url: target, allowed, ...r }, [
+      emit({ url: redactUrls(target), allowed, ...r }, [
         `  allowed   ${allowed ? "yes" : "no"}`,
         `  rules     ${
           envFlag("NO_ROBOTS")
@@ -2817,11 +2817,11 @@ async function dispatch(argv: string[]): Promise<void> {
       ...(prefix ? { prefix } : {}),
     });
     if (argBool(args, "json")) {
-      process.stdout.write(jsonLine(r));
+      process.stdout.write(jsonLine(shownRead(r)));
     } else {
-      for (const p of r.pages) process.stdout.write(`${p.url}${p.title ? `\n  ${p.title}` : ""}\n`);
-      for (const d of r.disallowed) process.stderr.write(`  disallowed: ${d}\n`);
-      for (const n of r.notes) process.stderr.write(`  ${n}\n`);
+      for (const p of r.pages) process.stdout.write(`${redactUrls(p.url)}${p.title ? `\n  ${p.title}` : ""}\n`);
+      for (const d of r.disallowed) process.stderr.write(`  disallowed: ${redactUrls(d)}\n`);
+      for (const n of r.notes) process.stderr.write(`  ${redactUrls(n)}\n`);
     }
     if (!r.pages.length) exitAfterOutput(EXIT_FAILURE);
     return;

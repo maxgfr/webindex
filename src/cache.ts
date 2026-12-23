@@ -13,6 +13,7 @@ import { isCheckSpeaking } from "./stand-in.js";
 import { canonicalizeUrl, domainOf, fnv1a64 } from "./url.js";
 import { isNoWrite, writeFileAtomic } from "./no-write.js";
 import { openPrivateTmpDir } from "./private-dir.js";
+import { readFrom, shownRead } from "./redact.js";
 import { brand, countFetch, env, envInt, envName, userTmpDir } from "./brand.js";
 import { type BrowserFetchMode, browserFetchMode, browserFetchModeFor, type HumanHandoff, worthRendering } from "./browser/mode.js";
 import { readFellShort } from "./junk.js";
@@ -107,6 +108,10 @@ const namedCacheDir = (): string | undefined => env("CACHE_DIR") ?? brand().cach
 // for the whole TTL. So is a Markdown read of any of them, which is a different
 // document again. A plain text read adds nothing to the key, so its path is
 // what it always was.
+//
+// The key is made of the whole address, a signature or a token included: two
+// pages that differ by one are two entries. What the entry says of its address
+// is masked (see shownRead), and only the hash of the key names its file.
 //
 // Entries written under an older key simply miss and get overwritten — no
 // migration needed.
@@ -414,7 +419,7 @@ function writeCache(url: string, res: Extract, now: number, acceptLanguage = "",
     // deep tier's sibling processes share this directory — never sees a
     // half-written body either.
     writeFileAtomic(body, text ?? "");
-    writeFileAtomic(meta, JSON.stringify({ ...rest, cachedAt: now, bodyHash: hashBody(text ?? "") }));
+    writeFileAtomic(meta, JSON.stringify({ ...shownRead(rest), cachedAt: now, bodyHash: hashBody(text ?? "") }));
   };
   try {
     write();
@@ -529,7 +534,8 @@ export async function cachedFetchAndExtract(
   if (!enabled && !offline) return fetchAndExtract(url, opts);
   const lang = opts.acceptLanguage ?? "";
   const variant = variantOf(opts);
-  const served = (entry: CacheEntry, note?: string): Extract & { cached?: boolean } => {
+  const served = (stored: CacheEntry, note?: string): Extract & { cached?: boolean } => {
+    const entry = readFrom(url, stored);
     countFetch(Buffer.byteLength(entry.text), true);
     // A note stored by an older engine is dropped for the reason writeCache
     // no longer stores one.

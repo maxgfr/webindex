@@ -13,6 +13,7 @@ import {
   type JsonSchema,
   type ProtocolVersion,
 } from "./protocol.js";
+import { redactUrls } from "../redact.js";
 import { listResources, readResource, ResourceError } from "./resources.js";
 
 // The JSON-RPC layer, with no idea how the bytes arrive. stdio.ts frames it in
@@ -431,7 +432,7 @@ export function createServer(adapter: McpAdapter, opts: ServerOptions = {}): Mcp
         return;
       }
       if (e instanceof ToolError) {
-        reply({ result: { content: [{ type: "text", text: e.message }], isError: true } });
+        reply({ result: { content: [{ type: "text", text: redactUrls(e.message) }], isError: true } });
         return;
       }
       reply({ error: { code: ERR_INTERNAL, message: errMessage(e) } });

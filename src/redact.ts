@@ -48,6 +48,30 @@ export function redactUrls(text: string): string {
   );
 }
 
+// The page's own words and links, what a walk has still to fetch, and what a
+// site is asked with: not what a read says of itself.
+const AS_IT_CAME: ReadonlySet<string> = new Set(["text", "html", "links", "pending", "etag", "lastModified"]);
+
+function mapStrings(value: unknown, change: (s: string) => string): unknown {
+  if (typeof value === "string") return change(value);
+  if (Array.isArray(value)) return value.map((v) => mapStrings(v, change));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, AS_IT_CAME.has(k) ? v : mapStrings(v, change)]));
+}
+
+/**
+ * A read as it is shown and as it is kept: the same, with redactUrls over every
+ * address that says where it came from (`finalUrl`, `canonical`, the note, the
+ * obstacle…). In memory a read keeps the addresses that open its page.
+ */
+export const shownRead = <T extends object>(read: T): T => mapStrings(read, redactUrls) as T;
+
+/** A kept read, for the caller that has its address: that one is given back whole where shownRead masked it. */
+export function readFrom<T extends object>(url: string, kept: T): T {
+  const shown = redactUrls(url);
+  return shown === url ? kept : (mapStrings(kept, (s) => (s === shown ? url : s)) as T);
+}
+
 // What signing an address adds to it, and nothing that could name the page: a
 // share token or a session may be all that tells two of them apart.
 const SIGNING = /^(?:x-(?:amz|goog|ms|oss|cos)-.+|sig|signature|hmac|policy|expires|key-pair-id|awsaccesskeyid|googleaccessid|hdn\w*)$/i;
