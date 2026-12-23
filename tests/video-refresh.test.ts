@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -79,6 +79,24 @@ describe("refreshing one video that can no longer be read", () => {
     expect(await fetchVideoRun(page, root, { refresh: true })).toMatchObject({ ok: false, reason: PRIVATE, older: { dir: first.dir } });
     expect((await fetchVideoRun("https://example.com/talks/other", root, { refresh: true })).ok).toBe(false);
     expect(await fetchVideoRun("https://example.com/talks/other", root, { refresh: true })).not.toHaveProperty("older");
+  });
+
+  it("reads the segments of no other run to find it", async () => {
+    const page = "https://example.com/talks/talk";
+    const first = await fetchVideoRun(page, root);
+    if (!first.ok) throw new Error(first.reason);
+    for (let i = 0; i < 5; i++) {
+      const dir = join(root, `web-other-${i}`);
+      cpSync(first.dir, dir, { recursive: true });
+      writeFileSync(join(dir, "meta.json"), JSON.stringify({ ...first.meta, webpageUrl: `https://example.com/talks/${i}`, pageHash: `${i}` }));
+      writeFileSync(join(dir, "segments.json"), '[{"start":1,"end":5,"text":"of another run"}]');
+    }
+    unreadable.add("talk");
+    const parsed = vi.spyOn(JSON, "parse");
+    expect(await fetchVideoRun(page, root, { refresh: true })).toMatchObject({ ok: false, older: { dir: first.dir } });
+    const texts = parsed.mock.calls.map(([text]) => String(text));
+    expect(texts.filter((t) => t.includes("hello elephants"))).toHaveLength(1);
+    expect(texts.filter((t) => t.includes("of another run"))).toEqual([]);
   });
 
   it("does the same for a file on disk", async () => {

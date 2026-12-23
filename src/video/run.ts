@@ -107,8 +107,10 @@ export function readVideoRun(dir: string): VideoRun | undefined {
   return readWhole(dir, readFiles);
 }
 
+const readMeta = (dir: string) => readJson<Partial<VideoRunMeta>>(join(dir, "meta.json"));
+
 function readFiles(dir: string): VideoRun | undefined {
-  const meta = readJson<VideoRunMeta>(join(dir, "meta.json"));
+  const meta = readMeta(dir) as VideoRunMeta | undefined;
   const segments = readJson<VideoSegment[]>(join(dir, "segments.json"));
   if (!meta?.id || !Array.isArray(segments)) return undefined;
   // A run written before addresses were masked (see VideoMeta) still holds a
@@ -174,19 +176,22 @@ export async function fetchVideoRun(url: string, root: string, opts: VideoLadder
  * not be reached to say which run is its own. Two pages may differ by a part
  * of their address that is masked in what is kept: a run is only that of this
  * very page, by its hash, or by its whole address where that is what it holds.
+ * Only the metadata of the others is read, one run after the other: a root can
+ * hold years of transcripts.
  */
-function runOfPage(root: string, url: string): string | undefined {
+export function runOfPage(root: string, url: string): string | undefined {
   const page = videoSource(url, { anySite: true })?.url;
   if (!page) return undefined;
   const hash = pageHash(page);
-  const readAt = (meta: VideoRunMeta) => Date.parse(String(meta.fetchedAt)) || 0;
-  return listVideoRuns(root)
-    .filter(({ dir, meta }) => {
-      if (meta.pageHash === hash) return true;
-      const kept = readWhole(dir, (d) => readJson<Partial<VideoRunMeta>>(join(d, "meta.json")));
-      return !kept?.signed && kept?.webpageUrl === page;
-    })
-    .sort((a, b) => readAt(b.meta) - readAt(a.meta))[0]?.dir;
+  let found: { dir: string; readAt: number } | undefined;
+  for (const name of childNames(root)) {
+    const dir = join(root, name);
+    const kept = readWhole(dir, readMeta);
+    if (!kept?.id || !(kept.pageHash === hash || (!kept.signed && kept.webpageUrl === page))) continue;
+    const readAt = Date.parse(String(kept.fetchedAt)) || 0;
+    if (!found || readAt > found.readAt) found = { dir, readAt };
+  }
+  return found?.dir;
 }
 
 /** fetchVideoRun, without what is left of an earlier read when a refresh fails: a corpus says of each video what this read gave. */
@@ -285,17 +290,20 @@ function passageGroups(segments: VideoSegment[], chapterStarts: number[]): Video
 
 export { videoUrlAt };
 
+/** What a directory holds, by name and in a stable order, a run that is set aside at this instant included. */
+function childNames(dir: string): string[] {
+  try {
+    return [...new Set([...readdirSync(dir), ...setAside(dir)])].sort();
+  } catch {
+    return [];
+  }
+}
+
 /** The runs under a directory, in a stable order: the directory itself when it is one run, else its children that are. */
 export function listVideoRuns(dir: string): { dir: string; meta: VideoRunMeta; segments: VideoSegment[] }[] {
   const self = readVideoRun(dir);
   if (self) return [{ dir, ...self }];
-  let names: string[] = [];
-  try {
-    names = [...new Set([...readdirSync(dir), ...setAside(dir)])].sort();
-  } catch {
-    return [];
-  }
-  return names.flatMap((name) => {
+  return childNames(dir).flatMap((name) => {
     const child = join(dir, name);
     // No folder, no run: readVideoRun looks for none in a file.
     const run = readVideoRun(child);
@@ -321,7 +329,7 @@ export function unreadInCorpus(dir: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const v of Array.isArray(c?.videos) ? c.videos : []) {
     if (typeof v?.id !== "string" || typeof v.reason !== "string") continue;
-    const readAt = Date.parse(String(readWhole(join(dir, v.id), (d) => readJson<{ fetchedAt?: unknown }>(join(d, "meta.json")))?.fetchedAt));
+    const readAt = Date.parse(String(readWhole(join(dir, v.id), readMeta)?.fetchedAt));
     // NaN, when either date is missing, is later than nothing.
     if (!(readAt > Date.parse(String(c!.createdAt)))) out.set(v.id, v.reason);
   }
