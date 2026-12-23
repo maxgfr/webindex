@@ -113,10 +113,15 @@ const namedCacheDir = (): string | undefined => env("CACHE_DIR") ?? brand().cach
 // pages that differ by one are two entries. What the entry says of its address
 // is masked (see shownRead), and only the hash of the key names its file.
 //
+// A fragment is no part of it (canonicalizeUrl): it names a place in a page. In
+// a browser it can also name the page, where a script draws what it routes to
+// (`#/orders`, `#!about`, `#token=one`): a "browser" read is keyed by that one.
+//
 // Entries written under an older key simply miss and get overwritten — no
 // migration needed.
+const ROUTE = /^[^#]*(#(?:[!/]|(?!:~:)[^=&#]+=).*)$/s;
 export function cachePath(url: string, acceptLanguage = "", extractor: CacheNamespace = "native", variant: CacheVariant = ""): string {
-  const canon = canonicalizeUrl(url);
+  const canon = canonicalizeUrl(url) + (extractor === "browser" ? (ROUTE.exec(url.trim())?.[1] ?? "") : "");
   const domain = domainOf(url).replace(/[^a-z0-9.-]/gi, "_") || "url";
   // "browser" reads dropped overlays and consent panels from 1.28 on, and
   // Firecrawl's Markdown is now shaped to the requested format (see

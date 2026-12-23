@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { envName } from "../src/brand.js";
 import { readRenderedPage } from "../src/browser/read.js";
-import { cachedFetchAndExtract, resetCacheMode, setCacheMode } from "../src/cache.js";
+import { cachedFetchAndExtract, cachePath, resetCacheMode, setCacheMode } from "../src/cache.js";
 import { mcpPolicy, webindexAdapter } from "../src/cli.js";
 import { type ExtractResult, fetchAndExtract } from "../src/fetch.js";
 import { installFetchMock, routes } from "./fetchmock.js";
@@ -294,6 +294,26 @@ describe("cachedFetchAndExtract and the browser rung", () => {
     const plain = await cachedFetchAndExtract("https://x.test/a", {}, true, 3000);
     expect(plain.cached).toBeUndefined();
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps apart the pages one address draws by its fragment, and not the places in a page", async () => {
+    installFetchMock(routes([["x.test", { body: LONG }]]));
+    read.mockImplementation(async (url: string) => rendered(url, { text: `The document of ${url}. ${RENDERED}` }));
+    const at = async (url: string) => cachedFetchAndExtract(url, { browser: "always" }, true);
+    for (const [one, two] of [
+      ["#token=one", "#token=two"],
+      ["#/orders", "#/orders/2"],
+      ["#!about", "#!team"],
+    ]) {
+      expect((await at(`https://x.test/app${one}`)).text).toContain(`of https://x.test/app${one}.`);
+      expect(await at(`https://x.test/app${two}`)).not.toHaveProperty("cached");
+      expect(await at(`https://x.test/app${one}`)).toMatchObject({ cached: true, text: expect.stringContaining(`of https://x.test/app${one}.`) });
+    }
+    await at("https://x.test/a");
+    expect(await at("https://x.test/a#section")).toMatchObject({ cached: true });
+    expect(await at("https://x.test/a#:~:text=x=1")).toMatchObject({ cached: true });
+    // Only a browser draws it: the site is sent the same request for each.
+    expect(cachePath("https://x.test/app#/orders")).toBe(cachePath("https://x.test/app"));
   });
 
   it("predicts the browser from BROWSER_FETCH=always too", async () => {
