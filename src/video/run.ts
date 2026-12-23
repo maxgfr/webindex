@@ -90,12 +90,18 @@ const readJson = <T>(path: string): T | undefined => {
   }
 };
 
+/** What a run holds: its metadata and its segments. */
+export interface VideoRun {
+  meta: VideoRunMeta;
+  segments: VideoSegment[];
+}
+
 /** A run already on disk: its metadata and segments, or undefined when either is missing or unreadable. */
-export function readVideoRun(dir: string): { meta: VideoRunMeta; segments: VideoSegment[] } | undefined {
+export function readVideoRun(dir: string): VideoRun | undefined {
   return readWhole(dir, readFiles);
 }
 
-function readFiles(dir: string): { meta: VideoRunMeta; segments: VideoSegment[] } | undefined {
+function readFiles(dir: string): VideoRun | undefined {
   const meta = readJson<VideoRunMeta>(join(dir, "meta.json"));
   const segments = readJson<VideoSegment[]>(join(dir, "segments.json"));
   if (!meta?.id || !Array.isArray(segments)) return undefined;

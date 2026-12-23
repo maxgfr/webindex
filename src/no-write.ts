@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { envFlag } from "./brand.js";
 
 // The no-write gate.
@@ -105,27 +105,6 @@ export function writeFileAtomic(path: string, content: string | Uint8Array, mode
       unlinkSync(tmp);
     } catch {
       /* the temp file may never have been created */
-    }
-    throw e;
-  }
-}
-
-/**
- * Run `write`, which writes the files at `paths`; when it throws, put each of
- * them back as it was, byte for byte, and throw on. For files that only mean
- * something together: half a new set over half an old one is neither.
- */
-export function allOrNothing(paths: string[], write: () => void): void {
-  const before = paths.map((path) => {
-    const was = lstatSync(path, { throwIfNoEntry: false });
-    return { path, there: was !== undefined, content: was?.isFile() ? readFileSync(path) : undefined };
-  });
-  try {
-    write();
-  } catch (e) {
-    for (const f of before) {
-      if (f.content !== undefined) writeFileAtomic(f.path, f.content);
-      else if (!f.there) rmSync(f.path, { force: true });
     }
     throw e;
   }

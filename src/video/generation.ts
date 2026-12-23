@@ -172,7 +172,7 @@ function carry(from: string, to: string, without: ReadonlySet<string>, within = 
     if (entry.isDirectory()) {
       if (!there) mkdirSync(target);
       carry(source, target, without, `${within}${name}/`);
-      if (!there) chmodSync(target, entry.mode & 0o7777);
+      chmodSync(target, entry.mode & 0o7777);
     } else if (!there) link(source, target, entry);
   }
 }

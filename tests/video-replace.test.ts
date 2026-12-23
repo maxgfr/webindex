@@ -1,18 +1,40 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchVideoRun, listVideoRuns, readVideoRun, resetVideoLadderCache, searchVideoRuns, setVideoDeps, type VideoRunner } from "../src/video.js";
+import {
+  extractFrames,
+  fetchVideoRun,
+  listVideoRuns,
+  readVideoRun,
+  resetVideoLadderCache,
+  searchVideoRuns,
+  setVideoDeps,
+  type VideoRunner,
+} from "../src/video.js";
 
 // A run is replaced whole. Every step of a replacement that changes the disk
-// goes through here, and past `disk.left` of them none does: what a process
-// killed at that instant leaves.
-const disk = vi.hoisted(() => ({ left: Number.POSITIVE_INFINITY, steps: 0 }));
+// in `disk.root` goes through here, and past `disk.left` of them none does:
+// what a process killed at that instant leaves.
+const disk = vi.hoisted(() => ({ root: "", left: Number.POSITIVE_INFINITY, steps: 0 }));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   const change = <A extends unknown[], R>(f: (...args: A) => R) =>
     function step(...args: A): R {
+      if (!args.some((a) => typeof a === "string" && a.startsWith(disk.root))) return f(...args);
       if (disk.left-- <= 0) throw new Error("killed");
       disk.steps++;
       return f(...args);
@@ -34,19 +56,31 @@ vi.mock("node:fs", async (original) => {
 
 const ZOO = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
 const WORDS: Record<string, string> = { en: "hello elephants over there", fr: "bonjour les elephants" };
-const ok = (stdout = "") => ({ ok: true, status: 0, stdout, stderr: "" });
-/** What yt-dlp writes on its side is not a step of ours. */
-const theirs = (path: string, text: string) => {
-  const { left, steps } = disk;
-  disk.left = Number.POSITIVE_INFINITY;
-  writeFileSync(path, text);
-  Object.assign(disk, { left, steps });
-};
-const run: VideoRunner = async (_cmd, args) => {
+const ok = (stdout = "", stderr = "") => ({ ok: true, status: 0, stdout, stderr });
+/** The times of the pictures ffmpeg finds, and what happens elsewhere while it looks. */
+let shown: number[];
+let meanwhile: () => Promise<unknown>;
+const run: VideoRunner = async (cmd, args) => {
+  if (cmd === "ffmpeg") {
+    const out = args[args.length - 1]!;
+    if (args.includes("rawvideo")) {
+      await meanwhile();
+      writeFileSync(out, "");
+      return ok();
+    }
+    shown.forEach((t, i) => {
+      writeFileSync(join(dirname(out), `000${i + 1}.jpg`), `picture at ${t}`);
+    });
+    return ok("", shown.map((t, i) => `[Parsed_showinfo_1 @ 0x1] n:   ${i} pts: ${t} pts_time:${t} duration:1`).join("\n"));
+  }
   if (args.includes("-J"))
     return ok(JSON.stringify({ id: "jNQXAC9IVRw", extractor_key: "Youtube", title: "Zoo", duration: 9, webpage_url: ZOO, subtitles: { en: [], fr: [] } }));
+  if (!args.includes("--write-subs")) {
+    writeFileSync(join(dirname(args[args.indexOf("-o") + 1]!), "video.mp4"), "mp4");
+    return ok();
+  }
   const lang = args[args.indexOf("--sub-langs") + 1]!;
-  theirs(join(dirname(args[args.indexOf("-o") + 1]!), `sub.${lang}.vtt`), `WEBVTT\n\n00:01.000 --> 00:05.000\n${WORDS[lang]}\n`);
+  writeFileSync(join(dirname(args[args.indexOf("-o") + 1]!), `sub.${lang}.vtt`), `WEBVTT\n\n00:01.000 --> 00:05.000\n${WORDS[lang]}\n`);
   return ok();
 };
 
@@ -54,7 +88,10 @@ let root: string;
 const alive = () => Object.assign(disk, { left: Number.POSITIVE_INFINITY, steps: 0 });
 beforeEach(() => {
   alive();
-  root = mkdtempSync(join(tmpdir(), "video-replace-"));
+  root = realpathSync(mkdtempSync(join(tmpdir(), "video-replace-")));
+  disk.root = root;
+  shown = [1, 2, 6];
+  meanwhile = async () => {};
   setVideoDeps({ run, have: () => true });
 });
 afterEach(() => {
@@ -168,5 +205,59 @@ describe("replacing a run", () => {
     expect(await fetchVideoRun(ZOO, root)).toMatchObject({ ok: true, reused: true });
     await read("fr");
     expect(languages(dir)).toBe("fr");
+  });
+
+  /** The times of the frames, each as frames.json, FRAMES.md and the pictures have them, as one list when they agree. */
+  const times = (dir: string): string => {
+    const listed = JSON.parse(readFileSync(join(dir, "frames.json"), "utf8")) as { time: number }[];
+    const shownIn = [...readFileSync(join(dir, "FRAMES.md"), "utf8").matchAll(/!\[00:0(\d)\]/g)].map((m) => m[1]);
+    const pictures = readdirSync(join(dir, "frames")).filter((f) => f.endsWith(".jpg"));
+    const taken = pictures.map((f) => readFileSync(join(dir, "frames", f), "utf8").slice(-1));
+    return [...new Set([listed.map((f) => f.time).join(), shownIn.join(), taken.join()])].join(" and ");
+  };
+
+  it("leaves the older frames or the new ones, wherever an extraction is killed", async () => {
+    const { dir } = await read("en");
+    await extractFrames(dir);
+    shown = [3, 4, 5];
+    alive();
+    expect(await extractFrames(dir)).toMatchObject({ ok: true });
+    const steps = disk.steps;
+    const seen: string[] = [];
+    for (let n = 0; n < steps; n++) {
+      alive();
+      rmSync(root, { recursive: true, force: true });
+      mkdirSync(root);
+      await read("en");
+      shown = [1, 2, 6];
+      await extractFrames(dir);
+      writeFileSync(join(dir, "frames", "notes.txt"), "mine");
+      shown = [3, 4, 5];
+      disk.left = n;
+      await extractFrames(dir).catch(() => {});
+      alive();
+      if (existsSync(join(place(dir), "lock"))) writeFileSync(join(place(dir), "lock"), gonePid());
+      // Used again by the next process, which finds the run where it was.
+      expect(await fetchVideoRun(ZOO, root)).toMatchObject({ ok: true, reused: true, dir });
+      const found = times(dir);
+      expect(["1,2,6", "3,4,5"], `killed at step ${n + 1} of ${steps}`).toContain(found);
+      seen.push(found);
+      expect(await extractFrames(dir)).toMatchObject({ ok: true });
+      expect(times(dir)).toBe("3,4,5");
+      expect(readFileSync(join(dir, "frames", "notes.txt"), "utf8")).toBe("mine");
+      expect(readdirSync(root)).toEqual([basename(dir)]);
+    }
+    expect(new Set(seen)).toEqual(new Set(["1,2,6", "3,4,5"]));
+  }, 60_000);
+
+  it("quotes beside the frames the transcript they are put with, refreshed or not while they were extracted", async () => {
+    const { dir } = await read("en");
+    meanwhile = () => read("fr");
+    const r = await extractFrames(dir);
+    if (!r.ok) throw new Error(r.reason);
+    expect(languages(dir)).toBe("fr");
+    expect(r.frames[0]!.text).toContain(WORDS.fr);
+    expect(readFileSync(r.markdown, "utf8")).toContain(WORDS.fr);
+    expect(readFileSync(r.markdown, "utf8")).not.toContain(WORDS.en);
   });
 });
