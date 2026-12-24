@@ -15939,7 +15939,7 @@ init_private_dir();
 init_text();
 init_shared();
 import { createHash as createHash5, randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync12, mkdirSync as mkdirSync8, readdirSync as readdirSync9, readFileSync as readFileSync14, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync9, rmdirSync as rmdirSync2, statSync as statSync10, writeFileSync as writeFileSync11 } from "fs";
+import { existsSync as existsSync12, lstatSync as lstatSync6, mkdirSync as mkdirSync8, readdirSync as readdirSync9, readFileSync as readFileSync14, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync9, rmdirSync as rmdirSync2, statSync as statSync10, writeFileSync as writeFileSync11 } from "fs";
 import { basename as basename6, dirname as dirname4, isAbsolute as isAbsolute3, join as join18, resolve as resolve6 } from "path";
 function repoCacheRoot() {
   return env("REPO_DIR") ?? brand().repoDir ?? userTmpDir("repos");
@@ -16186,37 +16186,78 @@ function askedToSignIn(r) {
 var remoteEnv = () => ({ GIT_TERMINAL_PROMPT: "0", ...process.env, LC_ALL: "C" });
 var CHECKED_OUT = "checked-out";
 async function gitOut(dir, ...args) {
-  const r = await shAsync("git", ["-C", dir, ...args], { timeoutMs: fetchTimeoutMs() });
-  return r.ok ? r.stdout.trim() : void 0;
+  const r = await shAsync("git", ["-C", dir, ...args], { timeoutMs: fetchTimeoutMs(), env: remoteEnv() });
+  if (!r.ok) throw new Error(r.stderr.trim() || `exit ${r.status}`);
+  return r.stdout;
 }
-var modifiedFiles = async (dir) => await gitOut(dir, "status", "--porcelain", "--untracked-files=no", "--no-renames", "--ignore-submodules=all") ?? "";
+var modifiedFiles = async (dir) => (await gitOut(dir, "status", "--porcelain", "--untracked-files=no", "--no-renames", "--ignore-submodules=all")).trim();
+async function checkedOut(dir) {
+  const r = await shAsync("git", ["-C", dir, "rev-parse", "--verify", "--quiet", "HEAD"], { timeoutMs: fetchTimeoutMs() });
+  if (!r.ok && !(r.status === 1 && !r.stderr.trim())) throw new Error(r.stderr.trim() || `exit ${r.status}`);
+  return r.stdout.trim();
+}
 async function recordCheckout(dir) {
-  writeFileSync11(join18(dir, ".git", CHECKED_OUT), `${await gitOut(dir, "rev-parse", "HEAD") ?? ""}
-${await modifiedFiles(dir)}`);
+  const [head, modified] = await Promise.all([checkedOut(dir), modifiedFiles(dir)].map((p) => p.catch(() => "")));
+  writeFileSync11(join18(dir, ".git", CHECKED_OUT), `${head}
+${modified}`);
 }
 async function holdsWork(dir) {
   const git = join18(dir, ".git");
   const recorded = existsSync12(join18(git, CHECKED_OUT)) ? readFileSync14(join18(git, CHECKED_OUT), "utf8") : void 0;
   const at = recorded?.indexOf("\n") ?? -1;
   if (await modifiedFiles(dir) !== (recorded?.slice(at + 1) ?? "")) return true;
-  if (recorded === void 0 && (await gitOut(dir, "for-each-ref", "--format=x", "refs/heads") ?? "").length > 1) return true;
-  if (recorded !== void 0 && await gitOut(dir, "rev-parse", "HEAD") === recorded.slice(0, at)) return false;
-  const cloned = existsSync12(join18(git, "logs", "HEAD")) && /^\S+ (\S+) .*\tclone:/.exec(readFileSync14(join18(git, "logs", "HEAD"), "utf8"))?.[1];
-  const known = ["--remotes", ...existsSync12(join18(git, "FETCH_HEAD")) ? ["FETCH_HEAD"] : [], ...cloned ? [cloned] : []];
-  return !!await gitOut(dir, "rev-list", "--max-count=1", "HEAD", "--not", ...known, "--");
+  if (recorded === void 0 && (await gitOut(dir, "for-each-ref", "--format=x", "refs/heads")).trim().length > 1) return true;
+  const head = await checkedOut(dir);
+  if (!head || recorded !== void 0 && head === recorded.slice(0, at)) return false;
+  const log = existsSync12(join18(git, "logs", "HEAD")) ? readFileSync14(join18(git, "logs", "HEAD"), "utf8") : "";
+  const fetched = [...log.matchAll(/^\S+ (\S+) .*\t(?:clone:|reset: moving to FETCH_HEAD$)/gm)].map((m) => m[1]);
+  const known = ["--remotes", ...existsSync12(join18(git, "FETCH_HEAD")) ? ["FETCH_HEAD"] : [], ...new Set(fetched)];
+  return !!(await gitOut(dir, "rev-list", "--max-count=1", "--ignore-missing", head, "--not", ...known, "--")).trim();
+}
+async function coversUntracked(dir) {
+  const added = (await gitOut(dir, "diff", "--cached", "--no-renames", "--ignore-submodules=all", "--diff-filter=D", "--name-only", "-z", "FETCH_HEAD")).split(
+    "\0"
+  );
+  const kinds = /* @__PURE__ */ new Map();
+  const kindOf3 = (path) => {
+    if (!kinds.has(path)) {
+      const st = lstatSync6(join18(dir, path), { throwIfNoEntry: false });
+      kinds.set(path, !st ? void 0 : !st.isDirectory() ? "file" : existsSync12(join18(dir, path, ".git")) ? "repository" : "folder");
+    }
+    return kinds.get(path);
+  };
+  const inTheWay = /* @__PURE__ */ new Set();
+  for (const path of added) {
+    for (let end = path.indexOf("/"); path; end = path.indexOf("/", end + 1)) {
+      const part = end === -1 ? path : path.slice(0, end);
+      const kind = kindOf3(part);
+      if (kind === "repository") return true;
+      if (kind === "file" || kind === "folder" && end === -1) inTheWay.add(part);
+      if (kind !== "folder" || end === -1) break;
+    }
+  }
+  const paths = [...inTheWay];
+  for (let i = 0; i < paths.length; i += 200) {
+    if (await gitOut(dir, "--literal-pathspecs", "ls-files", "--others", "-z", "--", ...paths.slice(i, i + 200))) return true;
+  }
+  return false;
+}
+async function refuseIf(look, ref, dir) {
+  let why;
+  try {
+    if (await look(dir))
+      why = `${dir} holds edits, files, commits or branches that this tool did not make, and a refresh would discard them (it is unchanged). Push or move them, or set`;
+  } catch (e) {
+    why = `git could not tell whether ${dir} holds work that a refresh would discard: ${e.message} (it is unchanged). Try again, remove it if it is a broken clone, or set`;
+  }
+  if (why === void 0) return;
+  throw Object.assign(new Error(`refresh refused for ${shownUrl(ref.cloneUrl)}: ${why} ${envName("REPO_DIR")} to another directory.`), { cachedTree: dir });
 }
 async function refreshClone(ref, dir, branch) {
   if (offlineRemote(ref.cloneUrl)) {
     throw Object.assign(new Error(`offline: ${shownUrl(ref.cloneUrl)} was not refreshed (the cached tree at ${dir} is unchanged)`), { cachedTree: dir });
   }
-  if (await holdsWork(dir)) {
-    throw Object.assign(
-      new Error(
-        `refresh refused for ${shownUrl(ref.cloneUrl)}: ${dir} holds edits, commits or branches that this tool did not make, and a refresh would discard them (it is unchanged). Push or move them, or set ${envName("REPO_DIR")} to another directory.`
-      ),
-      { cachedTree: dir }
-    );
-  }
+  await refuseIf(holdsWork, ref, dir);
   deepened.delete(dir);
   const probe = await shAsync("git", ["-C", dir, "rev-parse", "--is-shallow-repository"], { timeoutMs: 1e4 });
   const shallow = probe.stdout.trim() !== "false";
@@ -16230,6 +16271,7 @@ async function refreshClone(ref, dir, branch) {
       cachedTree: dir
     });
   }
+  await refuseIf(coversUntracked, ref, dir);
   const reset = await shAsync("git", ["-C", dir, "reset", "--quiet", "--hard", "FETCH_HEAD"], { timeoutMs: fetchTimeoutMs(), env: gitEnv });
   if (!reset.ok) throw new Error(`refresh of ${dir} fetched ${shownUrl(ref.cloneUrl)} but could not check it out: ${gitSaid(ref, reset)}`);
   if (existsSync12(join18(dir, ".git", CHECKED_OUT))) await recordCheckout(dir);

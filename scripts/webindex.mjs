@@ -19896,7 +19896,7 @@ init_private_dir();
 init_text();
 init_shared();
 import { createHash as createHash7, randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync15, mkdirSync as mkdirSync9, readdirSync as readdirSync11, readFileSync as readFileSync20, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync8, rmdirSync as rmdirSync2, statSync as statSync11, writeFileSync as writeFileSync11 } from "fs";
+import { existsSync as existsSync15, lstatSync as lstatSync7, mkdirSync as mkdirSync9, readdirSync as readdirSync11, readFileSync as readFileSync20, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync8, rmdirSync as rmdirSync2, statSync as statSync11, writeFileSync as writeFileSync11 } from "fs";
 import { basename as basename6, dirname as dirname5, isAbsolute as isAbsolute4, join as join26, resolve as resolve7 } from "path";
 function resolveRepo(raw, opts = {}) {
   const trimmed = raw.trim();
