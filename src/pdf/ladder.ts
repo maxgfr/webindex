@@ -183,6 +183,24 @@ async function viaOcr(bytes: Buffer): Promise<RungResult> {
   return { failure: "ocr: the conversion failed on this document" };
 }
 
+/**
+ * Whether the built-in reader gave the codes of glyphs, not characters. A subset
+ * font may number its glyphs as it likes, and the numbers come out as printable
+ * ASCII in runs of a word's length ("+4'0%$ (#/"), which the shape checks of
+ * assessPdfText take for prose. Letters and digits tell them apart: over 578 local
+ * PDFs a readable text had 0.62 of its characters or more, codes had under 0.6
+ * in all but one. Rules, dotted leaders and the like are left out of the count.
+ */
+function isGlyphCodes(text: string): boolean {
+  let word = 0;
+  let other = 0;
+  for (const c of text) {
+    if (/[\p{L}\p{N}\p{M}]/u.test(c)) word++;
+    else if (!/[\s_\-.=]/.test(c)) other++;
+  }
+  return word + other >= 200 && word < 0.6 * (word + other);
+}
+
 async function runRung(id: PdfExtractorId, bytes: Buffer, opts: PdfLadderOptions): Promise<RungResult> {
   try {
     // `--format pdf` rather than letting anydoc sniff: this rung is only ever
@@ -198,7 +216,8 @@ async function runRung(id: PdfExtractorId, bytes: Buffer, opts: PdfLadderOptions
       // it can legitimately fail on one URL and work on the next.
       return text === undefined ? {} : { text };
     }
-    return { text: pdfToText(bytes) };
+    const text = pdfToText(bytes);
+    return isGlyphCodes(text) ? { failure: "native: this PDF numbers its glyphs itself, and the built-in reader does not follow font tables" } : { text };
   } catch {
     return {}; // a rung must never take the run down
   }

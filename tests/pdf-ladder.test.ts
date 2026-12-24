@@ -190,6 +190,19 @@ describe("extractPdf", () => {
     expect(r.reason).toMatch(/no text layer/i);
   });
 
+  // A subset font numbers its glyphs in the order the page uses them. Its codes
+  // are printable ASCII with spaces between, and were cited as the document.
+  it("does not take a font's glyph numbers for text", async () => {
+    const order = [...new Set(PROSE)].filter((c) => c !== " ");
+    const codes = [...PROSE].map((c) => (c === " " ? c : `\\${(0x21 + order.indexOf(c)).toString(8).padStart(3, "0")}`)).join("");
+    const pdf = Buffer.from(`%PDF-1.4\nstream\nBT (${codes}) Tj ET\nendstream\n`, "latin1");
+    const r = await extractPdf(pdf, { engines: ["native"] });
+    expect(r.text).toBe("");
+    expect(r.reason).toMatch(/numbers its glyphs itself/);
+    const digits = Buffer.from(`%PDF-1.4\nstream\nBT (${"12,450.00 $ | 3.1 % | (87) ".repeat(20)}) Tj ET\nendstream\n`, "latin1");
+    expect((await extractPdf(digits, { engines: ["native"] })).via).toBe("native");
+  });
+
   it("never throws, whatever the bytes are", async () => {
     const r = await extractPdf(Buffer.from([0x00, 0xff, 0xfe, 0x01]), { engines: ["native"] });
     expect(r.text).toBe("");
