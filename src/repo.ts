@@ -713,6 +713,9 @@ async function freshClone(ref: RepoRef, dir: string, branch: string | undefined)
     // Asking again without the filter gets the same answer.
     if (askedToSignIn(first) || /^fatal: repository '.*' not found$/m.test(first.stderr))
       throw new Error(`git clone failed for ${shownUrl(ref.cloneUrl)}: ${gitSaid(ref, first)}`);
+    // Neither does a clone that ran out of time: it only waits as long again.
+    if (first.status === 124)
+      throw new Error(`git clone of ${shownUrl(ref.cloneUrl)} did not finish in ${cloneTimeoutMs() / 1000} s (raise ${envName("GIT_CLONE_TIMEOUT_MS")})`);
     // Some servers reject partial-clone filters outright. Retry without.
     done = await attempt(false);
     if (!done.r.ok) {

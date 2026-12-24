@@ -1187,6 +1187,22 @@ describe("cloning, against a real local repository", () => {
     expect(existsSync(join(dir, "c.md"))).toBe(true);
   });
 
+  it.skipIf(process.platform === "win32")("does not start a clone that ran out of time over again", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "webindex-git-"));
+    const path = process.env.PATH;
+    try {
+      vi.stubEnv(envName("GIT_CLONE_TIMEOUT_MS"), "1000");
+      process.env.PATH = `${bin}:${path}`;
+      writeFileSync(join(bin, "git"), `#!/bin/sh\necho x >> "${join(bin, "calls")}"\nexec sleep 20\n`, { mode: 0o755 });
+      await expect(ensureClone(resolveRepo(`file://${origin}`))).rejects.toThrow(/did not finish in 1 s \(raise \w+GIT_CLONE_TIMEOUT_MS\)/);
+      expect(readFileSync(join(bin, "calls"), "utf8")).toBe("x\n");
+    } finally {
+      process.env.PATH = path;
+      vi.unstubAllEnvs();
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32")("refuses to refresh when git cannot look for work", async () => {
     const ref = resolveRepo(`file://${origin}`);
     const dir = await ensureClone(ref);
