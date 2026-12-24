@@ -107,6 +107,12 @@ describe("htmlToMarkdown: inline", () => {
     expect(md("<p><code>a*b_c</code></p>")).toBe("`a*b_c`");
   });
 
+  it("writes code elements that touch as one span: two fences that touch are neither's", () => {
+    expect(md("<p><code>A</code><code>...</code><code>B</code> or <kbd>Ctrl</kbd><code>`</code></p>")).toBe("`A...B` or `` Ctrl` ``");
+    expect(md("<p><code>a</code> <code>b</code><b><code>c</code></b><code>d</code></p>")).toBe("`a` `b`**`c`**`d`");
+    expect(md("<p><code>a</code></p><p><code>b</code></p>")).toBe("`a`\n\n`b`");
+  });
+
   it("writes links with absolute targets, resolved against the base URL", () => {
     expect(md('<p>See <a href="/docs/start">the guide</a> and <a href="https://x.test/">x</a>.</p>', "https://d.test/a/b")).toBe(
       "See [the guide](https://d.test/docs/start) and [x](https://x.test/).",

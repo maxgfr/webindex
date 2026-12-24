@@ -299,6 +299,8 @@ class Writer {
   /** The list closed last: its container's depth, its kind, and how many lines were written by then. */
   private closedList?: { depth: number; ordered: boolean; alt: boolean; lines: number };
   /** An emphasis just written that ends in punctuation, whose closing marker a letter pushed next would spoil. */
+  /** The code span just written, which one that touches it joins: two fences side by side are neither's. */
+  private code?: { at: number; core: string };
   private flanked?: { at: number; marker: string; core: string; start: boolean };
 
   text(raw: string): void {
@@ -477,6 +479,7 @@ class Writer {
     const text = this.parts.join("");
     this.parts = [];
     this.flanked = undefined;
+    this.code = undefined;
     this.pendingSpace = false;
     this.frames = open.map((f) => ({ ...f, start: 0 }));
     const level = this.heading;
@@ -554,11 +557,20 @@ class Writer {
     this.pendingSpace = false;
     if (this.flanked && this.flanked.at >= f.start) this.flanked = undefined;
     const content = this.parts.splice(f.start).join("");
-    const core = content.trim();
+    let core = content.trim();
     const lead = content.slice(0, content.length - content.trimStart().length);
     const trail = content.slice(content.trimEnd().length);
     this.whitespace(lead);
     if (core) {
+      if (f.kind === "code") {
+        // Joined only in the element that holds both, not across the start of one still open.
+        const before = this.code;
+        if (before && !this.pendingSpace && before.at === this.parts.length - 1 && (this.frames[this.frames.length - 1]?.start ?? 0) <= before.at) {
+          core = before.core + core;
+          this.parts.pop();
+        }
+        this.code = { at: this.parts.length + Number(this.pendingSpace), core };
+      } else if (this.code && this.code.at >= f.start) this.code = undefined;
       let markdown = wrapInline(f, core, this.heading > 0);
       // A "!" straight before a link's "[" would turn the link into an image.
       const last = this.parts.length - 1;
