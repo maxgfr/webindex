@@ -69,9 +69,13 @@ export function parseRobots(body: string, userAgent: string): Robots {
   const sitemaps: string[] = [];
 
   let current: string[] = [];
-  // Consecutive User-agent lines share one group; the first rule line after
-  // them closes the header and starts the body.
+  // Consecutive User-agent lines share one group; its first rule closes the
+  // header and starts the body. No other record does (RFC 9309 2.2.4).
   let inHeader = false;
+  // The agents named since the last record of another kind, whom a Crawl-delay
+  // is for: it is no part of the RFC, and files give one per agent.
+  let named: string[] = [];
+  let naming = false;
 
   // A bare CR is an end of line too (RFC 9309's EOL): an old Mac-style file
   // would otherwise be one User-agent line whose value swallowed every rule.
@@ -89,20 +93,22 @@ export function parseRobots(body: string, userAgent: string): Robots {
     }
     if (field === "user-agent") {
       if (!inHeader) current = [];
+      if (!naming) named = [];
       const token = value === "*" ? "*" : productToken(value);
       if (token) current.push(token);
-      inHeader = true;
+      if (token) named.push(token);
+      inHeader = naming = true;
       for (const g of current) if (!groups.has(g)) groups.set(g, []);
       continue;
     }
-    inHeader = false;
-    if (!current.length) continue;
+    naming = false;
     if (field === "allow" || field === "disallow") {
+      inHeader = false;
       for (const g of current) groups.get(g)!.push({ allow: field === "allow", path: value });
     } else if (field === "crawl-delay") {
       // `Number("")` is 0: an empty value would silently remove the default floor.
       const n = value === "" ? Number.NaN : Number(value);
-      if (Number.isFinite(n) && n >= 0) for (const g of current) delays.set(g, n * 1000);
+      if (Number.isFinite(n) && n >= 0) for (const g of named) delays.set(g, n * 1000);
     }
   }
 

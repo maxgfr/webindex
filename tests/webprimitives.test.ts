@@ -249,6 +249,18 @@ describe("decodeLocal", () => {
 });
 
 describe("robots.txt", () => {
+  it("does not end a group's user-agent lines at a record it does not know (RFC 9309 2.2.4)", () => {
+    for (const other of ["Host: a.test", "Foo: bar", "Crawl-delay: 5"]) {
+      const file = `User-agent: webindex\n${other}\nUser-agent: Other\nDisallow: /private\n\nUser-agent: *\nDisallow: /`;
+      expect(isAllowed(parseRobots(file, "webindex"), "https://a.test/private/x")).toBe(false);
+      expect(isAllowed(parseRobots(file, "webindex"), "https://a.test/open")).toBe(true);
+      expect(isAllowed(parseRobots(file, "Other"), "https://a.test/private/x")).toBe(false);
+    }
+    // A Crawl-delay stays with the agents named just above it.
+    const delays = "User-agent: a\nUser-agent: b\nCrawl-delay: 5\nUser-agent: c\nCrawl-delay: 10\nDisallow: /x";
+    expect(["a", "b", "c"].map((ua) => parseRobots(delays, ua).crawlDelayMs)).toEqual([5000, 5000, 10_000]);
+  });
+
   const FILE = `
 # a comment
 User-agent: *
