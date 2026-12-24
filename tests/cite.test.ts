@@ -655,3 +655,36 @@ describe("comments and code, whichever opens first", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
+
+describe("Windows line endings", () => {
+  it("reads a report the same with CRLF as with LF", () => {
+    const text = [
+      "~~~js",
+      "sample [S1]",
+      "~~~",
+      "",
+      "Claim [S2].",
+      "",
+      "[S3]: https://a.test/",
+      "",
+      "| Head [S4] |",
+      "| --- |",
+      "| Cell [S5] |",
+      "",
+      "Sources",
+      "-------",
+      "- [S6] a",
+      "",
+      "## References",
+      "- [S7] b",
+    ].join("\n");
+    const opts = { exclude: (lines: readonly string[]) => appendixMask(lines) };
+    const crlf = text.replace(/\n/g, "\r\n");
+    expect(collectCitations(crlf, isSource, opts)).toEqual(collectCitations(text, isSource, opts));
+    expect(collectCitations(text, isSource, opts).grounding).toEqual(["S2", "S5"]);
+    expect(extractClaimUnits(crlf, opts)).toEqual(extractClaimUnits(text, opts));
+    // The masks take a caller's own lines, split on "\n" alone.
+    expect(codeMask(crlf.split("\n"))).toEqual(codeMask(text.split("\n")));
+    expect(appendixMask(crlf.split("\n"))).toEqual(appendixMask(text.split("\n")));
+  });
+});

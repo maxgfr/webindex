@@ -86,6 +86,9 @@ export function parseFileLine(token: string): { path: string; start: number; end
   return { path: m[1] as string, start, end };
 }
 
+/** A line without the CR that splitting a CRLF text on "\n" leaves at its end: no pattern here expects one. */
+const chomp = (line: string): string => (line.endsWith("\r") ? line.slice(0, -1) : line);
+
 // ── Masking: what cannot ground a claim ─────────────────────────────────────
 
 /**
@@ -263,7 +266,7 @@ function bareTitle(text: string): string {
 
 /** A heading at line `i` — ATX, or setext underlined on the next line — as its level and bare text. */
 function headingAt(lines: readonly string[], i: number): { level: number; text: string } | undefined {
-  const line = lines[i] as string;
+  const line = chomp(lines[i] as string);
   // Trimmed in code rather than by `\s*$` around a lazy group: every pattern
   // here stays linear on a line of ten thousand spaces.
   const atx = /^\s{0,3}(#{1,6})(?:\s+(.*))?$/.exec(line);
@@ -410,7 +413,7 @@ function tableCells(line: string): string {
  * whether the assertions are grounded.
  */
 export function extractClaimUnits(text: string, opts: ClaimUnitOptions = {}): ClaimUnit[] {
-  const lines = stripHtmlComments(text).split("\n");
+  const lines = stripHtmlComments(text).split("\n").map(chomp);
   const code = codeMask(lines);
   const extra = opts.exclude ? opts.exclude(lines) : [];
   const skip = (i: number) => code[i] === true || extra[i] === true;

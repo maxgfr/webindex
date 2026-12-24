@@ -40,7 +40,8 @@ export interface Fence {
   len: number;
 }
 
-const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/;
+// Not `.`, which stops at the CR a CRLF line keeps when split on "\n".
+const FENCE_LINE = /^\s*(`{3,}|~{3,})([^\n]*)$/;
 
 /**
  * The fence open after `line`, given the one open before it. A fence closes the
