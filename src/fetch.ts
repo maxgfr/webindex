@@ -58,7 +58,7 @@ import { paidNote, type ReadObstacle, readObstacle, signInNote, signInPage, unkn
 import { cutAround, DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
 import { redactUrls } from "./redact.js";
 import { declaresPaidContent } from "./structured.js";
-import { trimBlankLines } from "./trim.js";
+import { cutText, trimBlankLines } from "./trim.js";
 
 export { challengePage, looksLikeJunkExtraction, readFellShort };
 
@@ -2446,7 +2446,7 @@ export function focusedSnippet(text: string, question: string, opts: { maxChars?
       sentences.push({ text: t, line: i, section: headingTerms.length - 1, terms: matcher.matchLine(t), prose: PROSE_END.test(t) });
     }
   }
-  if (!sentences.length) return lines.slice(0, 4).join(" ").slice(0, maxChars).trim();
+  if (!sentences.length) return cutText(lines.slice(0, 4).join(" "), maxChars).trim();
 
   // How rare each term is here: an inverse document frequency over the sentences.
   const df = new Map<string, number>();
@@ -2492,7 +2492,7 @@ export function focusedSnippet(text: string, question: string, opts: { maxChars?
   // A sentence longer than the snippet is cut around what it matches.
   const from = cutAround(chosen[0]!.text, Math.max(1, maxChars - lead.length), (piece) => matcher.matchLine(piece).size);
   const out = lead + passage.slice(from);
-  return out.slice(0, maxChars).trim();
+  return cutText(out, maxChars).trim();
 }
 
 // Back-compat alias — a short query-focused excerpt. Kept so existing callers
@@ -2506,7 +2506,7 @@ export function bestExcerpt(text: string, question: string, maxChars = 360): str
 export function capExtract(text: string, depth: "summary" | "standard" | "deep"): string {
   const cap = depth === "deep" ? Infinity : depth === "standard" ? 8000 : 4000;
   if (text.length <= cap) return text;
-  const slice = text.slice(0, cap);
+  const slice = cutText(text, cap);
   const lastNl = slice.lastIndexOf("\n");
   return (lastNl > cap * 0.6 ? slice.slice(0, lastNl) : slice) + "\n\n… [truncated]";
 }

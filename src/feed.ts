@@ -3,6 +3,7 @@ import { gunzip } from "node:zlib";
 import { decodeBody } from "./charset.js";
 import { decodeEntities, httpGet } from "./fetch.js";
 import { BLOCK_TAGS, closeTagRe, dropElements, htmlAttributes, INLINE_TAGS, LOOSE_TAG_RE, RAW_TEXT_ELEMENTS, TAG_RE, tagName } from "./html.js";
+import { cutText } from "./trim.js";
 
 // Feeds and sitemaps: the two machine-readable indexes a site publishes about
 // itself.
@@ -216,7 +217,7 @@ function proseText(block: string, atom: boolean, ...names: string[]): string | u
 // A summary, not the article. Only a fallback from full content is clipped.
 const SUMMARY_MAX = 500;
 function clip(s: string | undefined): string | undefined {
-  return s && s.length > SUMMARY_MAX ? `${s.slice(0, SUMMARY_MAX).trimEnd()}…` : s;
+  return s && s.length > SUMMARY_MAX ? `${cutText(s, SUMMARY_MAX).trimEnd()}…` : s;
 }
 
 function resolveUrl(href: string, base: string | undefined): string {

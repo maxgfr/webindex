@@ -22,7 +22,7 @@ import { cosine, embed, embedPrefixes } from "./embed.js";
 import { httpJson } from "./fetch.js";
 import { cachedProbe, type ProbeEntry } from "./probe.js";
 import { type Bm25Doc, bm25Score, buildBm25Index, rrf } from "./rank.js";
-import { trimTrailing } from "./trim.js";
+import { cutText, trimTrailing } from "./trim.js";
 
 /** Where the local Qdrant answers. `off` disables the store. */
 export function qdrantBase(): string {
@@ -230,11 +230,17 @@ export async function hybridSearch<D extends HybridDoc>(
   // microtask that cannot run until the synchronous scoring below yields. One
   // thread, one turn. The ordering costs nothing and buys the probe; the real
   // saving in this function is scoring each document once.
-  const embedding = embed([queryPrefix + question, ...docs.map((d) => docPrefix + clip([d.title, d.headings, d.body].filter(Boolean).join("\n"), maxChars))], {
-    ...(opts.base !== undefined ? { base: opts.base } : {}),
-    ...(opts.model !== undefined ? { model: opts.model } : {}),
-    ...(opts.signal ? { signal: opts.signal } : {}),
-  });
+  const embedding = embed(
+    [
+      queryPrefix + question,
+      ...docs.map((d) => docPrefix + cutText([d.title, d.headings, d.body].filter(Boolean).join("\n"), maxChars > 0 ? maxChars : Number.POSITIVE_INFINITY)),
+    ],
+    {
+      ...(opts.base !== undefined ? { base: opts.base } : {}),
+      ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    },
+  );
 
   // Score each document ONCE, then sort. Scoring inside the comparator
   // re-tokenised both sides on every comparison — 2·n·log n scorings for a
@@ -275,11 +281,4 @@ export async function hybridSearch<D extends HybridDoc>(
 
   // Only a positive limit trims: slice(0, -1) dropped the last hit.
   return { hits: opts.limit !== undefined && opts.limit > 0 ? hits.slice(0, opts.limit) : hits, ...(note ? { note } : {}) };
-}
-
-/** At most `max` UTF-16 units (0 = no cut), never splitting a surrogate pair. */
-function clip(text: string, max: number): string {
-  if (max <= 0 || text.length <= max) return text;
-  const code = text.charCodeAt(max - 1);
-  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
 }

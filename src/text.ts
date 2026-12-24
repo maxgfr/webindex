@@ -11,6 +11,7 @@
 import { brand } from "./brand.js";
 import { fnv1a64 } from "./url.js";
 import { cutAround, type Fence, fenceAfter, MAX_IDENT } from "./shared.js";
+import { cutText } from "./trim.js";
 import { isQualified, qualifiedTerms, qualifiedWord } from "./qualified.js";
 
 export function escapeRegExp(s: string): string {
@@ -704,10 +705,7 @@ export function excerptWindows(
     let size = lines.slice(from, h.anchor + 1).join("\n").length;
     while (start < h.anchor && size > maxChars) size -= lines[start++]!.length + 1;
     const cut = start === h.anchor ? cutAround(lines[start]!, maxChars, covers) : 0;
-    const snippet = lines
-      .slice(start, to)
-      .join("\n")
-      .slice(cut, cut + maxChars);
+    const snippet = cutText(lines.slice(start, to).join("\n").slice(cut), maxChars);
     if (!snippet.trim()) continue;
     taken.push({ from, to });
     const end = start + snippet.split("\n").length;

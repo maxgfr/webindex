@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildMatcher, excerptWindows, foldTerm, isStopword, keywords, matcherFromTokens, nearestHeading, rankedKeywords, subtokens } from "../src/text.js";
-import { focusedSnippet } from "../src/fetch.js";
+import { capExtract, focusedSnippet } from "../src/fetch.js";
 import { bm25Tokenize } from "../src/rank.js";
 import { configure, resetBrand } from "../src/brand.js";
 import { canonicalizeUrl, domainOf, fnv1a64, LOCAL_FILE_DOMAIN, normalizeDoi } from "../src/url.js";
@@ -549,5 +549,18 @@ describe("KeywordMatcher.patterns / canonicalOf", () => {
     expect(m.canonicalOf("telemetrie")).toBe(m.canonicals[0]);
     expect(m.canonicalOf("télémétrie")).toBe(m.canonicals[0]);
     expect(m.canonicalOf("unrelated")).toBeUndefined();
+  });
+});
+
+describe("text cut to a length", () => {
+  it("never ends or opens on half a character", () => {
+    const whole = (s: string) => expect(Buffer.from(s, "utf8").toString("utf8")).toBe(s);
+    for (const pad of ["", "x"]) {
+      const text = `answer ${pad}${"😀".repeat(9000)}`;
+      whole(excerptWindows(text, "answer", { maxChars: 100 })[0]!.snippet);
+      whole(focusedSnippet(text, "answer", { maxChars: 100 }));
+      whole(capExtract(text, "standard"));
+      whole(excerptWindows(`${pad}${"😀".repeat(9000)} answer`, "answer", { maxChars: 101 })[0]!.snippet);
+    }
   });
 });

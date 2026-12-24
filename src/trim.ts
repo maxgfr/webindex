@@ -15,6 +15,13 @@ export function trimTrailing(s: string, ch: string): string {
   return s.slice(0, end);
 }
 
+/** `s` cut to at most `max` UTF-16 units, never through the middle of a character. */
+export function cutText(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const code = s.charCodeAt(max - 1);
+  return s.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
+}
+
 /**
  * A plain-text body without the blank lines before its first line of text and
  * after its last — an RFC opens with four, the printed page's top margin.

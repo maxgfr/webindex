@@ -74,6 +74,7 @@ export function cutAround(text: string, max: number, covers: (piece: string) => 
       at = i;
     }
   }
+  if (at && (text.charCodeAt(at) & 0xfc00) === 0xdc00) at++; // the second half of a character
   // From the start of a word, when one is near.
   const space = at ? text.slice(at, at + 40).search(/\s/) : -1;
   return space < 0 || covers(text.slice(at + space + 1, at + space + 1 + max)) < best ? at : at + space + 1;
