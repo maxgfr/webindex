@@ -235,6 +235,26 @@ describe("replacing a run", () => {
     expect(readdirSync(dir).sort()).toEqual(["TRANSCRIPT.md", "meta.json", "segments.json"]);
   });
 
+  it("leaves alone a .next folder that is not its own, like the build of a Next.js application", async () => {
+    // `--out .` in the folder of the application: a search opens it as if it were a run.
+    const { dir } = await read("en");
+    for (const at of [root, dir]) {
+      writeFileSync(join(at, "package.json"), "mine");
+      mkdirSync(join(at, ".next", "server"), { recursive: true });
+      writeFileSync(join(at, ".next", "package.json"), "built");
+      writeFileSync(join(at, ".next", "server", "app.js"), "built");
+    }
+    mkdirSync(join(dir, ".next-project"));
+    utimesSync(join(dir, ".next-project"), 1, 1);
+    expect(searchVideoRuns(root, "elephants")).toHaveLength(1);
+    await fetchVideoRun(ZOO, root, { lang: "fr", refresh: true });
+    for (const at of [root, dir]) {
+      expect(readFileSync(join(at, "package.json"), "utf8")).toBe("mine");
+      expect(readFileSync(join(at, ".next", "server", "app.js"), "utf8")).toBe("built");
+    }
+    expect(existsSync(join(dir, ".next-project"))).toBe(true);
+  });
+
   it("answers over MCP with the transcript of the reading it chose, not of one that landed since", async () => {
     const { dir } = await read("en");
     alive();

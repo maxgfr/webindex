@@ -36,6 +36,15 @@ const NEXT = ".next";
 const BEFORE = ".before.json";
 const INDEX = "frames.json";
 
+/**
+ * What a run is made of, and all that ever moves out of a `.next`. A folder of
+ * that name may be somebody else's: the build of a Next.js application, whose
+ * package.json took the place of the application's own.
+ */
+const PARTS: ReadonlySet<string> = new Set(["TRANSCRIPT.md", "segments.json", "meta.json", "FRAMES.md", INDEX, "frames"]);
+/** The folder a run is written in before it is `.next` (see replaceRun). */
+const BEGUN = /^\.next-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
+
 /** A file of a run by its name, or undefined when there is none. */
 export type RunFile = (name: string) => string | undefined;
 
@@ -77,10 +86,10 @@ function entriesOf(dir: string) {
   }
 }
 
-function moveAll(from: string, to: string): void {
+function moveAll(from: string, to: string, isOurs: (name: string) => boolean = () => true): void {
   for (const e of entriesOf(from)) {
     const [source, target] = [join(from, e.name), join(to, e.name)];
-    if (e.name === BEFORE) continue;
+    if (!isOurs(e.name)) continue;
     if (e.isDirectory()) {
       mkdirSync(target, { recursive: true });
       moveAll(source, target);
@@ -123,7 +132,7 @@ function settle(dir: string): void {
       if (codeOf(e) !== "EEXIST" && !existsSync(before)) copyFileSync(index, before, constants.COPYFILE_EXCL);
     }
   }
-  moveAll(next, dir);
+  moveAll(next, dir, (name) => PARTS.has(name));
   for (const f of listedFrames(before)) if (!listedFrames(index).includes(f) && lstat(join(dir, f))?.isFile()) rmSync(join(dir, f), { force: true });
   rmSync(before, { force: true });
   removeEmpty(next);
@@ -173,7 +182,7 @@ const ABANDONED_AFTER_MS = 10 * 60_000;
 /** Remove what processes that died had begun to write. Out of its name first: one that was only asleep then finds nothing left to put in place. */
 function sweep(dir: string): void {
   for (const e of entriesOf(dir)) {
-    if (!e.name.startsWith(`${NEXT}-`) || Date.now() - (lstat(join(dir, e.name))?.mtimeMs ?? Date.now()) < ABANDONED_AFTER_MS) continue;
+    if (!BEGUN.test(e.name) || Date.now() - (lstat(join(dir, e.name))?.mtimeMs ?? Date.now()) < ABANDONED_AFTER_MS) continue;
     const gone = join(dir, `${NEXT}-${randomUUID()}`);
     try {
       renameSync(join(dir, e.name), gone);
