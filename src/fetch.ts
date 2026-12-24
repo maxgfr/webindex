@@ -1257,17 +1257,23 @@ const NOTICE = /\srole\s*=\s*["']?(?:alert|note)(?=["'\s/>])|\sclass\s*=\s*["'][
 const CLOSED = /\saria-hidden\s*=\s*["']?true(?=["'\s/>])/i;
 const OPENS = /\s(?:aria-controls|data-(?:bs-)?target|popovertarget|commandfor)\s*=\s*["']?#?([\w:.-]+)/gi;
 
-// A block of text alone, with no other block in it; and a text that ends as a sentence does.
-const TEXT_BLOCK = /<(p|div)(?=[\s>])[^<>]*>([^<]*(?:<(?!\/?(?:p|div|ul|ol|table|form|section)(?=[\s/>]))[^<]*)*)<\/\1\s*>/gi;
+// The two blocks a text stands in alone: a <div> with no other block in it, and
+// a <p>, which ends where a block starts or where the one it is in ends, for
+// HTML lets its </p> out.
+const TEXT_DIV = /<div(?=[\s>])[^<>]*>([^<]*(?:<(?!\/?(?:p|div|ul|ol|table|form|section)(?=[\s/>]))[^<]*)*)<\/div\s*>/gi;
+const TEXT_P = new RegExp(`<p(?=[\\s>])[^<>]*>([^<]*(?:<(?!/?(?:p|li|dt|dd|td|th|${[...CLOSES_P].join("|")})(?=[\\s/>]))[^<]*)*)`, "gi");
+// A text that ends as a sentence does; and how long a <p> is a paragraph
+// without that, rather than the name of a tool.
 const SENTENCE_END = /[.!?\u2026\u3002][)"'\u00BB\u201D\u2019]*$/;
+const PARAGRAPH = 40;
 
 /**
  * Where the content of `main` starts: at its `<article>`, when that one holds
  * the page's headline and most of its text. What stands before it is the bar of
  * tools — share, print, follow this page, choose a language — whose menus and
  * dialogs a stylesheet closes and a reader never sees. A notice is not, unless
- * it waits in a closed panel, nor a sentence that no button opens: "Retracted:
- * the results are withdrawn." And neither is a part with a heading of its own:
+ * it waits in a closed panel, nor a sentence or a paragraph that no button opens:
+ * "Retracted: the results are withdrawn." And neither is a part with a heading of its own:
  * a repository's description and topics.
  */
 function contentStart(clean: string, main: Region, stats: (from: number, to: number) => TextStats): number {
@@ -1287,11 +1293,14 @@ function contentStart(clean: string, main: Region, stats: (from: number, to: num
   const notice = [...before.matchAll(LOOSE_TAG_RE)].find((m) => NOTICE.test(m[0]) && !inside(closed, m.index));
   const ids = new Set([...clean.matchAll(OPENS)].map((m) => m[1]));
   const opened = ids.size ? regions(/\sid\s*=/gi, (open) => ids.has(htmlAttributes(open).get("id"))) : [];
-  const sentence = [...before.matchAll(TEXT_BLOCK)].find((m) => {
-    const { len, link } = stats(main.start + m.index, main.start + m.index + m[0].length);
-    return link * 2 < len && SENTENCE_END.test(m[2]!.replace(LOOSE_TAG_RE, "").trim()) && !inside(closed, m.index) && !inside(opened, m.index);
-  });
-  return Math.min(article.from, ...[notice, sentence].flatMap((m) => (m ? [main.start + m.index] : [])));
+  const said = (block: RegExp, enough: number) =>
+    [...before.matchAll(block)].find((m) => {
+      const { len, link } = stats(main.start + m.index, main.start + m.index + m[0].length);
+      if (link * 2 >= len || inside(closed, m.index) || inside(opened, m.index)) return false;
+      return len >= enough || SENTENCE_END.test(decodeEntities(m[1]!.replace(LOOSE_TAG_RE, "")).trim());
+    });
+  const kept = [notice, said(TEXT_DIV, Number.POSITIVE_INFINITY), said(TEXT_P, PARAGRAPH)];
+  return Math.min(article.from, ...kept.flatMap((m) => (m ? [main.start + m.index] : [])));
 }
 
 /**

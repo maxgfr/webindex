@@ -275,6 +275,20 @@ describe("extractMainHtml: what stands before the article in <main>", () => {
     expect(read(`<p>Share</p><p><a href="/account">Open an account to follow this page.</a></p><article>${body}</article>`).startsWith("# Renew")).toBe(true);
   });
 
+  it("keeps a paragraph however its last sentence ends, and one that has no full stop", () => {
+    for (const [paragraph, said] of [
+      ["<p>He said &ldquo;the results are withdrawn.&rdquo;</p>", "He said \u201Cthe results are withdrawn.\u201D"],
+      ["<p>The results are withdrawn.&nbsp;</p>", "The results are withdrawn."],
+      ["<p>The results are withdrawn.", "The results are withdrawn."], // HTML lets </p> out
+      ["<p>The rules below apply from 1 January 2027 to every town hall</p>", "The rules below apply from 1 January 2027 to every town hall"],
+      [`<p>The rules changed in January 2027, see <a href="/d">the decree</a></p>`, "The rules changed in January 2027, see the decree"],
+    ])
+      expect(read(`${share}${paragraph}<article>${body}</article>`), paragraph).toMatch(new RegExp(`^${said}\\s+# Renew`));
+    // Neither what a tool is called, nor a row of links.
+    for (const tool of ["<p>Share this page:</p>", "<p>Print", `<p>${'<a href="/l">Read it in another language</a> '.repeat(4)}</p>`])
+      expect(read(`${tool}<article>${body}</article>`).startsWith("# Renew an identity card"), tool).toBe(true);
+  });
+
   it("does not take a message waiting in a closed panel for a notice", () => {
     const saved = `<button aria-controls="saved">Save</button><div id="saved" aria-hidden="true"><div class="alert alert--success"><p>Saved to your favourites</p></div></div>`;
     expect(read(`${saved}<article>${body}</article>`).startsWith("# Renew an identity card")).toBe(true);
