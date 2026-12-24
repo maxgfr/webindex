@@ -14,6 +14,17 @@ const fixture = (name: string) => readFileSync(join(__dirname, "fixtures", "docs
 const para = (text: string, props = "") => `<w:p>${props ? `<w:pPr>${props}</w:pPr>` : ""}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 
 describe("officeToText on real files", () => {
+  it("keeps the cells of a .docx table under their header when one is merged across columns", () => {
+    const tc = (text: string, props = "") => `<w:tc>${props && `<w:tcPr>${props}</w:tcPr>`}<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const rows = [
+      tc("Item") + tc("2023", '<w:gridSpan w:val="2"/>') + tc("2024"),
+      tc("Sales") + tc("1") + tc("2") + tc("3"),
+      `<w:trPr><w:gridBefore w:val="2"/></w:trPr>${tc("4")}${tc("5")}`,
+    ];
+    const table = `<w:tbl>${rows.map((r) => `<w:tr>${r}</w:tr>`).join("")}</w:tbl>`;
+    expect(officeToText(docx(table))).toBe("| Item | 2023 |  | 2024 |\n| --- | --- | --- | --- |\n| Sales | 1 | 2 | 3 |\n|  |  | 4 | 5 |");
+  });
+
   it("reads a .docx: headings, runs, a table, and non-Latin text", () => {
     const text = officeToText(fixture("report.docx"))!;
     expect(text).toContain("# Quarterly report — Rapport trimestriel");

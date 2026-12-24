@@ -451,6 +451,9 @@ interface Paragraph {
 interface Table extends Rows {
   row?: string[];
   cell?: string[];
+  /** Columns the cells so far cover past the ones they are written in. */
+  covered?: number;
+  span?: number;
 }
 
 function wordText(xml: string, budget: Budget, styles?: Map<string, string>): string {
@@ -470,6 +473,7 @@ function wordText(xml: string, budget: Budget, styles?: Map<string, string>): st
   // once, and moveFromRangeStart/End are other names.
   let moved = 0;
 
+  const columns = (attrs: string): number => Math.min(MAX_COLUMNS, Math.max(1, Number(attr(attrs, "w:val")) || 1));
   const add = (p: Paragraph | undefined, s: string) => {
     if (p && !moved && budget.take(s.length)) p.text += s;
   };
@@ -500,8 +504,14 @@ function wordText(xml: string, budget: Budget, styles?: Map<string, string>): st
         if (prefix) p.prefix = prefix;
       } else if (n === "numPr" && p && !p.prefix) p.prefix = "- ";
       else if (n === "tbl") tables.push({ rows: [] });
-      else if (n === "tr" && table) table.row = [];
-      else if (n === "tc" && table) table.cell = [];
+      else if (n === "tr" && table) {
+        table.row = [];
+        table.covered = 0;
+      } else if (n === "tc" && table) {
+        table.cell = [];
+        table.span = 1;
+      } else if (n === "gridBefore" && table?.row && !table.cell) table.covered = columns(attrs);
+      else if (n === "gridSpan" && table?.cell) table.span = columns(attrs);
     },
     close(name) {
       const n = local(name);
@@ -519,7 +529,11 @@ function wordText(xml: string, budget: Budget, styles?: Map<string, string>): st
         // An empty list item or heading is not a bare "-" or "#".
         if (p?.text.trim()) emit(table?.cell ? p.text.trim() : p.prefix ? p.prefix + p.text.trim() : p.text.trimEnd());
       } else if (n === "tc" && table?.row && table.cell) {
+        // The columns a merged cell covers stand empty, so the cells after it
+        // stay under their own header.
+        for (let k = table.covered ?? 0; k > 0 && table.row.length < MAX_COLUMNS; k--) table.row.push("");
         table.row.push(table.cell.join(" "));
+        table.covered = (table.span ?? 1) - 1;
         table.cell = undefined;
       } else if (n === "tr" && table?.row) {
         keepRow(table, table.row);
