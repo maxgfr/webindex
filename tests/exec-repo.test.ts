@@ -1187,6 +1187,48 @@ describe("cloning, against a real local repository", () => {
     expect(existsSync(join(dir, "c.md"))).toBe(true);
   });
 
+  it.skipIf(process.platform === "win32")("refuses to refresh when git cannot look for work", async () => {
+    const ref = resolveRepo(`file://${origin}`);
+    const dir = await ensureClone(ref);
+    writeFileSync(join(dir, "README.md"), "my edit\n");
+    sh("git", ["-C", dir, "commit", "-qam", "my commit"]);
+    const commit = headCommit(dir);
+    const git = sh("which", ["git"]).stdout.trim();
+    const bin = mkdtempSync(join(tmpdir(), "webindex-git-"));
+    const path = process.env.PATH;
+    try {
+      process.env.PATH = `${bin}:${path}`;
+      for (const command of ["status", "rev-parse --verify", "rev-list"]) {
+        writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" ${command} "*) echo "disk on fire" >&2; exit 128;; esac\nexec ${git} "$@"\n`, {
+          mode: 0o755,
+        });
+        await expect(ensureClone(ref, { refresh: true }), command).rejects.toThrow(/refresh refused .*could not .*disk on fire.*unchanged/s);
+        expect(headCommit(dir), command).toBe(commit);
+      }
+    } finally {
+      process.env.PATH = path;
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it("still refreshes the clone of an earlier version after a fetch that failed", async () => {
+    const ref = resolveRepo(`file://${origin}`);
+    const dir = await ensureClone(ref);
+    rmSync(join(dir, ".git", "checked-out"));
+    const push = (name: string) => {
+      writeFileSync(join(origin, name), "x\n");
+      sh("git", ["-C", origin, "add", "-A"]);
+      sh("git", ["-C", origin, "commit", "-q", "-m", name]);
+    };
+    push("b.md");
+    await ensureClone(ref, { refresh: true });
+    // What a failed fetch leaves behind.
+    writeFileSync(join(dir, ".git", "FETCH_HEAD"), "");
+    push("c.md");
+    await ensureClone(ref, { refresh: true });
+    expect(existsSync(join(dir, "c.md"))).toBe(true);
+  });
+
   it("refreshes a deepened clone without cutting its history back to one commit", async () => {
     writeFileSync(join(origin, "b.md"), "b\n");
     sh("git", ["-C", origin, "add", "-A"]);

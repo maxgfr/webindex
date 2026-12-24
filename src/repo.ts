@@ -520,51 +520,72 @@ const remoteEnv = (): NodeJS.ProcessEnv => ({ GIT_TERMINAL_PROMPT: "0", ...proce
 /** In a clone's `.git`: its commit, then the tracked files git called modified, when it was last checked out here. */
 const CHECKED_OUT = "checked-out";
 
-async function gitOut(dir: string, ...args: string[]): Promise<string | undefined> {
-  const r = await shAsync("git", ["-C", dir, ...args], { timeoutMs: fetchTimeoutMs() });
-  return r.ok ? r.stdout.trim() : undefined;
+/** What git answers. One that fails, or takes too long, is an error and not an empty answer. */
+async function gitOut(dir: string, ...args: string[]): Promise<string> {
+  const r = await shAsync("git", ["-C", dir, ...args], { timeoutMs: fetchTimeoutMs(), env: remoteEnv() });
+  if (!r.ok) throw new Error(r.stderr.trim() || `exit ${r.status}`);
+  return r.stdout;
 }
 
 /** Files can read as modified in a clone nobody touched: two names that differ in case only, line endings git would normalise. */
 const modifiedFiles = async (dir: string) =>
-  (await gitOut(dir, "status", "--porcelain", "--untracked-files=no", "--no-renames", "--ignore-submodules=all")) ?? "";
+  (await gitOut(dir, "status", "--porcelain", "--untracked-files=no", "--no-renames", "--ignore-submodules=all")).trim();
+
+/** The commit checked out, "" on a branch that has none yet: git says 1 for that, and more when it fails. */
+async function checkedOut(dir: string): Promise<string> {
+  const r = await shAsync("git", ["-C", dir, "rev-parse", "--verify", "--quiet", "HEAD"], { timeoutMs: fetchTimeoutMs() });
+  if (!r.ok && !(r.status === 1 && !r.stderr.trim())) throw new Error(r.stderr.trim() || `exit ${r.status}`);
+  return r.stdout.trim();
+}
 
 async function recordCheckout(dir: string): Promise<void> {
-  writeFileSync(join(dir, ".git", CHECKED_OUT), `${(await gitOut(dir, "rev-parse", "HEAD")) ?? ""}\n${await modifiedFiles(dir)}`);
+  const [head, modified] = await Promise.all([checkedOut(dir), modifiedFiles(dir)].map((p) => p.catch(() => "")));
+  writeFileSync(join(dir, ".git", CHECKED_OUT), `${head}\n${modified}`);
 }
 
 /**
  * Whether `git reset --hard` would lose work in the clone at `dir`. The cache
  * root can be a folder of the user's, where a checkout they work in has the name
  * a clone would get. One this module made holds the record of its checkout; any
- * other (theirs, or a clone of an earlier version) has to be spotless.
+ * other (theirs, or a clone of an earlier version) has to be spotless. Throws
+ * when git cannot say.
  */
 async function holdsWork(dir: string): Promise<boolean> {
   const git = join(dir, ".git");
   const recorded = existsSync(join(git, CHECKED_OUT)) ? readFileSync(join(git, CHECKED_OUT), "utf8") : undefined;
   const at = recorded?.indexOf("\n") ?? -1;
   if ((await modifiedFiles(dir)) !== (recorded?.slice(at + 1) ?? "")) return true;
-  if (recorded === undefined && ((await gitOut(dir, "for-each-ref", "--format=x", "refs/heads")) ?? "").length > 1) return true;
-  if (recorded !== undefined && (await gitOut(dir, "rev-parse", "HEAD")) === recorded.slice(0, at)) return false;
+  if (recorded === undefined && (await gitOut(dir, "for-each-ref", "--format=x", "refs/heads")).trim().length > 1) return true;
+  const head = await checkedOut(dir);
+  if (!head || (recorded !== undefined && head === recorded.slice(0, at))) return false;
   // A refresh moves the clone to FETCH_HEAD and leaves the remote's branch where
-  // it was; the clone of a tag has no such branch, only the log of the clone.
-  const cloned = existsSync(join(git, "logs", "HEAD")) && /^\S+ (\S+) .*\tclone:/.exec(readFileSync(join(git, "logs", "HEAD"), "utf8"))?.[1];
-  const known = ["--remotes", ...(existsSync(join(git, "FETCH_HEAD")) ? ["FETCH_HEAD"] : []), ...(cloned ? [cloned] : [])];
-  return !!(await gitOut(dir, "rev-list", "--max-count=1", "HEAD", "--not", ...known, "--"));
+  // it was; the clone of a tag has no such branch, only the log of the clone. A
+  // later fetch replaces FETCH_HEAD, and one that fails empties it: the log
+  // still names the commits that came from the remote.
+  const log = existsSync(join(git, "logs", "HEAD")) ? readFileSync(join(git, "logs", "HEAD"), "utf8") : "";
+  const fetched = [...log.matchAll(/^\S+ (\S+) .*\t(?:clone:|reset: moving to FETCH_HEAD$)/gm)].map((m) => m[1]!);
+  const known = ["--remotes", ...(existsSync(join(git, "FETCH_HEAD")) ? ["FETCH_HEAD"] : []), ...new Set(fetched)];
+  return !!(await gitOut(dir, "rev-list", "--max-count=1", "--ignore-missing", head, "--not", ...known, "--")).trim();
+}
+
+/** Refuses the refresh of `dir` when `look` finds work in it, and when it cannot tell. */
+async function refuseIf(look: (dir: string) => Promise<boolean>, ref: RepoRef, dir: string): Promise<void> {
+  let why: string | undefined;
+  try {
+    if (await look(dir))
+      why = `${dir} holds edits, commits or branches that this tool did not make, and a refresh would discard them (it is unchanged). Push or move them, or set`;
+  } catch (e) {
+    why = `git could not tell whether ${dir} holds work that a refresh would discard: ${(e as Error).message} (it is unchanged). Try again, remove it if it is a broken clone, or set`;
+  }
+  if (why === undefined) return;
+  throw Object.assign(new Error(`refresh refused for ${shownUrl(ref.cloneUrl)}: ${why} ${envName("REPO_DIR")} to another directory.`), { cachedTree: dir });
 }
 
 async function refreshClone(ref: RepoRef, dir: string, branch: string | undefined): Promise<string> {
   if (offlineRemote(ref.cloneUrl)) {
     throw Object.assign(new Error(`offline: ${shownUrl(ref.cloneUrl)} was not refreshed (the cached tree at ${dir} is unchanged)`), { cachedTree: dir });
   }
-  if (await holdsWork(dir)) {
-    throw Object.assign(
-      new Error(
-        `refresh refused for ${shownUrl(ref.cloneUrl)}: ${dir} holds edits, commits or branches that this tool did not make, and a refresh would discard them (it is unchanged). Push or move them, or set ${envName("REPO_DIR")} to another directory.`,
-      ),
-      { cachedTree: dir },
-    );
-  }
+  await refuseIf(holdsWork, ref, dir);
   // Whatever it was deepened to, the history verdict is about to be stale.
   deepened.delete(dir);
   // `--depth 1` only on a clone that is still shallow: on one ensureHistoryDepth
