@@ -274,6 +274,14 @@ describe("claim units", () => {
     expect(texts(extractClaimUnits("call `makeRetriable` first", { keepInlineCode: true }))).toEqual(["call `makeRetriable` first"]);
   });
 
+  it("does not end a paragraph or an item at a line that holds only code", () => {
+    const keep = { keepInlineCode: true };
+    expect(texts(extractClaimUnits("The value\n`true`\nis supported [E1].", keep))).toEqual(["The value `true` is supported [E1]."]);
+    expect(texts(extractClaimUnits("The value\n`true`\nis supported [E1]."))).toEqual(["The value is supported [E1]."]);
+    expect(texts(extractClaimUnits("- the value\n  `true`\n  is supported [E1]\n- next", keep))).toEqual(["the value `true` is supported [E1]", "next"]);
+    expect(extractClaimUnits("`npm install`\n\nText.", keep)).toEqual([{ kind: "text", text: "Text." }]);
+  });
+
   it("does not read a pipe inside backticks as a table", () => {
     expect(texts(extractClaimUnits("use `a | b` here"))).toEqual(["use   here"]);
   });

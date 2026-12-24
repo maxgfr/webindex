@@ -426,7 +426,8 @@ export function extractClaimUnits(text: string, opts: ClaimUnitOptions = {}): Cl
   let section: string | undefined;
   const tag = (u: ClaimUnit): ClaimUnit => (section === undefined ? u : { ...u, section });
   const flush = () => {
-    if (prose.length) units.push(tag({ kind: "text", text: prose.join(" ") }));
+    // A paragraph of nothing but code asserts nothing.
+    if (prose.some((l) => stripInlineCode(l).trim())) units.push(tag({ kind: "text", text: prose.join(" ") }));
     prose = [];
   };
 
@@ -450,7 +451,8 @@ export function extractClaimUnits(text: string, opts: ClaimUnitOptions = {}): Cl
       continue;
     }
 
-    if (t === "" || isHeadingOrRule(t) || isTableSeparator(line)) {
+    // Blank as written: a line of code alone is a line of the paragraph.
+    if (raw.trim() === "" || isHeadingOrRule(t) || isTableSeparator(line)) {
       flush();
       // A heading resets the section tag, so a tagged section ends where the
       // next heading begins rather than running to the end of the document.
@@ -499,7 +501,7 @@ export function extractClaimUnits(text: string, opts: ClaimUnitOptions = {}): Cl
         const rawL = lines[i] as string;
         const l = stripInlineCode(rawL);
         const tt = l.trim();
-        if (tt === "" || isHeadingOrRule(tt) || isTableSeparator(l) || isTableRow(l)) break;
+        if (rawL.trim() === "" || isHeadingOrRule(tt) || isTableSeparator(l) || isTableRow(l)) break;
         if (isListItem(l))
           items.push(
             stored(rawL)
@@ -515,7 +517,7 @@ export function extractClaimUnits(text: string, opts: ClaimUnitOptions = {}): Cl
       continue;
     }
 
-    prose.push(stored(raw));
+    if (t || opts.keepInlineCode) prose.push(stored(raw));
     i++;
   }
   flush();
