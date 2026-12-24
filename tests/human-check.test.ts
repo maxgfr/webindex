@@ -279,6 +279,17 @@ describe("the text a host brings", () => {
     expect((await cachedFetchAndExtract("https://journal.test/another-paper", off)).text).toBe("");
   });
 
+  it("is not the text of another page an application draws at the same address", async () => {
+    const orders = "https://app.test/#/orders";
+    expect(storeHostPage(orders, readHostPage({ url: orders, text: page, by: "WebFetch" }))).toBe(true);
+    setCacheMode({ offline: true });
+    expect((await cachedFetchAndExtract(orders, off)).provided).toMatchObject({ by: "WebFetch" });
+    expect((await cachedFetchAndExtract("https://app.test/#/returns", off)).text).toBe("");
+    // A place in a page is the same page.
+    expect(storeHostPage(URL_, readHostPage({ url: URL_, text: page, by: "WebFetch" }))).toBe(true);
+    expect((await cachedFetchAndExtract(`${URL_}#methods`, off)).provided).toMatchObject({ by: "WebFetch" });
+  });
+
   it("is served from the cache in place of the check, marked, and gives way to a real read", async () => {
     const spy = installFetchMock(() => ({ status: 403, body: fixture("cloudflare-managed"), headers: { "cf-mitigated": "challenge" } }));
     expect((await cachedFetchAndExtract(URL_, off, true, 1000)).humanCheck).toBeDefined();
