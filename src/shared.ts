@@ -33,3 +33,25 @@ export function spentSlackMs(budgetMs: number | undefined): number {
 
 /** The body cap for a text or JSON response. PDFs and office documents get their own, larger one. */
 export const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+/** An open Markdown code fence: its character, and how many of them opened it. */
+export interface Fence {
+  ch: string;
+  len: number;
+}
+
+const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/;
+
+/**
+ * The fence open after `line`, given the one open before it. A fence closes the
+ * way CommonMark closes it: with the SAME character, at least as many of them,
+ * and nothing after. The line is code when a fence is open on either side of it.
+ */
+export function fenceAfter(line: string, open: Fence | undefined): Fence | undefined {
+  const m = FENCE_LINE.exec(line);
+  if (!m) return open;
+  const run = m[1]!;
+  if (open) return run[0] === open.ch && run.length >= open.len && m[2]!.trim() === "" ? undefined : open;
+  // An info string holding a backtick means the line is inline code, not a fence.
+  return run[0] === "`" && m[2]!.includes("`") ? undefined : { ch: run[0]!, len: run.length };
+}

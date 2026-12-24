@@ -24,6 +24,8 @@
 // whether a missing verdict file is fatal all stay with the skill, because
 // those are the sentences its users actually argue about.
 
+import { type Fence, fenceAfter } from "./shared.js";
+
 // ── Tokens ──────────────────────────────────────────────────────────────────
 
 /**
@@ -92,21 +94,61 @@ export function parseFileLine(token: string): { path: string; start: number; end
  *
  * A citation inside `<!-- [S1] -->` is invisible to the reader, so it must not
  * ground the sentence beside it.
+ *
+ * An opener shown in a code span or a fence opens nothing: read as one, a report
+ * about HTML lost every claim up to the next `-->`, or the end of its fence and
+ * with it all that came after. One that never closes is left as it was.
  */
 export function stripHtmlComments(text: string): string {
-  // By hand: a lazy `<!--[\s\S]*?-->` scanned to the end from every opener of
-  // a comment that never closes. Unclosed, the rest is left as it was.
+  const lastClose = text.lastIndexOf("-->");
+  if (lastClose < 0 || !text.includes("<!--")) return text;
   let out = "";
-  let from = 0;
-  for (;;) {
-    const open = text.indexOf("<!--", from);
-    if (open < 0) break;
-    const close = text.indexOf("-->", open + 4);
-    if (close < 0) break;
-    out += text.slice(from, open) + text.slice(open, close + 3).replace(/[^\n]/g, " ");
-    from = close + 3;
+  let kept = 0; // how far `text` has gone into `out`
+  let fence: Fence | undefined;
+  let eol = -1;
+  let blank = true; // nothing but blanks yet on the line, so a fence can still open
+  // One line at a time, and from the end of a comment to the end of its line.
+  for (let at = 0; at < text.length; ) {
+    if (at > eol) {
+      const newline = text.indexOf("\n", at);
+      eol = newline < 0 ? text.length : newline;
+    }
+    const next: Fence | undefined = blank ? fenceAfter(text.slice(at, eol), fence) : fence;
+    const comment: number = fence || next ? -1 : commentIn(text, at, eol, lastClose);
+    if (comment >= 0) {
+      const end: number = text.indexOf("-->", comment + 4) + 3;
+      out += text.slice(kept, comment) + text.slice(comment, end).replace(/[^\n]/g, " ");
+      blank = end > eol || (blank && text.slice(at, comment).trim() === "");
+      kept = at = end;
+      continue;
+    }
+    fence = next;
+    at = eol + 1;
+    blank = true;
   }
-  return out + text.slice(from);
+  return out + text.slice(kept);
+}
+
+/** Where a comment that closes opens in `text[from, to)`, one line, outside its code spans; -1 when none does. */
+function commentIn(text: string, from: number, to: number, lastClose: number): number {
+  const line = text.slice(from, to);
+  if (!line.includes("<!--")) return -1;
+  const token = /`+|<!--/g;
+  // Run lengths found with no partner after them: none has one further on either.
+  const single = new Set<number>();
+  let m: RegExpExecArray | null;
+  while ((m = token.exec(line))) {
+    if (m[0] === "<!--") return from + m.index + 4 <= lastClose ? from + m.index : -1;
+    const n = m[0].length;
+    if (single.has(n)) continue;
+    const runs = /`+/g;
+    runs.lastIndex = token.lastIndex;
+    let r = runs.exec(line);
+    while (r && r[0].length !== n) r = runs.exec(line);
+    if (r) token.lastIndex = runs.lastIndex;
+    else single.add(n);
+  }
+  return -1;
 }
 
 /**
@@ -149,28 +191,18 @@ export function stripInlineCode(line: string): string {
  * A report that documents its own citation format has `[S1]` in a code block;
  * that is a sample, not a source.
  *
- * A fence closes the way CommonMark closes it: with the SAME character, at
- * least as many of them, and nothing after. Flipping on any fence-looking line
- * inverted the mask for a ```` block quoting a ``` sample, or a bash block
- * echoing ~~~ — the sample's citation grounded, the real claim went inert.
+ * A fence closes the way CommonMark closes it (fenceAfter). Flipping on any
+ * fence-looking line inverted the mask for a ```` block quoting a ``` sample, or
+ * a bash block echoing ~~~ — the sample's citation grounded, the real claim
+ * went inert.
  */
 export function codeMask(lines: readonly string[]): boolean[] {
-  const mask = new Array<boolean>(lines.length).fill(false);
-  let open: { ch: string; len: number } | undefined;
-  for (let i = 0; i < lines.length; i++) {
-    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(lines[i] as string);
-    if (!open) {
-      // An info string holding a backtick means the line is inline code, not a fence.
-      if (m && !((m[1] as string)[0] === "`" && (m[2] as string).includes("`"))) {
-        open = { ch: (m[1] as string)[0] as string, len: (m[1] as string).length };
-        mask[i] = true;
-      }
-      continue;
-    }
-    mask[i] = true;
-    if (m && (m[1] as string)[0] === open.ch && (m[1] as string).length >= open.len && (m[2] as string).trim() === "") open = undefined;
-  }
-  return mask;
+  let open: Fence | undefined;
+  return lines.map((line) => {
+    const before = open;
+    open = fenceAfter(line, open);
+    return before !== undefined || open !== undefined;
+  });
 }
 
 // A caller's /g or /y regex keeps `lastIndex` between `test` calls, so each

@@ -626,3 +626,32 @@ describe("figures as other scripts and countries write them", () => {
     expect(process.cpuUsage(dotted).user / 1000).toBeLessThan(CPU_BUDGET_MS);
   });
 });
+
+describe("comments and code, whichever opens first", () => {
+  const cited = (text: string) => collectCitations(text, (t) => SOURCE_TOKEN.test(t));
+
+  it("does not read a comment opener shown as inline code as one", () => {
+    const text = "Open with `<!--` [S1].\n\nClaim [S9] here.\n\nClose with `-->` [S2].";
+    expect(stripHtmlComments(text)).toBe(text);
+    expect(cited(text)).toEqual({ grounding: ["S1", "S9", "S2"], inertOnly: [] });
+  });
+
+  it("does not let one shown in a fence swallow the fence's end", () => {
+    const text = "```html\n<!-- start\n```\n\nClaim [S1].\n\nArrow --> [S2].";
+    expect(stripHtmlComments(text)).toBe(text);
+    expect(cited(text).grounding).toEqual(["S1", "S2"]);
+  });
+
+  it("still blanks a comment that holds code, fences and backticks", () => {
+    expect(cited("<!--\n```\n[S1] `\n-->\n\nClaim [S2]. <!-- `[S3]` --> `x` <!-- [S4] -->")).toEqual({ grounding: ["S2"], inertOnly: ["S1", "S3", "S4"] });
+    // A backtick with no partner opens nothing.
+    expect(cited("A ` alone <!-- [S1] --> and [S2]")).toEqual({ grounding: ["S2"], inertOnly: ["S1"] });
+  });
+
+  it("stays linear on lines of backtick runs and openers", () => {
+    const started = performance.now();
+    stripHtmlComments(`${"` `` <!-- ".repeat(60_000)}\n${"```\n<!--\n".repeat(60_000)}`);
+    stripHtmlComments(`${"` `` <!-- --> ".repeat(60_000)}\n${"```\n<!-- -->\n".repeat(60_000)}`);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
