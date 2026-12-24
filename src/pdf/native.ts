@@ -90,6 +90,11 @@ const isWhite = (c: number) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0
 // ( ) < > [ ] { } / %
 const isDelimiter = (c: number) =>
   c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;
+// Where a comment opened at `i` ends: with its line.
+const lineEnd = (s: string, i: number): number => {
+  while (i < s.length && s.charCodeAt(i) !== 0x0a && s.charCodeAt(i) !== 0x0d) i++;
+  return i;
+};
 const isHexDigit = (c: number) => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
 const isNumberChar = (c: number) => (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x2b || c === 0x2e;
 
@@ -160,6 +165,10 @@ class Lexer {
     for (let j = i + 1; j < s.length; ) {
       const c = s.charCodeAt(j);
       if (c === 0x5d) return { end: j + 1, items };
+      if (c === 0x25) {
+        j = lineEnd(s, j);
+        continue;
+      }
       const end = c === 0x28 ? this.stringEnd(j) : c === 0x3c ? this.hexEnd(j) : -1;
       if (end > 0) {
         items.push(s.slice(j, end));
@@ -220,8 +229,7 @@ function extractTextOps(s: string): string {
       continue;
     }
     if (c === 0x25) {
-      // A comment runs to the end of the line.
-      while (i < s.length && s.charCodeAt(i) !== 0x0a && s.charCodeAt(i) !== 0x0d) i++;
+      i = lineEnd(s, i);
       continue;
     }
     if (isWhite(c) || isDelimiter(c)) {

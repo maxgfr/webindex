@@ -265,6 +265,11 @@ describe("pdfToText on well-formed documents it used to misread", () => {
     expect(pdfToText(pdf("BT % (commented out) Tj\n(kept) Tj ET"))).toBe("kept");
   });
 
+  it("ignores a comment inside a TJ array", () => {
+    const doc = Buffer.from("%PDF-1.4\nstream\nBT [(Do ) % (not ) 4]\r\n(pay)] TJ ET\nendstream", "latin1");
+    expect(pdfToText(doc)).toBe("Do pay");
+  });
+
   it("skips inline image data, whatever bytes it holds", () => {
     expect(pdfToText(pdf("BT (before) Tj ET BI /W 4 /H 4 ID (x) Tj ) ( [ EI BT (after) Tj ET"))).toBe("before after");
   });
