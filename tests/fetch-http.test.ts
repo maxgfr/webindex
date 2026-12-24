@@ -443,6 +443,13 @@ describe("decodeEntities", () => {
   it("is still single-pass and still case-sensitive", () => {
     expect(decodeEntities("&amp;shy; &#38;oelig; &Dagger; &dagger; &Amp; &unknown;")).toBe("&shy; &oelig; ‡ † &Amp; &unknown;");
   });
+
+  it("drops an invisible character written as itself too, but not a word break of Thai or Khmer", () => {
+    expect(decodeEntities("ARRAY_\u200bMAX_\u200bCARDINALITY Daten\u00adschutz a\u2060b \ufeffc")).toBe("ARRAY_MAX_CARDINALITY Datenschutz ab c");
+    expect(decodeEntities("ภาษา\u200bไทย ភាសា\u200bខ្មែរ")).toBe("ภาษา\u200bไทย ភាសា\u200bខ្មែរ");
+    // The joiners spell words in Persian and Hindi, and build emoji.
+    expect(decodeEntities("می\u200cخواهم 👩\u200d💻")).toBe("می\u200cخواهم 👩\u200d💻");
+  });
 });
 
 describe("cleanInline", () => {

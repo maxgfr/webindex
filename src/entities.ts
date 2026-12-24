@@ -42,6 +42,12 @@ const NAMED = `
 // joiners and direction marks split words the same way.
 const INVISIBLE = new Set([0xad, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0xfeff]);
 
+// The same written as characters, as PostgreSQL's manual writes
+// ARRAY_<U+200B>MAX_<U+200B>CARDINALITY: no search for the name found it. Not the
+// zero-width space of Thai, Lao, Burmese and Khmer, which is where a word ends,
+// nor the joiners, which spell words in Persian and Hindi and build emoji.
+const INVISIBLE_LITERAL = /[\u00ad\u2060\ufeff]|\u200b(?![\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff])/g;
+
 // A non-breaking space reads as a space, by name or by number: text is compared,
 // split and collapsed downstream, and U+00A0 would have every one of those treat
 // "10&nbsp;km" as one token.
@@ -87,10 +93,10 @@ function numericChar(n: number): string {
  *
  * Names are matched case-SENSITIVELY, because case is meaningful here: `&dagger;`
  * is † and `&Dagger;` is ‡. An unknown name is left exactly as written rather
- * than guessed at or blanked.
+ * than guessed at or blanked. An invisible character goes, reference or not.
  */
 export function decodeEntities(s: string): string {
-  return s.replace(ENTITY_RE, (m, ref: string) => {
+  return s.replace(INVISIBLE_LITERAL, "").replace(ENTITY_RE, (m, ref: string) => {
     if (ref[0] !== "#") return ENTITY_BY_NAME.get(ref) ?? m;
     return numericChar(ref[1] === "x" || ref[1] === "X" ? Number.parseInt(ref.slice(2), 16) : Number(ref.slice(1)));
   });
