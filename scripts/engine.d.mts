@@ -1507,7 +1507,11 @@ declare function openBrowserSession(opts?: OpenOptions): Promise<BrowserSession>
  *
  * Names are matched case-SENSITIVELY, because case is meaningful here: `&dagger;`
  * is † and `&Dagger;` is ‡. An unknown name is left exactly as written rather
- * than guessed at or blanked.
+ * than guessed at or blanked. An invisible character goes, reference or not.
+ *
+ * The semicolon is optional where a browser does without it: after a number, and
+ * after the names of HTML 2 ("2&gt&1", "&lt 2.10") that no letter, digit or "="
+ * follows.
  */
 declare function decodeEntities(s: string): string;
 
@@ -5358,6 +5362,10 @@ declare function parseFileLine(token: string): {
  *
  * A citation inside `<!-- [S1] -->` is invisible to the reader, so it must not
  * ground the sentence beside it.
+ *
+ * An opener shown in a code span or a fence opens nothing: read as one, a report
+ * about HTML lost every claim up to the next `-->`, or the end of its fence and
+ * with it all that came after. One that never closes is left as it was.
  */
 declare function stripHtmlComments(text: string): string;
 /**
@@ -5374,10 +5382,10 @@ declare function stripInlineCode(line: string): string;
  * A report that documents its own citation format has `[S1]` in a code block;
  * that is a sample, not a source.
  *
- * A fence closes the way CommonMark closes it: with the SAME character, at
- * least as many of them, and nothing after. Flipping on any fence-looking line
- * inverted the mask for a ```` block quoting a ``` sample, or a bash block
- * echoing ~~~ — the sample's citation grounded, the real claim went inert.
+ * A fence closes the way CommonMark closes it (fenceAfter). Flipping on any
+ * fence-looking line inverted the mask for a ```` block quoting a ``` sample, or
+ * a bash block echoing ~~~ — the sample's citation grounded, the real claim
+ * went inert.
  */
 declare function codeMask(lines: readonly string[]): boolean[];
 /**

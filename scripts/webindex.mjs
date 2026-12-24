@@ -169,6 +169,7 @@ function metaAttributes(tag) {
 }
 function charsetFromHtml(head) {
   for (const [tag] of head.slice(0, 4096).matchAll(META_TAG)) {
+    if (tag.startsWith("<!--")) continue;
     const attrs = metaAttributes(tag);
     const direct = attrs.get("charset")?.trim();
     if (direct) return prescanLabel(direct);
@@ -244,7 +245,7 @@ var init_charset = __esm({
     init_mime();
     CHARSET_IN_CONTENT_TYPE = /charset\s*=\s*["']?([a-z0-9_:.+-]+)/i;
     UTF16_LABELS = /* @__PURE__ */ new Set(["utf-16", "utf-16le", "utf-16be", "unicode", "unicodefeff", "unicodefffe", "ucs-2", "csunicode", "iso-10646-ucs-2"]);
-    META_TAG = /<meta\b(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gi;
+    META_TAG = /<!--(?:-?>|[\s\S]*?(?:-->|$))|<meta\b(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gi;
     TAG_ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s"'=<>`]+)))?/g;
     XML_DECLARATION = /^\s*<\?xml\b[^>]*?\bencoding\s*=\s*["']([A-Za-z0-9._:-]+)["']/;
     isUtf8Label = (label) => label === "utf-8" || label === "utf8";
@@ -415,12 +416,20 @@ function numericChar(n) {
   return charFor(n);
 }
 function decodeEntities(s) {
-  return s.replace(ENTITY_RE, (m, ref2) => {
-    if (ref2[0] !== "#") return ENTITY_BY_NAME.get(ref2) ?? m;
-    return numericChar(ref2[1] === "x" || ref2[1] === "X" ? Number.parseInt(ref2.slice(2), 16) : Number(ref2.slice(1)));
+  return decode(s, true);
+}
+function decodeMarkdownEntities(s) {
+  return decode(s, false);
+}
+function decode(s, bare3) {
+  return s.replace(INVISIBLE_LITERAL, "").replace(ENTITY_RE, (m, ref2, semicolon, at, all) => {
+    if (!semicolon && !bare3) return m;
+    if (ref2[0] === "#") return numericChar(ref2[1] === "x" || ref2[1] === "X" ? Number.parseInt(ref2.slice(2), 16) : Number(ref2.slice(1)));
+    if (!semicolon && (!BARE_NAMES.has(ref2) || all[at + m.length] === "=")) return m;
+    return ENTITY_BY_NAME.get(ref2) ?? m;
   });
 }
-var NAMED, INVISIBLE, charFor, ENTITY_BY_NAME, ENTITY_RE;
+var NAMED, INVISIBLE, INVISIBLE_LITERAL, NO_BREAK_SPACE, charFor, ENTITY_BY_NAME, BARE_NAMES, ENTITY_RE;
 var init_entities = __esm({
   "src/entities.ts"() {
     "use strict";
@@ -448,21 +457,27 @@ var init_entities = __esm({
   lceil 2308 rceil 2309 lfloor 230a rfloor 230b lang 27e8 rang 27e9 loz 25ca spades 2660 clubs 2663 hearts 2665 diams 2666
 `;
     INVISIBLE = /* @__PURE__ */ new Set([173, 8203, 8204, 8205, 8206, 8207, 8288, 65279]);
-    charFor = (cp) => INVISIBLE.has(cp) ? "" : String.fromCodePoint(cp);
+    INVISIBLE_LITERAL = /[\u00ad\u2060\ufeff]|\u200b(?![\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff])/g;
+    NO_BREAK_SPACE = 160;
+    charFor = (cp) => INVISIBLE.has(cp) ? "" : cp === NO_BREAK_SPACE ? " " : String.fromCodePoint(cp);
     ENTITY_BY_NAME = /* @__PURE__ */ new Map();
+    BARE_NAMES = /* @__PURE__ */ new Set();
     {
       const parts = NAMED.trim().split(/\s+/);
-      for (let i = 0; i < parts.length; i += 2) ENTITY_BY_NAME.set(parts[i], charFor(Number.parseInt(parts[i + 1], 16)));
-      ENTITY_BY_NAME.set("nbsp", " ");
+      for (let i = 0; i < parts.length; i += 2) {
+        const cp = Number.parseInt(parts[i + 1], 16);
+        ENTITY_BY_NAME.set(parts[i], charFor(cp));
+        if (cp <= 255 && parts[i] !== "apos") BARE_NAMES.add(parts[i]);
+      }
     }
-    ENTITY_RE = /&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]*);/g;
+    ENTITY_RE = /&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]*)(;?)/g;
   }
 });
 
 // src/html.ts
 function closeTagRe(name2) {
   let re = CLOSE_TAG_RE.get(name2);
-  if (!re) CLOSE_TAG_RE.set(name2, re = new RegExp(`</${name2}\\s*>`, "gi"));
+  if (!re) CLOSE_TAG_RE.set(name2, re = new RegExp(closeTagSource(name2), "gi"));
   return re;
 }
 function htmlAttributes(tag) {
@@ -497,6 +512,7 @@ function dropElements(html, names, toEof = /* @__PURE__ */ new Set()) {
   const open2 = new RegExp(`<!--|${TAG_RE.source}|<(${names.join("|")})(?=[\\s/>])`, "gi");
   const unclosed = /* @__PURE__ */ new Set();
   const noClose = /* @__PURE__ */ new Set();
+  let nested2 = true;
   let out = "";
   let last = 0;
   let m;
@@ -518,6 +534,11 @@ function dropElements(html, names, toEof = /* @__PURE__ */ new Set()) {
         close.lastIndex = open2.lastIndex;
         c = close.exec(html);
         if (!c) noClose.add(name2);
+        else if (name2 === "template" && nested2) {
+          const outer = templateClose(html, open2.lastIndex);
+          if (outer) c = outer;
+          else nested2 = false;
+        }
       }
       end = c ? c.index + c[0].length : toEof.has(name2) ? html.length : name2 === "head" ? implicitHeadEnd(html, open2.lastIndex) : -1;
     }
@@ -533,8 +554,25 @@ function dropElements(html, names, toEof = /* @__PURE__ */ new Set()) {
   }
   return last === 0 ? html : out + html.slice(last);
 }
+function templateClose(html, from) {
+  let depth = 1;
+  TEMPLATE_PIECE.lastIndex = from;
+  for (let m = TEMPLATE_PIECE.exec(html); m; m = TEMPLATE_PIECE.exec(html)) {
+    const name2 = m[1]?.toLowerCase();
+    if (name2 === "template") depth++;
+    else if (name2 === void 0 && m[0] !== "<!--") {
+      if (--depth === 0) return m;
+    } else {
+      const close = name2 ? closeTagRe(name2) : COMMENT_END;
+      close.lastIndex = m.index + 2;
+      if (!close.exec(html)) return void 0;
+      TEMPLATE_PIECE.lastIndex = close.lastIndex;
+    }
+  }
+  return void 0;
+}
 function balancedRegions(html, tag, isCandidate) {
-  const re = new RegExp(`<${tag}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|</${tag}\\s*>`, "gi");
+  const re = new RegExp(`<${tag}(?=[\\s/>])${TAG_REST}|${closeTagSource(tag)}`, "gi");
   const stack = [];
   const out = [];
   let m;
@@ -889,7 +927,7 @@ function collapsedLength(html, from = 0, to = html.length, tags = false) {
   return n;
 }
 function firstElementText(html, name2) {
-  const open2 = new RegExp(`<${name2}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>`, "i").exec(html);
+  const open2 = new RegExp(`<${name2}(?=[\\s/>])${TAG_REST}`, "i").exec(html);
   if (!open2) return void 0;
   const close = closeTagRe(name2);
   close.lastIndex = open2.index + open2[0].length;
@@ -900,7 +938,7 @@ function firstElementText(html, name2) {
 }
 function metaContent(html, keys) {
   const found = /* @__PURE__ */ new Map();
-  for (const m of html.matchAll(/<meta(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
+  for (const m of html.matchAll(META_TAGS)) {
     const attrs = htmlAttributes(m[0]);
     const key = (attrs.get("property") ?? attrs.get("name"))?.toLowerCase();
     const value = attrs.get("content")?.trim();
@@ -912,7 +950,7 @@ function canonicalHref(clean3) {
   const end = clean3.search(/<\/head\s*>|<body(?=[\s/>])/i);
   const head = end < 0 ? clean3 : clean3.slice(0, end);
   let og;
-  for (const m of head.matchAll(/<(link|meta)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
+  for (const m of head.matchAll(HEAD_LINKS)) {
     const attrs = htmlAttributes(m[0]);
     if (m[1].toLowerCase() === "link") {
       const href = attrs.get("href")?.trim();
@@ -923,7 +961,7 @@ function canonicalHref(clean3) {
   }
   return og && decodeEntities(og);
 }
-var BLOCK_TAGS, INLINE_TAGS, TAG_RE, LOOSE_TAG_RE, tagName, CLOSE_TAG_RE, RCDATA_ELEMENTS, SELF_CLOSING_FOREIGN, HEAD_CONTENT, HEAD_RAW, TAG_OPEN, VOID_ELEMENTS, STYLE_ATTR, DISPLAY, HIDDEN_ATTR, OPENER_ATTRS, MAY_OPEN, MAY_HIDE, PAGE_ELEMENTS, HANDLER, HANDLER_NAMES, TITLES, STATE_CLASS, hiddenNote, TAG_AT, MAX_FLAG_TAGS, PRE_BUTTON, EDIT_LINKS, SELECTOR_CONTAINERS, SELECTOR_BLOCKERS, HREFLANG_ATTR, MIN_LANGUAGE_LINKS, MAX_SELECTOR_TEXT, isSpace, CHROME_ROLES, HIDDEN_ELEMENTS, CHROME_ELEMENTS, RAW_TEXT_ELEMENTS, METADATA_HIDDEN;
+var BLOCK_TAGS, INLINE_TAGS, TAG_REST, TAG_RE, LOOSE_TAG_RE, tagName, closeTagSource, CLOSE_TAG_RE, RCDATA_ELEMENTS, SELF_CLOSING_FOREIGN, HEAD_CONTENT, HEAD_RAW, TEMPLATE_PIECE, COMMENT_END, TAG_OPEN, VOID_ELEMENTS, STYLE_ATTR, DISPLAY, HIDDEN_ATTR, OPENER_ATTRS, MAY_OPEN, MAY_HIDE, PAGE_ELEMENTS, HANDLER, HANDLER_NAMES, TITLES, STATE_CLASS, hiddenNote, TAG_AT, MAX_FLAG_TAGS, PRE_BUTTON, EDIT_LINKS, SELECTOR_CONTAINERS, SELECTOR_BLOCKERS, HREFLANG_ATTR, MIN_LANGUAGE_LINKS, MAX_SELECTOR_TEXT, isSpace, CHROME_ROLES, HIDDEN_ELEMENTS, CHROME_ELEMENTS, RAW_TEXT_ELEMENTS, METADATA_HIDDEN, META_TAGS, HEAD_LINKS;
 var init_html = __esm({
   "src/html.ts"() {
     "use strict";
@@ -1001,14 +1039,18 @@ var init_html = __esm({
       "var",
       "wbr"
     ]);
-    TAG_RE = /<[a-zA-Z!/?][^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>/g;
+    TAG_REST = `[^<>=]*(?:=(?:\\s*(?:"[^"]*"|'[^']*')|(?!\\s*["']))[^<>=]*)*>`;
+    TAG_RE = new RegExp(`<[a-zA-Z!/?]${TAG_REST}`, "g");
     LOOSE_TAG_RE = /<[a-zA-Z!/?][^<>]*>/g;
     tagName = (tag) => /^<\/?([a-zA-Z][^\s/>]*)/.exec(tag)?.[1]?.toLowerCase() ?? "";
+    closeTagSource = (name2) => `</${name2}(?=[\\s/>])[^<>]*>`;
     CLOSE_TAG_RE = /* @__PURE__ */ new Map();
     RCDATA_ELEMENTS = /* @__PURE__ */ new Set(["title"]);
     SELF_CLOSING_FOREIGN = /* @__PURE__ */ new Set(["svg", "math"]);
     HEAD_CONTENT = /* @__PURE__ */ new Set(["title", "meta", "link", "base", "style", "script", "noscript", "template"]);
     HEAD_RAW = /* @__PURE__ */ new Set(["title", "style", "script", "noscript", "template"]);
+    TEMPLATE_PIECE = new RegExp(`<!--|<(template|script|style)(?=[\\s/>])|${closeTagSource("template")}`, "gi");
+    COMMENT_END = /-->/g;
     TAG_OPEN = /<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])/y;
     VOID_ELEMENTS = /* @__PURE__ */ new Set([
       "area",
@@ -1053,6 +1095,8 @@ var init_html = __esm({
     CHROME_ELEMENTS = ["nav", "footer"];
     RAW_TEXT_ELEMENTS = /* @__PURE__ */ new Set(["script", "style"]);
     METADATA_HIDDEN = ["script", "style", "template", "svg"];
+    META_TAGS = new RegExp(`<meta(?=[\\s/>])${TAG_REST}`, "gi");
+    HEAD_LINKS = new RegExp(`<(link|meta)(?=[\\s/>])${TAG_REST}`, "gi");
   }
 });
 
@@ -1457,14 +1501,13 @@ function decodeHexString(tok) {
   if (hex.length % 2) out += String.fromCharCode(parseInt(hex[hex.length - 1] + "0", 16));
   return out;
 }
-function decodeString(tok) {
-  const bytes = tok[0] === "<" ? decodeHexString(tok) : decodePdfString(tok);
-  return bytes.replace(/[\x7f-\x9f]/g, winAnsi);
+function decodeString(tok, encoding) {
+  return encoding(tok[0] === "<" ? decodeHexString(tok) : decodePdfString(tok));
 }
-function decodeTJArray(items) {
+function decodeTJArray(items, encoding) {
   let out = "";
   for (const item of items) {
-    if (typeof item === "string") out += decodeString(item);
+    if (typeof item === "string") out += decodeString(item, encoding);
     else if (item <= -100) out += " ";
   }
   return out;
@@ -1476,14 +1519,14 @@ function inlineImageEnd(s, from) {
   }
   return s.length;
 }
-function extractTextOps(s) {
+function extractTextOps(s, encoding) {
   const lexer = new Lexer(s);
   let out = "";
   let operands = [];
   const take = () => {
     const last = operands[operands.length - 1];
     if (last === void 0) return "";
-    return typeof last === "string" ? decodeString(last) : decodeTJArray(last);
+    return typeof last === "string" ? decodeString(last, encoding) : decodeTJArray(last, encoding);
   };
   let i = 0;
   while (i < s.length) {
@@ -1505,7 +1548,7 @@ function extractTextOps(s) {
       continue;
     }
     if (c === 37) {
-      while (i < s.length && s.charCodeAt(i) !== 10 && s.charCodeAt(i) !== 13) i++;
+      i = lineEnd(s, i);
       continue;
     }
     if (isWhite(c) || isDelimiter(c)) {
@@ -1631,15 +1674,17 @@ function* contentStreams(buf) {
 }
 function pdfToText(buf) {
   let out = "";
+  const mac = !buf.includes("/WinAnsiEncoding") && buf.includes("/MacRomanEncoding") && MAC_ROMAN_RE.test(buf.toString("latin1"));
+  const encoding = mac ? macRoman : winAnsi;
   try {
     for (const stream of contentStreams(buf)) {
-      if (/\b(Tj|TJ)\b/.test(stream) || /\)\s*'/.test(stream)) out += extractTextOps(stream) + "\n";
+      if (/\b(Tj|TJ)\b/.test(stream) || /\)\s*'/.test(stream)) out += extractTextOps(stream, encoding) + "\n";
     }
   } catch {
   }
   return out.replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
-var MAX_STREAM_BYTES, MAX_TOTAL_BYTES, DICT_WINDOW, WIN_ANSI_C1, winAnsi, ESCAPES, isWhite, isDelimiter, isHexDigit, isNumberChar, Lexer, TOO_BIG, NOT_TEXT_RE;
+var MAX_STREAM_BYTES, MAX_TOTAL_BYTES, DICT_WINDOW, WIN_ANSI_C1, MAC_ROMAN_RE, winAnsi, macRoman, ESCAPES, isWhite, isDelimiter, lineEnd, isHexDigit, isNumberChar, Lexer, TOO_BIG, NOT_TEXT_RE;
 var init_native = __esm({
   "src/pdf/native.ts"() {
     "use strict";
@@ -1680,13 +1725,16 @@ var init_native = __esm({
       382,
       376
     ];
-    winAnsi = (c) => {
-      const code = c.charCodeAt(0);
-      return code === 127 ? "\u2022" : String.fromCharCode(WIN_ANSI_C1[code - 128]);
-    };
+    MAC_ROMAN_RE = /\/Encoding\s*\/MacRomanEncoding\b/;
+    winAnsi = (bytes) => bytes.replace(/[\x7f-\x9f]/g, (c) => c === "\x7F" ? "\u2022" : String.fromCharCode(WIN_ANSI_C1[c.charCodeAt(0) - 128]));
+    macRoman = (bytes) => /[\x80-\xff]/.test(bytes) ? new TextDecoder("macintosh").decode(Buffer.from(bytes, "latin1")) : bytes;
     ESCAPES = { n: "\n", r: "\r", t: "	", b: "\b", f: "\f", "(": "(", ")": ")", "\\": "\\" };
     isWhite = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
     isDelimiter = (c) => c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 123 || c === 125 || c === 47 || c === 37;
+    lineEnd = (s, i) => {
+      while (i < s.length && s.charCodeAt(i) !== 10 && s.charCodeAt(i) !== 13) i++;
+      return i;
+    };
     isHexDigit = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102;
     isNumberChar = (c) => c >= 48 && c <= 57 || c === 45 || c === 43 || c === 46;
     Lexer = class {
@@ -1748,6 +1796,10 @@ var init_native = __esm({
         for (let j = i + 1; j < s.length; ) {
           const c = s.charCodeAt(j);
           if (c === 93) return { end: j + 1, items };
+          if (c === 37) {
+            j = lineEnd(s, j);
+            continue;
+          }
           const end = c === 40 ? this.stringEnd(j) : c === 60 ? this.hexEnd(j) : -1;
           if (end > 0) {
             items.push(s.slice(j, end));
@@ -1864,6 +1916,15 @@ async function viaOcr(bytes) {
   if ("declined" in r) return r.declined === "tools" ? { unavailable: true } : { budgetSpent: true };
   return { failure: "ocr: the conversion failed on this document" };
 }
+function isGlyphCodes(text) {
+  let word = 0;
+  let other = 0;
+  for (const c of text) {
+    if (/[\p{L}\p{N}\p{M}]/u.test(c)) word++;
+    else if (!/[\s_\-.=]/.test(c)) other++;
+  }
+  return word + other >= 200 && word < 0.6 * (word + other);
+}
 async function runRung(id, bytes, opts) {
   try {
     if (id === "pdf-inspector") return await viaNpx(id, PDF_INSPECTOR_SPEC, ["-"], bytes);
@@ -1871,10 +1932,11 @@ async function runRung(id, bytes, opts) {
     if (id === "pdftotext") return await viaPdftotext(bytes);
     if (id === "ocr") return await viaOcr(bytes);
     if (id === "firecrawl") {
-      const text = opts.firecrawl ? await opts.firecrawl() : void 0;
-      return text === void 0 ? {} : { text };
+      const text2 = opts.firecrawl ? await opts.firecrawl() : void 0;
+      return text2 === void 0 ? {} : { text: text2 };
     }
-    return { text: pdfToText(bytes) };
+    const text = pdfToText(bytes);
+    return isGlyphCodes(text) ? { failure: "native: this PDF numbers its glyphs itself, and the built-in reader does not follow font tables" } : { text };
   } catch {
     return {};
   }
@@ -2161,6 +2223,7 @@ function wordText(xml, budget, styles) {
   let fallback = 0;
   let tabStops = 0;
   let moved = 0;
+  const columns = (attrs) => Math.min(MAX_COLUMNS, Math.max(1, Number(attr(attrs, "w:val")) || 1));
   const add2 = (p, s) => {
     if (p && !moved && budget.take(s.length)) p.text += s;
   };
@@ -2189,8 +2252,14 @@ function wordText(xml, budget, styles) {
         if (prefix) p.prefix = prefix;
       } else if (n === "numPr" && p && !p.prefix) p.prefix = "- ";
       else if (n === "tbl") tables.push({ rows: [] });
-      else if (n === "tr" && table) table.row = [];
-      else if (n === "tc" && table) table.cell = [];
+      else if (n === "tr" && table) {
+        table.row = [];
+        table.covered = 0;
+      } else if (n === "tc" && table) {
+        table.cell = [];
+        table.span = 1;
+      } else if (n === "gridBefore" && table?.row && !table.cell) table.covered = columns(attrs);
+      else if (n === "gridSpan" && table?.cell) table.span = columns(attrs);
     },
     close(name2) {
       const n = local(name2);
@@ -2207,7 +2276,9 @@ function wordText(xml, budget, styles) {
         const p = paragraphs.pop();
         if (p?.text.trim()) emit(table?.cell ? p.text.trim() : p.prefix ? p.prefix + p.text.trim() : p.text.trimEnd());
       } else if (n === "tc" && table?.row && table.cell) {
+        for (let k = table.covered ?? 0; k > 0 && table.row.length < MAX_COLUMNS; k--) table.row.push("");
         table.row.push(table.cell.join(" "));
+        table.covered = (table.span ?? 1) - 1;
         table.cell = void 0;
       } else if (n === "tr" && table?.row) {
         keepRow(table, table.row);
@@ -2593,8 +2664,8 @@ function readOffice(bytes) {
   try {
     const text = packageText(bytes, new Budget()).replace(/\n{3,}/g, "\n\n").trim();
     if (text.length <= MAX_OUTPUT_CHARS) return { text };
-    const lineEnd = text.lastIndexOf("\n", MAX_OUTPUT_CHARS);
-    return { text: text.slice(0, lineEnd < 0 ? MAX_OUTPUT_CHARS : lineEnd) };
+    const lineEnd2 = text.lastIndexOf("\n", MAX_OUTPUT_CHARS);
+    return { text: text.slice(0, lineEnd2 < 0 ? MAX_OUTPUT_CHARS : lineEnd2) };
   } catch (e) {
     return { failure: e instanceof Refused ? e.message : "the built-in reader could not parse it" };
   }
@@ -2900,6 +2971,11 @@ function trimTrailing(s, ch) {
   let end = s.length;
   while (end > 0 && s[end - 1] === ch) end--;
   return s.slice(0, end);
+}
+function cutText(s, max) {
+  if (s.length <= max) return s;
+  const code = s.charCodeAt(max - 1);
+  return s.slice(0, code >= 55296 && code <= 56319 ? max - 1 : max);
 }
 function trimBlankLines(s) {
   let start = 0;
@@ -3490,7 +3566,7 @@ function seconds(stamp) {
   const parts = stamp.replace(",", ".").split(":").map(Number);
   return parts.reduce((acc, p) => acc * 60 + p, 0);
 }
-function decode(text) {
+function decode2(text) {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole2, name2) => {
     if (name2[0] === "#") {
       const code = name2[1] === "x" || name2[1] === "X" ? Number.parseInt(name2.slice(2), 16) : Number(name2.slice(1));
@@ -3593,7 +3669,7 @@ var init_vtt = __esm({
     TIMING = /^((?:\d+:)?\d{1,2}:\d{2}[.,]\d{3})\s+-->\s+((?:\d+:)?\d{1,2}:\d{2}[.,]\d{3})/;
     MIN_CUE_S = 0.05;
     ENTITIES2 = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", lrm: "", rlm: "" };
-    clean = (line) => decode(line.replace(/<[^<>]*>/g, "").replace(/\{\\[^{}]*\}/g, "")).replace(/\s+/g, " ").trim();
+    clean = (line) => decode2(line.replace(/<[^<>]*>/g, "").replace(/\{\\[^{}]*\}/g, "")).replace(/\s+/g, " ").trim();
     SENTENCE_END = /(?<![.!?…])[.!?…]+["'”’)\]]*(?=\s|$)/g;
     ENDS_SENTENCE = /(?<![.!?…])[.!?…]+["'”’)\]]*$/;
     MAX_SEGMENT_S = 30;
@@ -4079,6 +4155,7 @@ var init_text = __esm({
     init_brand();
     init_url();
     init_shared();
+    init_trim();
     init_qualified();
     STOPWORDS = /* @__PURE__ */ new Set([
       "the",
@@ -4620,12 +4697,13 @@ function dedupeNearDuplicates(items, opts = {}) {
       kept.push({ it });
       continue;
     }
-    simhashLanes(opts.tokensOf ? opts.tokensOf(it) : tokenize(text, false), lanes);
+    const tokens = opts.tokensOf ? opts.tokensOf(it) : tokenize(text, false);
+    simhashLanes(tokens, lanes);
     const hi = lanes[0];
     const lo = lanes[1];
     let at = -1;
     for (let k = 0; k < hashed.length; k++) {
-      if (popcount32(his[k] ^ hi) + popcount32(los[k] ^ lo) <= maxBits) {
+      if (popcount32(his[k] ^ hi) + popcount32(los[k] ^ lo) <= maxBits && (tokens.length || hashed[k].it.text === text)) {
         at = k;
         break;
       }
@@ -5733,17 +5811,20 @@ function fragmentText(html) {
 }
 function spanAttr(attrs, name2) {
   const n = Number.parseInt(attrs.get(name2) ?? "", 10);
-  return Number.isFinite(n) && n >= 1 ? Math.min(n, 100) : 1;
+  if (name2 === "rowspan" && n === 0) return MAX_ROWSPAN;
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, name2 === "colspan" ? MAX_COLSPAN : MAX_ROWSPAN) : 1;
 }
 function expand(rows) {
   const grid = rows.map(() => []);
   let slots = 0;
+  let groupEnd = 0;
   for (let r = 0; r < rows.length; r++) {
+    while (groupEnd <= r || groupEnd < rows.length && rows[groupEnd].group === rows[r].group) groupEnd++;
     const out = grid[r];
     let c = 0;
-    for (const cell2 of rows[r]) {
+    for (const cell2 of rows[r].cells) {
       while (out[c] !== void 0) c++;
-      const down = Math.min(cell2.rowspan, rows.length - r);
+      const down = Math.min(cell2.rowspan, groupEnd - r);
       slots += down * cell2.colspan;
       if (slots > MAX_SLOTS) return void 0;
       for (let j = 0; j < down; j++) for (let i = 0; i < cell2.colspan; i++) grid[r + j][c + i] = cell2.text;
@@ -5756,7 +5837,7 @@ function expand(rows) {
 }
 function extractTables(html) {
   const src = dropElements(html, NOT_RENDERED, RAW_TEXT_ELEMENTS);
-  const tag = /<(\/?)(table|caption|thead|tbody|tfoot|tr|td|th)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  const tag = new RegExp(`<(/?)(table|caption|thead|tbody|tfoot|tr|td|th)(?=[\\s/>])${TAG_REST}`, "gi");
   const done = [];
   const stack = [];
   let order = 0;
@@ -5790,8 +5871,7 @@ function extractTables(html) {
       top.endRow();
       top.inCaption = !closing;
     } else {
-      top.endRow();
-      top.inHead = name2 === "thead" && !closing;
+      top.groupBoundary(name2 === "thead" && !closing);
     }
   }
   while (stack.length) closeTable(stack, done);
@@ -5806,9 +5886,10 @@ function closeTable(stack, done) {
   const flat2 = [caption, ...t.rows.flatMap((r) => r.cells.map((c) => c.text))].filter(Boolean).join(" ");
   stack[stack.length - 1]?.nested(flat2);
 }
-function buildTable(rows, caption) {
+function buildTable(all, caption) {
+  const rows = all.filter((r) => r.cells.length);
   if (!rows.length) return void 0;
-  const grid = expand(rows.map((r) => r.cells));
+  const grid = expand(all)?.filter((_, i) => all[i].cells.length);
   if (!grid) return void 0;
   let headers = [];
   let body = grid;
@@ -5837,13 +5918,15 @@ function tableToMarkdown(table) {
   for (const row of table.rows) out.push(line(row));
   return out.join("\n");
 }
-var collapse, MAX_SLOTS, NOT_RENDERED, MAX_DEPTH, OpenTable;
+var collapse, MAX_COLSPAN, MAX_ROWSPAN, MAX_SLOTS, NOT_RENDERED, MAX_DEPTH, OpenTable;
 var init_tables = __esm({
   "src/tables.ts"() {
     "use strict";
     init_entities();
     init_html();
     collapse = (s) => s.replace(/\s+/g, " ").trim();
+    MAX_COLSPAN = 100;
+    MAX_ROWSPAN = 65534;
     MAX_SLOTS = 1e6;
     NOT_RENDERED = ["script", "style", "template", "svg", "select", "datalist"];
     MAX_DEPTH = 8;
@@ -5856,6 +5939,9 @@ var init_tables = __esm({
       caption = [];
       inCaption = false;
       inHead = false;
+      group = 0;
+      /** How many of the next rows a rowspan above still covers. */
+      covered = 0;
       row;
       cell;
       /** Text between two table tags: it belongs to the open cell, else the caption. */
@@ -5869,7 +5955,14 @@ var init_tables = __esm({
       }
       startRow() {
         this.inCaption = false;
-        this.row = { cells: [], head: this.inHead };
+        this.row = { cells: [], head: this.inHead, group: this.group };
+      }
+      /** The tag of a row group, opening or closing: the open row ends, and so does every rowspan. */
+      groupBoundary(inHead) {
+        this.endRow();
+        this.inHead = inHead;
+        this.group++;
+        this.covered = 0;
       }
       startCell(header2, attrs) {
         this.endCell();
@@ -5884,7 +5977,10 @@ var init_tables = __esm({
       }
       endRow() {
         this.endCell();
-        if (this.row?.cells.length) this.rows.push(this.row);
+        if (this.row && (this.row.cells.length || this.covered > 0)) {
+          this.rows.push(this.row);
+          this.covered = this.row.cells.reduce((n, c) => Math.max(n, c.rowspan), this.covered) - 1;
+        }
         this.row = void 0;
       }
     };
@@ -6027,26 +6123,94 @@ function markdownAgainst(html, base2, fullPage) {
 function withoutNul(html) {
   return html.includes(NUL) ? html.split(NUL).join("\uFFFD") : html;
 }
-function flank(marker, core, start, end) {
-  const link = core.includes("](");
-  const movable = (i) => {
-    const c = core[i];
-    if (!(c === " " || FLANK_PUNCT.test(c)) || MARKUP_CHARS.includes(c) || core[i - 1] === "\\") return false;
-    return c === "(" || c === ")" ? !link : !(c === "!" && core[i + 1] === "[");
-  };
+function writeEmphasis(s) {
+  if (!MARK.test(s)) return s;
+  const texts = [];
+  const runs = [];
+  const open2 = [];
   let from = 0;
-  let to = core.length;
-  if (start) while (from < to && movable(from)) from++;
-  if (end) while (to > from && movable(to - 1)) to--;
-  if (from === to) return core;
-  return `${core.slice(0, from)}${marker}${core.slice(from, to)}${marker}${core.slice(to)}`;
+  for (const m of s.matchAll(MARKS_G)) {
+    if (m.index > from || !runs.length) {
+      texts.push(s.slice(from, m.index));
+      runs.push([]);
+    }
+    from = m.index + 1;
+    const run = runs[runs.length - 1];
+    const kind = m[0] <= MARKS.em[1] ? "em" : "strong";
+    if (m[0] === MARKS[kind][0]) {
+      const last = run[run.length - 1];
+      if (last && !last.opens && last.kind === kind) {
+        run.pop();
+        open2.push(last.other);
+        continue;
+      }
+      const mark = { kind, opens: true };
+      open2.push(mark);
+      run.push(mark);
+    } else {
+      const other = open2.pop();
+      const mark = { kind, opens: false, other };
+      other.other = mark;
+      run.push(mark);
+    }
+  }
+  texts.push(s.slice(from));
+  for (const [i, run] of runs.entries()) place(run, texts, i);
+  let out = "";
+  for (const [i, text] of texts.entries()) {
+    const marks = (runs[i] ?? []).map((m) => m.dropped ? "" : m.kind === "em" ? "*" : "**").join("");
+    const image = !marks && runs[i] && texts[i + 1].startsWith("[") && /(?:^|[^\\])!$/.test(text.slice(-2));
+    out += (image ? `${text.slice(0, -1)}\\!` : text) + marks;
+  }
+  return out;
+}
+function place(run, texts, i) {
+  const drop = (marks) => {
+    for (const m of marks) m.dropped = m.other.dropped = true;
+  };
+  const left = (opens2) => run.filter((m) => !m.dropped && m.opens === opens2);
+  if (left(false).length && left(true).length && (kindAt(texts[i], -1) !== kindAt(texts[i + 1], 1) || run.length > 2)) {
+    drop(run.filter((m) => m.kind === "em"));
+    if (left(false).length) drop(left(true));
+  }
+  const closes = left(false).length > 0;
+  if (closes === left(true).length > 0) return;
+  const inner = closes ? texts[i] : texts[i + 1];
+  if (kindAt(inner, closes ? -1 : 1) !== "punct" || kindAt(closes ? texts[i + 1] : texts[i], closes ? 1 : -1) !== "word") return;
+  const moved = movedOut(inner, closes);
+  if (moved === void 0) {
+    drop(left(!closes));
+    return;
+  }
+  if (closes) {
+    texts[i] = inner.slice(0, inner.length - moved);
+    texts[i + 1] = inner.slice(inner.length - moved) + texts[i + 1];
+  } else {
+    texts[i] += inner.slice(0, moved);
+    texts[i + 1] = inner.slice(moved);
+  }
+}
+function kindAt(text, side) {
+  const c = side === 1 ? String.fromCodePoint(text.codePointAt(0) ?? 32) : /[\s\S][\udc00-\udfff]?$/.exec(text.slice(-2))?.[0] ?? " ";
+  return /^\s/.test(c) ? "space" : PUNCT.test(c) ? "punct" : "word";
+}
+function movedOut(text, atEnd) {
+  const units = text.match(UNIT);
+  if (atEnd) units.reverse();
+  const link = text.includes("](") || text.includes("![");
+  let n = 0;
+  for (const u of units) {
+    if (u.length === 1 && ("`[]".includes(u) || link && "()!".includes(u))) return void 0;
+    if (!/^\s/.test(u) && !PUNCT.test(u)) return n;
+    n += u.length;
+  }
+  return void 0;
 }
 function wrapInline(f, core, inHeading) {
   switch (f.kind) {
     case "em":
-      return `*${core}*`;
     case "strong":
-      return `**${core}**`;
+      return MARKS[f.kind][0] + core + MARKS[f.kind][1];
     case "code": {
       const code = core.replace(/\s+/g, " ");
       const ticks = "`".repeat(longestRun(code, "`") + 1);
@@ -6054,7 +6218,7 @@ function wrapInline(f, core, inHeading) {
       return `${ticks}${pad}${code}${pad}${ticks}`;
     }
     default:
-      if (inHeading && PERMALINK_TEXT.test(core)) return "";
+      if (inHeading && PERMALINK_TEXT.test(core.replace(MARKS_G, ""))) return "";
       if (inHeading && f.self) return core;
       return `[${core.replace(/\n{2,}/g, "\n")}](${destination(f.href)})`;
   }
@@ -6140,7 +6304,7 @@ function listStart(open2) {
   const n = Number.parseInt(htmlAttributes(open2).get("start") ?? "", 10);
   return Number.isFinite(n) && n >= 0 && n < 1e9 ? n : 1;
 }
-var NUL, TABLE_OPEN, HEADING_EDGE, MAX_BLOCK_DEPTH, MAX_INLINE_DEPTH, INLINE_KIND, Writer, FLANK_PUNCT, FLANK_WORD, MARKUP_CHARS, PERMALINK_TEXT, HTML_SPACE, ALWAYS_SYNTAX, EDGE_UNDERSCORE, HTML_LIKE, ENTITY_LIKE, STRIKE, OPEN_END, UNFOLLOWABLE, BASE_TAG, LANGUAGE_CLASS, NO_LANGUAGE, LAYOUT_INSIDE;
+var NUL, TABLE_OPEN, HEADING_EDGE, MAX_BLOCK_DEPTH, MAX_INLINE_DEPTH, INLINE_KIND, Writer, MARKS, MARK, MARKS_G, PUNCT, UNIT, PERMALINK_TEXT, HTML_SPACE, ALWAYS_SYNTAX, EDGE_UNDERSCORE, HTML_LIKE, ENTITY_LIKE, STRIKE, OPEN_END, UNFOLLOWABLE, BASE_TAG, LANGUAGE_CLASS, NO_LANGUAGE, LAYOUT_INSIDE;
 var init_markdown2 = __esm({
   "src/markdown.ts"() {
     "use strict";
@@ -6174,15 +6338,17 @@ var init_markdown2 = __esm({
       needBlank = false;
       /** The list closed last: its container's depth, its kind, and how many lines were written by then. */
       closedList;
-      /** An emphasis just written that ends in punctuation, whose closing marker a letter pushed next would spoil. */
-      flanked;
+      /** The code span just written, which one that touches it joins: two fences side by side are neither's. */
+      code;
       text(raw) {
-        const decoded2 = decodeEntities(raw.includes("<") ? raw.replace(LOOSE_TAG_RE, " ") : raw).replace(HTML_SPACE, " ");
+        const decoded2 = decodeEntities(raw.includes("<") ? raw.replace(LOOSE_TAG_RE, " ") : raw).replace(HTML_SPACE, " ").replace(MARKS_G, "");
         if (!decoded2) return;
         const core = decoded2.trim();
-        if (decoded2[0] === " ") this.space();
-        if (core) this.push(this.inCode() ? core : escapeText(core, { before: this.joinsBefore(decoded2[0] !== " "), after: decoded2[decoded2.length - 1] !== " " }));
-        if (core && decoded2[decoded2.length - 1] === " ") this.space();
+        const lead = !decoded2.startsWith(core);
+        const trail = !decoded2.endsWith(core);
+        if (lead || !core) this.space();
+        if (core) this.push(this.inCode() ? core : escapeText(core, { before: this.joinsBefore(!lead), after: !trail }));
+        if (core && trail) this.space();
       }
       space() {
         if (this.parts.length) this.pendingSpace = true;
@@ -6303,9 +6469,9 @@ var init_markdown2 = __esm({
       flush() {
         const open2 = this.frames.map((f) => ({ ...f }));
         while (this.frames.length) this.wrap(this.frames.pop());
-        const text = this.parts.join("");
+        const text = writeEmphasis(this.parts.join(""));
         this.parts = [];
-        this.flanked = void 0;
+        this.code = void 0;
         this.pendingSpace = false;
         this.frames = open2.map((f) => ({ ...f, start: 0 }));
         const level = this.heading;
@@ -6344,11 +6510,6 @@ var init_markdown2 = __esm({
         return this.lines.join("\n").trimEnd();
       }
       push(markdown) {
-        const f = this.flanked;
-        this.flanked = void 0;
-        if (f && !this.pendingSpace && f.at === this.parts.length - 1 && FLANK_WORD.test(markdown[0] ?? "")) {
-          this.parts[f.at] = flank(f.marker, f.core, f.start, true);
-        }
         if (this.pendingSpace) this.parts.push(" ");
         this.pendingSpace = false;
         this.parts.push(markdown);
@@ -6372,23 +6533,24 @@ var init_markdown2 = __esm({
         if (f.inert) return;
         const trailing = this.pendingSpace;
         this.pendingSpace = false;
-        if (this.flanked && this.flanked.at >= f.start) this.flanked = void 0;
         const content = this.parts.splice(f.start).join("");
-        const core = content.trim();
+        let core = content.trim();
         const lead = content.slice(0, content.length - content.trimStart().length);
         const trail = content.slice(content.trimEnd().length);
         this.whitespace(lead);
         if (core) {
-          let markdown = wrapInline(f, core, this.heading > 0);
+          if (f.kind === "code") {
+            const before = this.code;
+            if (before && !this.pendingSpace && before.at === this.parts.length - 1 && (this.frames[this.frames.length - 1]?.start ?? 0) <= before.at) {
+              core = before.core + core;
+              this.parts.pop();
+            }
+            this.code = { at: this.parts.length + Number(this.pendingSpace), core };
+          } else if (this.code && this.code.at >= f.start) this.code = void 0;
+          const markdown = wrapInline(f, core, this.heading > 0);
           const last = this.parts.length - 1;
           if (f.kind === "a" && markdown && !this.pendingSpace && this.parts[last]?.endsWith("!")) this.parts[last] = `${this.parts[last].slice(0, -1)}\\!`;
-          const marker = f.kind === "em" ? "*" : f.kind === "strong" ? "**" : "";
-          if (marker) {
-            const start = !this.pendingSpace && FLANK_WORD.test(this.parts[last]?.slice(-1) ?? "") && FLANK_PUNCT.test(core[0]);
-            if (start) markdown = flank(marker, core, true, false);
-            this.push(markdown);
-            if (FLANK_PUNCT.test(core[core.length - 1])) this.flanked = { at: this.parts.length - 1, marker, core, start };
-          } else this.push(markdown);
+          this.push(markdown);
         }
         this.whitespace(trail);
         if (trailing) this.space();
@@ -6423,9 +6585,11 @@ var init_markdown2 = __esm({
         return false;
       }
     };
-    FLANK_PUNCT = /[\p{P}\p{S}]/u;
-    FLANK_WORD = /[^\s\p{P}\p{S}]/u;
-    MARKUP_CHARS = "\\*`[]";
+    MARKS = { em: ["\uFDD0", "\uFDD1"], strong: ["\uFDD2", "\uFDD3"] };
+    MARK = /[\ufdd0-\ufdd3]/;
+    MARKS_G = /[\ufdd0-\ufdd3]/g;
+    PUNCT = /[\p{P}\p{S}]/u;
+    UNIT = /\\[!-/:-@[-`{-~]|[\s\S]/gu;
     PERMALINK_TEXT = /^(?:¶|#|§|🔗)$/u;
     HTML_SPACE = /[ \t\n\r\f]+/g;
     ALWAYS_SYNTAX = /[\\`*[\]]/g;
@@ -6435,7 +6599,7 @@ var init_markdown2 = __esm({
     STRIKE = /~(?=~)|(?<=[^\t\n\f\r\p{Zs}])~/gu;
     OPEN_END = /(?:<|&#?[a-zA-Z0-9]*)$/;
     UNFOLLOWABLE = /^(?:javascript|vbscript|data):/i;
-    BASE_TAG = /<base(?=[\s/>])[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>/gi;
+    BASE_TAG = new RegExp(`<base(?=[\\s/>])${TAG_REST}`, "gi");
     LANGUAGE_CLASS = /(?:^|\s)(?:(?:language|lang|highlight(?:-source)?)-|brush:\s*)([\w+#.-]+)/i;
     NO_LANGUAGE = /* @__PURE__ */ new Set(["none", "nohighlight", "plaintext"]);
     LAYOUT_INSIDE = /<(?:table|pre)[\s/>]/;
@@ -8141,7 +8305,9 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
   const revalidate = hit ? revalidationHeaders(hit) : {};
   if (hit && Object.keys(revalidate).length) {
     const probe = await fetchAndExtract(url, { ...opts, headers: revalidate });
-    if (probe.status === 304) {
+    const address = (u) => canonicalizeUrl(redactUrls(u));
+    const moved = probe.status === 304 && !!hit.finalUrl && address(probe.finalUrl) !== address(hit.finalUrl);
+    if (probe.status === 304 && !moved) {
       const renewed = { ...hit, etag: probe.etag ?? hit.etag, lastModified: probe.lastModified ?? hit.lastModified };
       touchCache(url, renewed, now, lang, namespaceFor(hit, ns), variant);
       return served(renewed);
@@ -8150,7 +8316,7 @@ async function cachedFetchAndExtract(url, opts = {}, enabled = false, now = Date
       store(probe);
       return probe;
     }
-    if (probe.humanCheck || probe.text?.trim() || probe.status !== 412 && !(probe.status >= 200 && probe.status < 300)) res = probe;
+    if (probe.humanCheck || probe.text?.trim() || !moved && probe.status !== 412 && !(probe.status >= 200 && probe.status < 300)) res = probe;
   }
   const unconditional = res === void 0;
   res ??= await fetchAndExtract(url, opts);
@@ -10031,7 +10197,7 @@ function scanInline(s, literals, depth = 0) {
 function inlineText(s) {
   const literals = [];
   const flat2 = scanInline(s, literals).replace(STAR_EMPHASIS, "").replace(UNDERSCORE_EMPHASIS, "").replace(STRIKE2, "");
-  return decodeEntities(flat2).replace(LITERALS, (_, i) => literals[Number(i)] ?? "").replace(/[ \t\u00a0]+/g, " ").trim();
+  return decodeMarkdownEntities(flat2).replace(LITERALS, (_, i) => literals[Number(i)] ?? "").replace(/[ \t\u00a0]+/g, " ").trim();
 }
 function tableCells(line) {
   const cells = [];
@@ -10544,7 +10710,7 @@ var init_structured = __esm({
     "use strict";
     init_entities();
     init_html();
-    openTag = (name2) => new RegExp(`<${name2}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>`, "gi");
+    openTag = (name2) => new RegExp(`<${name2}(?=[\\s/>])${TAG_REST}`, "gi");
     MAX_JSONLD_DEPTH = 32;
     PAGE_TYPE = /(?:Article|Posting|Report|Page|CreativeWork|Review|Recipe)$/;
     isNode = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -13962,7 +14128,7 @@ function restoreInlinePre(line, blocks) {
   return out.replace(/ {2,}/g, " ").trim();
 }
 function setAsidePre(html, blocks) {
-  const open2 = /<pre(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  const open2 = new RegExp(`<pre(?=[\\s/>])${TAG_REST}`, "gi");
   const close = closeTagRe("pre");
   let out = "";
   let last = 0;
@@ -14641,7 +14807,7 @@ function stripConsentMarkdown(text) {
 }
 function metaDescriptionOf(html) {
   let og;
-  for (const match of html.matchAll(/<meta\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
+  for (const match of html.matchAll(new RegExp(`<meta(?=[\\s/>])${TAG_REST}`, "gi"))) {
     const attrs = htmlAttributes(match[0]);
     const value = attrs.get("content")?.replace(/\s+/g, " ").trim();
     if (!value) continue;
@@ -14695,7 +14861,7 @@ var init_fetch = __esm({
 ${NUL2}${i}${NUL2}
 `;
     PRE_SLOT_INLINE = new RegExp(`${NUL2}\\d+${NUL2}`, "g");
-    HEADING_OPEN = /<h([1-6])(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+    HEADING_OPEN = new RegExp(`<h([1-6])(?=[\\s/>])${TAG_REST}`, "gi");
     HEADING_BOUNDARY = /<\/h[1-6]\s*>|<h[1-6](?=[\s/>])/gi;
     PERMALINK = /<a\b[^<>]*>\s*(?:(?:¶|#|§|🔗|&para;|&#182;|&#x[bB]6;|&sect;)\s*)?<\/a\s*>/gi;
     visibleLength = (h) => collapsedLength(h, 0, h.length, true);
@@ -14818,7 +14984,7 @@ function charKey(c) {
   if (c === " ") return NAMED2.get(" ");
   if (/^[a-z]$/i.test(c)) return { key: c, code: `Key${c.toUpperCase()}`, vk: c.toUpperCase().charCodeAt(0), text: c };
   if (/^[0-9]$/.test(c)) return { key: c, code: `Digit${c}`, vk: c.charCodeAt(0), text: c };
-  const p = PUNCT[c];
+  const p = PUNCT2[c];
   return p ? { key: c, code: p[0], vk: p[1], text: c } : { key: c, code: "", vk: 0, text: c };
 }
 function modifierBit(raw) {
@@ -14867,7 +15033,7 @@ function keyEventsFor(spec) {
   }
   return out;
 }
-var ALT, CTRL, META, SHIFT, MODIFIERS, NAMED2, name, PUNCT, punct, isChar;
+var ALT, CTRL, META, SHIFT, MODIFIERS, NAMED2, name, PUNCT2, punct, isChar;
 var init_keys = __esm({
   "src/browser/keys.ts"() {
     "use strict";
@@ -14903,9 +15069,9 @@ var init_keys = __esm({
     name({ key: " ", code: "Space", vk: 32, text: " " }, "Space");
     for (let i = 1; i <= 12; i++) name({ key: `F${i}`, code: `F${i}`, vk: 111 + i });
     for (const [, spec, aliases] of MODIFIERS) name(spec, ...aliases);
-    PUNCT = {};
+    PUNCT2 = {};
     punct = (chars, code, vk) => {
-      for (const c of chars) PUNCT[c] = [code, vk];
+      for (const c of chars) PUNCT2[c] = [code, vk];
     };
     punct("-_", "Minus", 189);
     punct("=+", "Equal", 187);
@@ -17785,11 +17951,17 @@ async function hybridSearch(question, docs, opts = {}) {
   const queryPrefix = opts.queryPrefix ?? prefixes.query;
   const docPrefix = opts.docPrefix ?? prefixes.doc;
   const maxChars = opts.maxChars ?? envInt("EMBED_MAX_CHARS", 8e3);
-  const embedding = embed([queryPrefix + question, ...docs.map((d) => docPrefix + clip([d.title, d.headings, d.body].filter(Boolean).join("\n"), maxChars))], {
-    ...opts.base !== void 0 ? { base: opts.base } : {},
-    ...opts.model !== void 0 ? { model: opts.model } : {},
-    ...opts.signal ? { signal: opts.signal } : {}
-  });
+  const embedding = embed(
+    [
+      queryPrefix + question,
+      ...docs.map((d) => docPrefix + cutText([d.title, d.headings, d.body].filter(Boolean).join("\n"), maxChars > 0 ? maxChars : Number.POSITIVE_INFINITY))
+    ],
+    {
+      ...opts.base !== void 0 ? { base: opts.base } : {},
+      ...opts.model !== void 0 ? { model: opts.model } : {},
+      ...opts.signal ? { signal: opts.signal } : {}
+    }
+  );
   const index = buildBm25Index(question, docs);
   const lexical = docs.map((doc, i) => ({ i, score: bm25Score(index, doc) })).sort((a, b) => b.score - a.score).map((s) => s.i);
   const embedded = await embedding;
@@ -17814,11 +17986,6 @@ async function hybridSearch(question, docs, opts = {}) {
   })).sort((a, b) => b.score - a.score);
   return { hits: opts.limit !== void 0 && opts.limit > 0 ? hits.slice(0, opts.limit) : hits, ...note ? { note } : {} };
 }
-function clip(text, max) {
-  if (max <= 0 || text.length <= max) return text;
-  const code = text.charCodeAt(max - 1);
-  return text.slice(0, code >= 55296 && code <= 56319 ? max - 1 : max);
-}
 
 // src/crawl.ts
 init_brand();
@@ -17829,6 +17996,7 @@ init_fetch();
 init_charset();
 init_fetch();
 init_html();
+init_trim();
 import { promisify } from "util";
 import { gunzip } from "zlib";
 var OPENERS = /* @__PURE__ */ new Map();
@@ -17879,7 +18047,7 @@ function elements(xml, name2, limit = Number.POSITIVE_INFINITY) {
 var OPEN_TAGS = /* @__PURE__ */ new Map();
 function openTags(html, name2) {
   let re = OPEN_TAGS.get(name2);
-  if (!re) OPEN_TAGS.set(name2, re = new RegExp(`<${name2}(?=[\\s/>])[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>`, "gi"));
+  if (!re) OPEN_TAGS.set(name2, re = new RegExp(`<${name2}(?=[\\s/>])${TAG_REST}`, "gi"));
   return [...markupOnly(html).matchAll(re)].map((m) => m[0]);
 }
 function xmlText(raw) {
@@ -17928,8 +18096,8 @@ function proseText(block, atom, ...names) {
   return void 0;
 }
 var SUMMARY_MAX = 500;
-function clip2(s) {
-  return s && s.length > SUMMARY_MAX ? `${s.slice(0, SUMMARY_MAX).trimEnd()}\u2026` : s;
+function clip(s) {
+  return s && s.length > SUMMARY_MAX ? `${cutText(s, SUMMARY_MAX).trimEnd()}\u2026` : s;
 }
 function resolveUrl2(href, base2) {
   if (!base2) return href;
@@ -18009,7 +18177,7 @@ function parseFeed(xml, baseUrl) {
     if (url) it.url = url;
     const published = tagText(inner, "pubDate", a("published"), a("updated"), "dc:date");
     if (published) it.published = published;
-    const summary = proseText(inner, atom, "description", a("summary")) ?? clip2(proseText(inner, atom, a("content"), "content:encoded"));
+    const summary = proseText(inner, atom, "description", a("summary")) ?? clip(proseText(inner, atom, a("content"), "content:encoded"));
     if (summary) it.summary = summary;
     const id = tagText(inner, "guid", a("id"));
     if (id) it.id = id;
@@ -18050,7 +18218,7 @@ function parseJsonFeed(text, baseUrl) {
     const published = str6(entry.date_published) ?? str6(entry.date_modified);
     if (published) it.published = published;
     const html = str6(entry.content_html);
-    const summary = str6(entry.summary) ?? clip2(str6(entry.content_text) ?? (html ? fragmentText2(html) : void 0));
+    const summary = str6(entry.summary) ?? clip(str6(entry.content_text) ?? (html ? fragmentText2(html) : void 0));
     if (summary) it.summary = summary;
     if (it.title || it.url) items.push(it);
   }
@@ -18227,6 +18395,8 @@ function parseRobots(body, userAgent) {
   const sitemaps = [];
   let current2 = [];
   let inHeader = false;
+  let named2 = [];
+  let naming = false;
   for (const raw of body.split(/\r\n|\r|\n/)) {
     const line = raw.replace(/#.*$/, "").trim();
     if (!line) continue;
@@ -18240,19 +18410,23 @@ function parseRobots(body, userAgent) {
     }
     if (field === "user-agent") {
       if (!inHeader) current2 = [];
+      if (!naming) named2 = [];
       const token = value === "*" ? "*" : productToken(value);
-      if (token) current2.push(token);
-      inHeader = true;
+      if (token === ua || token === "*") {
+        if (!current2.includes(token)) current2.push(token);
+        if (!named2.includes(token)) named2.push(token);
+      }
+      inHeader = naming = true;
       for (const g of current2) if (!groups.has(g)) groups.set(g, []);
       continue;
     }
-    inHeader = false;
-    if (!current2.length) continue;
+    naming = false;
     if (field === "allow" || field === "disallow") {
+      inHeader = false;
       for (const g of current2) groups.get(g).push({ allow: field === "allow", path: value });
     } else if (field === "crawl-delay") {
       const n = value === "" ? Number.NaN : Number(value);
-      if (Number.isFinite(n) && n >= 0) for (const g of current2) delays.set(g, n * 1e3);
+      if (Number.isFinite(n) && n >= 0) for (const g of named2) delays.set(g, n * 1e3);
     }
   }
   const chosen = groups.has(ua) ? ua : groups.has("*") ? "*" : void 0;
@@ -18291,12 +18465,13 @@ function normalisePath(s) {
   return out;
 }
 var matchers = /* @__PURE__ */ new WeakMap();
+var escapeSpecials = (s) => s.replace(/[*$]/g, (c) => c === "*" ? "%2A" : "%24");
 function matcherOf(rule) {
   let m = matchers.get(rule);
   if (!m) {
     const pattern = normalisePath(rule.path);
     const anchored = pattern.endsWith("$");
-    m = { parts: (anchored ? pattern.slice(0, -1) : pattern).split("*"), anchored, length: pattern.length };
+    m = { parts: (anchored ? pattern.slice(0, -1) : pattern).split("*").map(escapeSpecials), anchored, length: pattern.length };
     matchers.set(rule, m);
   }
   return m;
@@ -18321,7 +18496,7 @@ function isAllowed(robots, url) {
   let path;
   try {
     const u = new URL(url);
-    path = normalisePath(u.pathname + u.search);
+    path = escapeSpecials(normalisePath(u.pathname + u.search));
   } catch {
     return true;
   }
@@ -18429,7 +18604,7 @@ function backOffHost(url, ms, now = Date.now()) {
   if (!host || !(ms > 0)) return;
   holdUntil.set(host, Math.max(holdUntil.get(host) ?? 0, now + ms));
 }
-var LINK_TAG_RE = /<(a|area)(?=[\s/>])[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>/gi;
+var LINK_TAG_RE = new RegExp(`<(a|area)(?=[\\s/>])${TAG_REST}`, "gi");
 var INERT_ELEMENTS = ["script", "style", "template"];
 function linksFrom(html, baseUrl) {
   const base2 = documentBaseUrl(html, baseUrl) ?? baseUrl;
@@ -18904,12 +19079,17 @@ async function crawlSite(seed, opts = {}) {
     let cursor = 0;
     while (cursor < wave.length && batch.length < room) {
       const slice = wave.slice(cursor, cursor + (room - batch.length));
-      const files = await Promise.all(slice.map((it) => robotsFor(it.url)));
+      const files = await mapLimit(slice, width, async (it) => opts.signal?.aborted ? NONE : robotsFor(it.url));
+      if (opts.signal?.aborted) break;
       slice.forEach((item, i) => {
         if (!opts.ignoreRobots && !isAllowed(files[i], item.url)) disallow(item.url);
         else batch.push(item);
       });
       cursor += slice.length;
+    }
+    if (opts.signal?.aborted) {
+      wave = [...batch, ...wave.slice(cursor)];
+      continue;
     }
     requests += batch.length;
     const leftover = wave.slice(cursor);
@@ -20235,7 +20415,7 @@ function repoPath(ref2, forge) {
   if ([...ref2.owner.split("/"), ref2.repo].some((s) => !s || DOT_SEGMENT.test(s))) return void 0;
   return forge === "gitlab" ? `projects/${encodeURIComponent(`${ref2.owner}/${ref2.repo}`)}` : `repos/${encodeURIComponent(ref2.owner)}/${encodeURIComponent(ref2.repo)}`;
 }
-function clip3(s, n = 1200) {
+function clip2(s, n = 1200) {
   return String(s ?? "").replace(/\r/g, "").trim().slice(0, n);
 }
 function labelsOf(v) {
@@ -20250,7 +20430,7 @@ function mapGithubIssues(raw, kind) {
     url: String(it.html_url ?? ""),
     state: it.draft ? "draft" : String(it.state ?? ""),
     labels: labelsOf(it.labels),
-    body: clip3(it.body),
+    body: clip2(it.body),
     updatedAt: it.updated_at ? String(it.updated_at) : void 0,
     score: typeof it.score === "number" ? it.score : void 0
   }));
@@ -20347,7 +20527,7 @@ async function searchOnce(ref2, forge, repoAt, terms, kind, opts) {
       url: String(it.web_url ?? ""),
       state: String(it.state ?? ""),
       labels: labelsOf(it.labels),
-      body: clip3(it.description),
+      body: clip2(it.description),
       updatedAt: it.updated_at ? String(it.updated_at) : void 0
     }));
     return { items: items2 };
@@ -20364,7 +20544,7 @@ async function searchOnce(ref2, forge, repoAt, terms, kind, opts) {
     url: String(it.html_url ?? ""),
     state: String(it.state ?? ""),
     labels: labelsOf(it.labels),
-    body: clip3(it.body),
+    body: clip2(it.body),
     updatedAt: it.updated_at ? String(it.updated_at) : void 0
   }));
   return { items };
@@ -20388,7 +20568,7 @@ async function listReleases(ref2, opts = {}) {
     url: String(it.html_url ?? it._links?.self ?? it.web_url ?? ref2.webUrl ?? ""),
     state: it.prerelease ? "prerelease" : "released",
     labels: [],
-    body: clip3(it.body ?? it.description),
+    body: clip2(it.body ?? it.description),
     updatedAt: String(it.published_at ?? it.released_at ?? it.created_at ?? "") || void 0
   }));
   return { items };
