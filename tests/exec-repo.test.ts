@@ -1161,7 +1161,7 @@ describe("cloning, against a real local repository", () => {
     expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("my edit\n");
     // The tree is still there for a caller that did not ask for a refresh.
     expect(await ensureClone(ref)).toBe(dir);
-    sh("git", ["-C", dir, "commit", "-qam", "my commit"]);
+    expect(sh("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t.test", "commit", "-qam", "my commit"]).ok).toBe(true);
     const commit = headCommit(dir);
     await expect(refresh()).rejects.toThrow(mine);
     expect(headCommit(dir)).toBe(commit);
@@ -1191,7 +1191,7 @@ describe("cloning, against a real local repository", () => {
     const ref = resolveRepo(`file://${origin}`);
     const dir = await ensureClone(ref);
     writeFileSync(join(dir, "README.md"), "my edit\n");
-    sh("git", ["-C", dir, "commit", "-qam", "my commit"]);
+    expect(sh("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t.test", "commit", "-qam", "my commit"]).ok).toBe(true);
     const commit = headCommit(dir);
     const git = sh("which", ["git"]).stdout.trim();
     const bin = mkdtempSync(join(tmpdir(), "webindex-git-"));
