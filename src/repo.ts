@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { brand, env, envInt, envName, MAX_TIMER_MS, userTmpDir } from "./brand.js";
 import { cacheMode, offlineRefusal } from "./cache-mode.js";
@@ -517,9 +517,53 @@ function askedToSignIn(r: { stderr: string }): boolean {
  */
 const remoteEnv = (): NodeJS.ProcessEnv => ({ GIT_TERMINAL_PROMPT: "0", ...process.env, LC_ALL: "C" });
 
+/** In a clone's `.git`: its commit, then the tracked files git called modified, when it was last checked out here. */
+const CHECKED_OUT = "checked-out";
+
+async function gitOut(dir: string, ...args: string[]): Promise<string | undefined> {
+  const r = await shAsync("git", ["-C", dir, ...args], { timeoutMs: fetchTimeoutMs() });
+  return r.ok ? r.stdout.trim() : undefined;
+}
+
+/** Files can read as modified in a clone nobody touched: two names that differ in case only, line endings git would normalise. */
+const modifiedFiles = async (dir: string) =>
+  (await gitOut(dir, "status", "--porcelain", "--untracked-files=no", "--no-renames", "--ignore-submodules=all")) ?? "";
+
+async function recordCheckout(dir: string): Promise<void> {
+  writeFileSync(join(dir, ".git", CHECKED_OUT), `${(await gitOut(dir, "rev-parse", "HEAD")) ?? ""}\n${await modifiedFiles(dir)}`);
+}
+
+/**
+ * Whether `git reset --hard` would lose work in the clone at `dir`. The cache
+ * root can be a folder of the user's, where a checkout they work in has the name
+ * a clone would get. One this module made holds the record of its checkout; any
+ * other (theirs, or a clone of an earlier version) has to be spotless.
+ */
+async function holdsWork(dir: string): Promise<boolean> {
+  const git = join(dir, ".git");
+  const recorded = existsSync(join(git, CHECKED_OUT)) ? readFileSync(join(git, CHECKED_OUT), "utf8") : undefined;
+  const at = recorded?.indexOf("\n") ?? -1;
+  if ((await modifiedFiles(dir)) !== (recorded?.slice(at + 1) ?? "")) return true;
+  if (recorded === undefined && ((await gitOut(dir, "for-each-ref", "--format=x", "refs/heads")) ?? "").length > 1) return true;
+  if (recorded !== undefined && (await gitOut(dir, "rev-parse", "HEAD")) === recorded.slice(0, at)) return false;
+  // A refresh moves the clone to FETCH_HEAD and leaves the remote's branch where
+  // it was; the clone of a tag has no such branch, only the log of the clone.
+  const cloned = existsSync(join(git, "logs", "HEAD")) && /^\S+ (\S+) .*\tclone:/.exec(readFileSync(join(git, "logs", "HEAD"), "utf8"))?.[1];
+  const known = ["--remotes", ...(existsSync(join(git, "FETCH_HEAD")) ? ["FETCH_HEAD"] : []), ...(cloned ? [cloned] : [])];
+  return !!(await gitOut(dir, "rev-list", "--max-count=1", "HEAD", "--not", ...known, "--"));
+}
+
 async function refreshClone(ref: RepoRef, dir: string, branch: string | undefined): Promise<string> {
   if (offlineRemote(ref.cloneUrl)) {
     throw Object.assign(new Error(`offline: ${shownUrl(ref.cloneUrl)} was not refreshed (the cached tree at ${dir} is unchanged)`), { cachedTree: dir });
+  }
+  if (await holdsWork(dir)) {
+    throw Object.assign(
+      new Error(
+        `refresh refused for ${shownUrl(ref.cloneUrl)}: ${dir} holds edits, commits or branches that this tool did not make, and a refresh would discard them (it is unchanged). Push or move them, or set ${envName("REPO_DIR")} to another directory.`,
+      ),
+      { cachedTree: dir },
+    );
   }
   // Whatever it was deepened to, the history verdict is about to be stale.
   deepened.delete(dir);
@@ -544,6 +588,7 @@ async function refreshClone(ref: RepoRef, dir: string, branch: string | undefine
   }
   const reset = await shAsync("git", ["-C", dir, "reset", "--quiet", "--hard", "FETCH_HEAD"], { timeoutMs: fetchTimeoutMs(), env: gitEnv });
   if (!reset.ok) throw new Error(`refresh of ${dir} fetched ${shownUrl(ref.cloneUrl)} but could not check it out: ${gitSaid(ref, reset)}`);
+  if (existsSync(join(dir, ".git", CHECKED_OUT))) await recordCheckout(dir);
   return dir;
 }
 
@@ -625,6 +670,7 @@ async function freshClone(ref: RepoRef, dir: string, branch: string | undefined)
   }
   if (!existsSync(done.tmp) || readdirSync(done.tmp).length === 0) throw new Error(`clone produced an empty tree for ${shownUrl(ref.cloneUrl)}`);
 
+  await recordCheckout(done.tmp);
   try {
     setAside(dir);
     renameSync(done.tmp, dir);

@@ -1150,6 +1150,43 @@ describe("cloning, against a real local repository", () => {
     await expect(ensureClone(ref, { branch: "--upload-pack=touch /tmp/x" })).rejects.toThrow(/not a branch name/);
   });
 
+  it("refuses to refresh a checkout somebody works in, and refreshes a clone it made", async () => {
+    const ref = resolveRepo(`file://${origin}`);
+    const dir = await ensureClone(ref);
+    const readme = readFileSync(join(dir, "README.md"), "utf8");
+    const refresh = () => ensureClone(ref, { refresh: true });
+    const mine = /refresh refused .*unchanged/s;
+    writeFileSync(join(dir, "README.md"), "my edit\n");
+    await expect(refresh()).rejects.toThrow(mine);
+    expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("my edit\n");
+    // The tree is still there for a caller that did not ask for a refresh.
+    expect(await ensureClone(ref)).toBe(dir);
+    sh("git", ["-C", dir, "commit", "-qam", "my commit"]);
+    const commit = headCommit(dir);
+    await expect(refresh()).rejects.toThrow(mine);
+    expect(headCommit(dir)).toBe(commit);
+    sh("git", ["-C", dir, "reset", "-q", "--hard", "HEAD~1"]);
+    // A file git calls modified in the clone as it was made is nobody's edit.
+    writeFileSync(join(dir, "README.md"), "renormalised\n");
+    writeFileSync(join(dir, ".git", "checked-out"), `${headCommit(dir)}\nM README.md`);
+    writeFileSync(join(origin, "b.md"), "b\n");
+    sh("git", ["-C", origin, "add", "-A"]);
+    sh("git", ["-C", origin, "commit", "-q", "-m", "second"]);
+    await refresh();
+    expect(readFileSync(join(dir, "README.md"), "utf8")).toBe(readme);
+    // Without the record: the user's own checkout, or the clone of an earlier version.
+    rmSync(join(dir, ".git", "checked-out"));
+    sh("git", ["-C", dir, "branch", "topic"]);
+    await expect(refresh()).rejects.toThrow(mine);
+    sh("git", ["-C", dir, "branch", "-D", "topic"]);
+    writeFileSync(join(origin, "c.md"), "c\n");
+    sh("git", ["-C", origin, "add", "-A"]);
+    sh("git", ["-C", origin, "commit", "-q", "-m", "third"]);
+    await refresh();
+    await refresh();
+    expect(existsSync(join(dir, "c.md"))).toBe(true);
+  });
+
   it("refreshes a deepened clone without cutting its history back to one commit", async () => {
     writeFileSync(join(origin, "b.md"), "b\n");
     sh("git", ["-C", origin, "add", "-A"]);
