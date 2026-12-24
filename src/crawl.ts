@@ -991,12 +991,18 @@ export async function crawlSite(seed: string, opts: CrawlOptions = {}): Promise<
     let cursor = 0;
     while (cursor < wave.length && batch.length < room) {
       const slice = wave.slice(cursor, cursor + (room - batch.length));
-      const files = await Promise.all(slice.map((it) => robotsFor(it.url)));
+      // A wave across hosts asks as many of them: no more at once than pages are.
+      const files = await mapLimit(slice, width, async (it) => (opts.signal?.aborted ? NONE : robotsFor(it.url)));
+      if (opts.signal?.aborted) break;
       slice.forEach((item, i) => {
         if (!opts.ignoreRobots && !isAllowed(files[i]!, item.url)) disallow(item.url);
         else batch.push(item);
       });
       cursor += slice.length;
+    }
+    if (opts.signal?.aborted) {
+      wave = [...batch, ...wave.slice(cursor)];
+      continue;
     }
     requests += batch.length;
 

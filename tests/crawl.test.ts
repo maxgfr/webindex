@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { envName } from "../src/brand.js";
-import { awaitHostSlot, backOffHost, crawlSite, hostDelayMs, linksFrom, resetHostSchedule } from "../src/crawl.js";
+import { awaitHostSlot, backOffHost, crawlConcurrency, crawlSite, hostDelayMs, linksFrom, resetHostSchedule } from "../src/crawl.js";
 import { resetRobotsCache } from "../src/robots.js";
 import { resetVideoLadderCache, setVideoDeps } from "../src/video.js";
 import { installFetchMock } from "./fetchmock.js";
@@ -569,6 +569,37 @@ describe("crawlSite concurrency", () => {
     expect(r.disallowed).toEqual(["https://other.test/x"]);
     expect(r.pages.map((p) => p.url)).toEqual(["https://s.test/", "https://other.test/y"]);
     expect(spy.mock.calls.map((c) => String(c[0]))).toContain("https://other.test/robots.txt");
+  });
+
+  it("asks no more hosts at once for robots.txt than it reads pages, and stops asking once cancelled", async () => {
+    const hosts = Array.from({ length: 40 }, (_, i) => `https://h${i}.test`);
+    const asked: string[] = [];
+    let open = 0;
+    let most = 0;
+    const ctrl = new AbortController();
+    vi.stubGlobal("fetch", async (input: unknown) => {
+      const url = String(input);
+      if (url === "https://s.test/") return new Response(hosts.map((h) => `<a href="${h}/x">x</a>`).join(""), { headers: { "content-type": "text/html" } });
+      if (url !== "https://s.test/robots.txt") {
+        asked.push(url);
+        most = Math.max(most, ++open);
+        await new Promise((r) => setTimeout(r, 5));
+        open--;
+        if (asked.length > 10) ctrl.abort();
+      }
+      return new Response("", { status: 404 });
+    });
+    const r = await crawlSite("https://s.test/", {
+      maxPages: 41,
+      maxDepth: 1,
+      useSitemap: false,
+      crossOrigin: true,
+      delayMs: 0,
+      signal: ctrl.signal,
+    });
+    expect(most).toBeLessThanOrEqual(crawlConcurrency());
+    expect(asked.length).toBeLessThan(hosts.length);
+    expect(r.pending).toEqual(hosts.map((h) => `${h}/x`));
   });
 
   it("fetches the sitemap while the seed page is in flight, not before it", async () => {
