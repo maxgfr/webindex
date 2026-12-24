@@ -1,4 +1,4 @@
-import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { isNoWrite } from "../no-write.js";
 import { withRunLock } from "../run-lock.js";
@@ -83,6 +83,12 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const fileStamp = (t: number) => formatStamp(t).replace(/:/g, "-");
 const lstat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 
+/** What tells the file at `path` from the one that takes its place. */
+const fileState = (path: string): string => {
+  const s = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return s ? `${s.ino} ${s.size} ${s.mtimeNs}` : "";
+};
+
 /** Why frames cannot be put in `runDir`, when they cannot: what a link leads to is not this run's to write in, nor is a folder its owner closed. */
 export function framesRefused(runDir: string): string | undefined {
   const path = join(runDir, "frames");
@@ -153,6 +159,7 @@ export async function extractFrames(
   // nothing honest to print instead of them. Said first, since under it no
   // run was written for the check below to find either.
   if (isNoWrite()) return { ok: false, reason: "frames are image files, and nothing may be written (NO_WRITE)" };
+  const before = opts.file === undefined ? "" : fileState(resolve(opts.file));
   const run = readVideoRun(runDir);
   if (!run) return { ok: false, reason: `no video run in ${runDir} — fetch the video first` };
   const deps = videoDeps(opts.deps);
@@ -268,6 +275,9 @@ export async function extractFrames(
     // note says so, or the set would pass for everything that changed on screen.
     const sceneNote = scenes.ok ? "" : `; scene detection failed (${lastLine(scenes.stderr)})`;
     const note = `${plural(placed.length, "frame")} (effort ${effort}: at most ${FRAME_EFFORT[effort]}) from ${plural(candidates.length, "candidate")} — scene changes above ${SCENE_THRESHOLD}, one per chapter start, ${plural(dropped, "near-duplicate")} dropped${sceneNote}`;
+    // Minutes may have gone by: pictures of the video there was are not those of
+    // the one there is, whose transcript may be in the run by now.
+    if (local !== undefined && fileState(local) !== before) return { ok: false, reason: `${local} changed while its frames were taken: extract them again` };
     const framesDir = join(runDir, "frames");
     const markdown = join(runDir, "FRAMES.md");
     try {

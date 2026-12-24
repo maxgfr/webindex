@@ -353,6 +353,21 @@ describe("local frames", () => {
       expect(pictures().length).toBeGreaterThan(0);
     });
 
+    it("are not taken from a file replaced during the extraction", async () => {
+      const tools = frameTools([]);
+      const replacing: typeof tools = async (cmd, args, opts) => {
+        const r = await tools(cmd, args, opts);
+        if (readFileSync(f, "utf8") !== "another video") {
+          writeFileSync(f, "another video");
+          expect((await again()).ok).toBe(true);
+        }
+        return r;
+      };
+      const r = await extractLocalFrames(runDir, f, { deps: { run: replacing, have: () => true } });
+      expect(r).toMatchObject({ ok: false, reason: expect.stringContaining("changed while its frames were taken") });
+      expect(pictures()).toEqual([]);
+    });
+
     it("stay when the video is the same", async () => {
       const kept = [pictures(), readFileSync(join(runDir, "FRAMES.md"), "utf8")];
       expect((await again()).ok).toBe(true);
