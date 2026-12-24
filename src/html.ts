@@ -105,11 +105,15 @@ export const LOOSE_TAG_RE = /<[a-zA-Z!/?][^<>]*>/g;
 /** The lower-cased element name of a tag, "" for a comment or a doctype. */
 export const tagName = (tag: string): string => /^<\/?([a-zA-Z][^\s/>]*)/.exec(tag)?.[1]?.toLowerCase() ?? "";
 
+// An end tag closes its element whatever follows its name: `</script foo="1">`
+// read as no end tag at all took the rest of the page with it.
+const closeTagSource = (name: string): string => `</${name}(?=[\\s/>])[^<>]*>`;
+
 // `</name>` regexes, compiled once per element name.
 const CLOSE_TAG_RE = new Map<string, RegExp>();
 export function closeTagRe(name: string): RegExp {
   let re = CLOSE_TAG_RE.get(name);
-  if (!re) CLOSE_TAG_RE.set(name, (re = new RegExp(`</${name}\\s*>`, "gi")));
+  if (!re) CLOSE_TAG_RE.set(name, (re = new RegExp(closeTagSource(name), "gi")));
   return re;
 }
 
@@ -197,6 +201,7 @@ export function dropElements(html: string, names: readonly string[], toEof: Read
   const unclosed = new Set<string>();
   // Names whose close was searched for and is absent: never searched again.
   const noClose = new Set<string>();
+  let nested = true;
   let out = "";
   let last = 0;
   let m: RegExpExecArray | null;
@@ -220,6 +225,12 @@ export function dropElements(html: string, names: readonly string[], toEof: Read
         close.lastIndex = open.lastIndex;
         c = close.exec(html);
         if (!c) noClose.add(name);
+        else if (name === "template" && nested) {
+          // Nothing in a template renders, a template inside it included.
+          const outer = templateClose(html, open.lastIndex);
+          if (outer) c = outer;
+          else nested = false; // one that never balances: the first close, and never searched again
+        }
       }
       end = c ? c.index + c[0].length : toEof.has(name) ? html.length : name === "head" ? implicitHeadEnd(html, open.lastIndex) : -1;
     }
@@ -235,6 +246,29 @@ export function dropElements(html: string, names: readonly string[], toEof: Read
   }
   return last === 0 ? html : out + html.slice(last);
 }
+
+const TEMPLATE_PIECE = new RegExp(`<!--|<(template|script|style)(?=[\\s/>])|${closeTagSource("template")}`, "gi");
+
+/** The end tag that matches a <template> opened just before `from`, those of the templates inside it passed over. */
+function templateClose(html: string, from: number): RegExpExecArray | undefined {
+  let depth = 1;
+  TEMPLATE_PIECE.lastIndex = from;
+  for (let m = TEMPLATE_PIECE.exec(html); m; m = TEMPLATE_PIECE.exec(html)) {
+    const name = m[1]?.toLowerCase();
+    if (name === "template") depth++;
+    else if (name === undefined && m[0] !== "<!--") {
+      if (--depth === 0) return m;
+    } else {
+      // A tag shown in a comment, a script or a style is none.
+      const close = name ? closeTagRe(name) : COMMENT_END;
+      close.lastIndex = m.index + 2;
+      if (!close.exec(html)) return undefined;
+      TEMPLATE_PIECE.lastIndex = close.lastIndex;
+    }
+  }
+  return undefined;
+}
+const COMMENT_END = /-->/g;
 
 export interface Region {
   /** Just past the opening tag. */
@@ -260,7 +294,7 @@ export interface Region {
  * no region.
  */
 export function balancedRegions(html: string, tag: string, isCandidate: (open: string) => boolean): Region[] {
-  const re = new RegExp(`<${tag}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|</${tag}\\s*>`, "gi");
+  const re = new RegExp(`<${tag}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|${closeTagSource(tag)}`, "gi");
   const stack: { start: number; from: number; open?: string }[] = [];
   const out: Region[] = [];
   let m: RegExpExecArray | null;

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { linksFrom } from "../src/crawl.js";
+import { htmlToText } from "../src/fetch.js";
 import { collapsedLength, elementsWith } from "../src/html.js";
+import { htmlToMarkdown } from "../src/markdown.js";
 
 // Both replace a regular expression that said the same thing more slowly: the
 // expression is kept here, as what they are held to.
@@ -88,5 +91,31 @@ describe("elementsWith", () => {
     elementsWith(`<div${" role=main".repeat(100_000)}`, new RegExp(ROLE, "gi"));
     elementsWith(" role=main".repeat(100_000), new RegExp(ROLE, "gi"));
     expect(performance.now() - start).toBeLessThan(2000);
+  });
+});
+
+describe("end tags and nested templates", () => {
+  it("ends an element at an end tag that carries attributes, as a browser does", () => {
+    const page = '<p>before</p><script>var a = "<p>no</p>";</script foo="1"><p>after</p><style>p{}</style/><p>last</p>';
+    expect(htmlToText(page, { fullPage: true })).toBe("before\nafter\nlast");
+    expect(htmlToMarkdown(page)).toBe("before\n\nafter\n\nlast");
+  });
+
+  it("drops a template whole when another is inside it", () => {
+    const page = '<p>Real</p><template><template>x</template><a href="/ghost">phantom</a></template><p>End</p>';
+    expect(htmlToText(page, { fullPage: true })).toBe("Real\nEnd");
+    expect(linksFrom(page, "http://a.test/")).toEqual([]);
+    // One shown in a comment or a script inside it opens nothing.
+    const shown = '<template><!-- <template> --><script>"<template>"</script>x</template><p>Kept</p><template>y</template>';
+    expect(htmlToText(shown, { fullPage: true })).toBe("Kept");
+  });
+
+  it("keeps what follows a template that never balances, and stays linear", () => {
+    expect(htmlToText("<template><template>x</template><p>Kept</p>", { fullPage: true })).toBe("Kept");
+    const started = performance.now();
+    htmlToText("<template><template></template>".repeat(60_000), { fullPage: true });
+    htmlToText(`${"<template><!-- <script>".repeat(40_000)}</template>`, { fullPage: true });
+    htmlToText("</script x".repeat(100_000) + "<script>".repeat(50_000), { fullPage: true });
+    expect(performance.now() - started).toBeLessThan(10_000);
   });
 });
