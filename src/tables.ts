@@ -51,16 +51,20 @@ interface RawCell {
   header: boolean;
 }
 
-function spanAttr(attrs: Map<string, string>, name: string): number {
+// A huge colspan is a typo or an attack on the parser: the alternative to a
+// clamp is a row of ten thousand empty cells. A rowspan needs none but HTML's
+// own, since it stops at the last row of its group.
+const MAX_COLSPAN = 100;
+const MAX_ROWSPAN = 65_534;
+
+function spanAttr(attrs: Map<string, string>, name: "colspan" | "rowspan"): number {
   const n = Number.parseInt(attrs.get(name) ?? "", 10);
-  // A span of 0 is legal HTML meaning "to the end of the section", and a huge
-  // one is a typo or an attack on the parser. Clamp both: the alternative is a
-  // row of ten thousand empty cells.
-  return Number.isFinite(n) && n >= 1 ? Math.min(n, 100) : 1;
+  if (name === "rowspan" && n === 0) return MAX_ROWSPAN; // "to the end of the row group"
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, name === "colspan" ? MAX_COLSPAN : MAX_ROWSPAN) : 1;
 }
 
-// The most slots one table may expand to. Each clamped span can still claim a
-// hundred by a hundred of them, so a page of `<td rowspan=100 colspan=100>`
+// The most slots one table may expand to. A span can claim a hundred columns of
+// every row below it, so a page of `<td rowspan=100 colspan=100>`
 // asks for billions, and padding one very wide row's width onto every other
 // row multiplies again. A table this size is a data dump no reader takes in as
 // a table, or an attack; either way it is left out rather than allowed to take
@@ -80,18 +84,20 @@ const MAX_SLOTS = 1_000_000;
  * so reading a column gives the value that applies to each row, which is what a
  * human reading the rendered table sees.
  */
-function expand(rows: RawCell[][]): string[][] | undefined {
+function expand(rows: readonly Row[]): string[][] | undefined {
   // Rows are laid out directly into the grid, so a slot claimed by a rowspan
   // from above is simply already filled when its own row gets there.
   const grid: string[][] = rows.map(() => []);
   let slots = 0;
+  let groupEnd = 0;
   for (let r = 0; r < rows.length; r++) {
+    while (groupEnd <= r || (groupEnd < rows.length && rows[groupEnd]!.group === rows[r]!.group)) groupEnd++;
     const out = grid[r]!;
     let c = 0;
-    for (const cell of rows[r]!) {
+    for (const cell of rows[r]!.cells) {
       while (out[c] !== undefined) c++; // the cell lands after the slots carried into this row
-      // A rowspan stops at the table's last row, as a browser's does.
-      const down = Math.min(cell.rowspan, rows.length - r);
+      // A rowspan stops at the last row of its group (its thead, its tbody), as a browser's does.
+      const down = Math.min(cell.rowspan, groupEnd - r);
       slots += down * cell.colspan;
       if (slots > MAX_SLOTS) return undefined;
       for (let j = 0; j < down; j++) for (let i = 0; i < cell.colspan; i++) grid[r + j]![c + i] = cell.text;
@@ -156,8 +162,7 @@ export function extractTables(html: string): Table[] {
       top.inCaption = !closing;
     } else {
       // thead / tbody / tfoot: a row group boundary ends the open row.
-      top.endRow();
-      top.inHead = name === "thead" && !closing;
+      top.groupBoundary(name === "thead" && !closing);
     }
   }
   // A table the document never closes — a page cut short — still holds rows.
@@ -174,13 +179,23 @@ const NOT_RENDERED: readonly string[] = ["script", "style", "template", "svg", "
 // quadratic at an unbounded one. Real layouts stop at four or five.
 const MAX_DEPTH = 8;
 
+interface Row {
+  cells: RawCell[];
+  head: boolean;
+  /** Which row group it is in: a thead, a tbody, or the rows between two of them. */
+  group: number;
+}
+
 /** One table being read: its rows so far and whatever is open inside it. */
 class OpenTable {
-  rows: { cells: RawCell[]; head: boolean }[] = [];
+  rows: Row[] = [];
   caption: string[] = [];
   inCaption = false;
   inHead = false;
-  private row?: { cells: RawCell[]; head: boolean };
+  private group = 0;
+  /** How many of the next rows a rowspan above still covers. */
+  private covered = 0;
+  private row?: Row;
   private cell?: { parts: string[]; header: boolean; colspan: number; rowspan: number };
 
   constructor(readonly order: number) {}
@@ -198,7 +213,15 @@ class OpenTable {
 
   startRow(): void {
     this.inCaption = false;
-    this.row = { cells: [], head: this.inHead };
+    this.row = { cells: [], head: this.inHead, group: this.group };
+  }
+
+  /** The tag of a row group, opening or closing: the open row ends, and so does every rowspan. */
+  groupBoundary(inHead: boolean): void {
+    this.endRow();
+    this.inHead = inHead;
+    this.group++;
+    this.covered = 0;
   }
 
   startCell(header: boolean, attrs: Map<string, string>): void {
@@ -216,7 +239,11 @@ class OpenTable {
 
   endRow(): void {
     this.endCell();
-    if (this.row?.cells.length) this.rows.push(this.row);
+    // A row with no cells of its own is one that a rowspan above still counts.
+    if (this.row && (this.row.cells.length || this.covered > 0)) {
+      this.rows.push(this.row);
+      this.covered = this.row.cells.reduce((n, c) => Math.max(n, c.rowspan), this.covered) - 1;
+    }
     this.row = undefined;
   }
 }
@@ -232,9 +259,11 @@ function closeTable(stack: OpenTable[], done: { order: number; table: Table }[])
   stack[stack.length - 1]?.nested(flat);
 }
 
-function buildTable(rows: { cells: RawCell[]; head: boolean }[], caption: string): Table | undefined {
+function buildTable(all: readonly Row[], caption: string): Table | undefined {
+  // Laid out with every row, then shown without those that hold only what spans into them.
+  const rows = all.filter((r) => r.cells.length);
   if (!rows.length) return undefined;
-  const grid = expand(rows.map((r) => r.cells));
+  const grid = expand(all)?.filter((_, i) => all[i]!.cells.length);
   if (!grid) return undefined;
   let headers: string[] = [];
   let body = grid;

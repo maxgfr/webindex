@@ -230,6 +230,38 @@ describe("extractTables", () => {
     expect(extractTables(html)[0]?.rows).toEqual([["wide", "wide", "tail"]]);
   });
 
+  it("ends a rowspan with its row group, as a browser does", () => {
+    const html =
+      "<table><thead><tr><th rowspan=2>Name</th><th>V</th></tr></thead><tbody><tr><td>a</td><td>1</td></tr><tr><td rowspan=5>b</td><td>2</td></tr></tbody><tbody><tr><td>c</td><td>3</td></tr></tbody></table>";
+    expect(extractTables(html)[0]).toEqual({
+      headers: ["Name", "V"],
+      rows: [
+        ["a", "1"],
+        ["b", "2"],
+        ["c", "3"],
+      ],
+    });
+  });
+
+  it("reads rowspan=0 as the rest of the group, and one past a hundred rows whole", () => {
+    const rows = "<tr><td>2</td></tr>".repeat(149);
+    for (const span of ["0", "150"]) {
+      const t = extractTables(
+        `<table><tbody><tr><td rowspan=${span}>g</td><td>1</td></tr>${rows}</tbody><tbody><tr><td>h</td><td>3</td></tr></tbody></table>`,
+      )[0]!;
+      expect(t.rows.slice(0, 150).every((r) => r[0] === "g")).toBe(true);
+      expect(t.rows[150]).toEqual(["h", "3"]);
+    }
+  });
+
+  it("counts a row with no cells of its own in a rowspan", () => {
+    const html = "<table><tr><td rowspan=2>a</td><td rowspan=2>1</td></tr><tr></tr><tr><td>b</td><td>2</td></tr></table>";
+    expect(extractTables(html)[0]!.rows).toEqual([
+      ["a", "1"],
+      ["b", "2"],
+    ]);
+  });
+
   it("carries a rowspan into the rows below it", () => {
     const html = "<table><tr><th>k</th><th>v</th></tr><tr><td rowspan='2'>shared</td><td>1</td></tr><tr><td>2</td></tr></table>";
     expect(extractTables(html)[0]?.rows).toEqual([
