@@ -265,6 +265,16 @@ describe("extractMainHtml: what stands before the article in <main>", () => {
     expect(read(`<div><h2>About</h2><p>Small widgets.</p></div><article>${body}</article>`)).toContain("Small widgets.");
   });
 
+  it("keeps a sentence that stands there without a class or a role, but not one of a panel a button opens", () => {
+    expect(read(`<p>RETRACTED: the results are withdrawn.</p><article>${body}</article>`)).toMatch(/^RETRACTED: the results are withdrawn\.\n+# Renew/);
+    expect(read(`${share}<div class="top"><strong>Correction:</strong> the dose is 5 mg, not 50 mg.</div><article>${body}</article>`)).toMatch(
+      /^Correction: the dose is 5 mg, not 50 mg\.\n+# Renew/,
+    );
+    const follow = `<button aria-controls="follow">Follow</button><div id="follow"><p>To follow this page, open an account.</p></div>`;
+    expect(read(`${follow}<article>${body}</article>`).startsWith("# Renew an identity card")).toBe(true);
+    expect(read(`<p>Share</p><p><a href="/account">Open an account to follow this page.</a></p><article>${body}</article>`).startsWith("# Renew")).toBe(true);
+  });
+
   it("does not take a message waiting in a closed panel for a notice", () => {
     const saved = `<button aria-controls="saved">Save</button><div id="saved" aria-hidden="true"><div class="alert alert--success"><p>Saved to your favourites</p></div></div>`;
     expect(read(`${saved}<article>${body}</article>`).startsWith("# Renew an identity card")).toBe(true);

@@ -1255,13 +1255,19 @@ const NOTICE = /\srole\s*=\s*["']?(?:alert|note)(?=["'\s/>])|\sclass\s*=\s*["'][
 
 // A panel the page says is closed, and that one of its buttons opens.
 const CLOSED = /\saria-hidden\s*=\s*["']?true(?=["'\s/>])/i;
+const OPENS = /\s(?:aria-controls|data-(?:bs-)?target|popovertarget|commandfor)\s*=\s*["']?#?([\w:.-]+)/gi;
+
+// A block of text alone, with no other block in it; and a text that ends as a sentence does.
+const TEXT_BLOCK = /<(p|div)(?=[\s>])[^<>]*>([^<]*(?:<(?!\/?(?:p|div|ul|ol|table|form|section)(?=[\s/>]))[^<]*)*)<\/\1\s*>/gi;
+const SENTENCE_END = /[.!?\u2026\u3002][)"'\u00BB\u201D\u2019]*$/;
 
 /**
  * Where the content of `main` starts: at its `<article>`, when that one holds
  * the page's headline and most of its text. What stands before it is the bar of
  * tools — share, print, follow this page, choose a language — whose menus and
  * dialogs a stylesheet closes and a reader never sees. A notice is not, unless
- * it waits in a closed panel, and neither is a part with a heading of its own:
+ * it waits in a closed panel, nor a sentence that no button opens: "Retracted:
+ * the results are withdrawn." And neither is a part with a heading of its own:
  * a repository's description and topics.
  */
 function contentStart(clean: string, main: Region, stats: (from: number, to: number) => TextStats): number {
@@ -1274,11 +1280,18 @@ function contentStart(clean: string, main: Region, stats: (from: number, to: num
   if (!article || stats(article.start, article.end).len * 2 < stats(main.start, main.end).len) return main.start;
   const before = clean.slice(main.start, article.from);
   if (/<h[1-6](?=[\s/>])/i.test(before)) return main.start;
-  const closed = [...elementsWith(before, new RegExp(CLOSED, "gi"))].flatMap((tag) => balancedRegions(before, tag, (open) => CLOSED.test(open)));
-  for (const m of before.matchAll(LOOSE_TAG_RE)) {
-    if (NOTICE.test(m[0]) && !closed.some((r) => r.from <= m.index && m.index < r.end)) return main.start + m.index;
-  }
-  return article.from;
+  const regions = (attribute: RegExp, isOne: (open: string) => boolean) =>
+    [...elementsWith(before, attribute)].flatMap((tag) => balancedRegions(before, tag, isOne));
+  const inside = (panels: Region[], at: number) => panels.some((r) => r.from <= at && at < r.end);
+  const closed = regions(new RegExp(CLOSED, "gi"), (open) => CLOSED.test(open));
+  const notice = [...before.matchAll(LOOSE_TAG_RE)].find((m) => NOTICE.test(m[0]) && !inside(closed, m.index));
+  const ids = new Set([...clean.matchAll(OPENS)].map((m) => m[1]));
+  const opened = ids.size ? regions(/\sid\s*=/gi, (open) => ids.has(htmlAttributes(open).get("id"))) : [];
+  const sentence = [...before.matchAll(TEXT_BLOCK)].find((m) => {
+    const { len, link } = stats(main.start + m.index, main.start + m.index + m[0].length);
+    return link * 2 < len && SENTENCE_END.test(m[2]!.replace(LOOSE_TAG_RE, "").trim()) && !inside(closed, m.index) && !inside(opened, m.index);
+  });
+  return Math.min(article.from, ...[notice, sentence].flatMap((m) => (m ? [main.start + m.index] : [])));
 }
 
 /**
