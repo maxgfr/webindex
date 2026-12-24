@@ -91,6 +91,12 @@ describe("character encoding", () => {
     expect(charsetFromHtml('<meta charset="EUC-JP">')).toBe("euc-jp");
     expect(charsetFromHtml('<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-2">')).toBe("iso-8859-2");
     expect(charsetFromHtml("<html><body>nothing</body></html>")).toBeUndefined();
+    // One in a comment is not the page's.
+    const commented = "<!-- <meta charset=windows-1252> --><meta charset=utf-8>";
+    expect(charsetFromHtml(commented)).toBe("utf-8");
+    expect(decodeBody(Buffer.from(`${commented}<p>café</p>`), "text/html")).toContain("café");
+    expect(charsetFromHtml("<!-- cut short <meta charset=euc-jp>")).toBeUndefined();
+    expect(charsetFromHtml('<!--><meta charset="euc-jp">')).toBe("euc-jp");
   });
 
   it("flows through httpGet, which is the whole point", async () => {

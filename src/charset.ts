@@ -54,7 +54,10 @@ function prescanLabel(label: string): string {
 // ever rescanned from a later `<meta`, and it stays linear. The value is optional
 // in the attribute pattern for the same reason: a name with no `=` is consumed
 // whole, not retried from each of its characters.
-const META_TAG = /<meta\b(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gi;
+//
+// A comment goes in the same pass, as the WHATWG prescan has it: a declaration
+// commented out is not the page's.
+const META_TAG = /<!--(?:-?>|[\s\S]*?(?:-->|$))|<meta\b(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gi;
 const TAG_ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s"'=<>`]+)))?/g;
 
 function metaAttributes(tag: string): Map<string, string> {
@@ -83,6 +86,7 @@ function metaAttributes(tag: string): Map<string, string> {
  */
 export function charsetFromHtml(head: string): string | undefined {
   for (const [tag] of head.slice(0, 4096).matchAll(META_TAG)) {
+    if (tag.startsWith("<!--")) continue;
     const attrs = metaAttributes(tag);
     const direct = attrs.get("charset")?.trim();
     if (direct) return prescanLabel(direct);
