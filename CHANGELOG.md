@@ -2,6 +2,38 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.43.5](https://github.com/maxgfr/webindex/compare/v1.43.4...v1.43.5) (2026-12-24)
+
+
+### Bug Fixes
+
+* **cache:** do not renew a text when the page redirects elsewhere ([031e097](https://github.com/maxgfr/webindex/commit/031e09757c0f4b124ebe5e201548eff520a246d0))
+* **charset:** ignore a charset declared in a comment ([16951ac](https://github.com/maxgfr/webindex/commit/16951ac4cd8f64d3959b587a739a4a4cf43a358e))
+* **cite:** do not read a comment opener shown as code as a comment ([900284e](https://github.com/maxgfr/webindex/commit/900284e0830b75c89298d9c5b200afa0f85388f5))
+* **cite:** keep a line of code inside the claim it belongs to ([c4fba81](https://github.com/maxgfr/webindex/commit/c4fba81e5a6f90e2db535f3b5a432cd75f803bb0))
+* **cite:** read a report with Windows line endings as with Unix ones ([befef36](https://github.com/maxgfr/webindex/commit/befef36e09c24ef94adf57ae877cd0fe9649c538))
+* **crawl:** ask no more hosts for robots.txt at once than pages are read ([f778ca7](https://github.com/maxgfr/webindex/commit/f778ca7c4f12b9a3a03e320ebd543b6bd4f745bd))
+* **html:** decode the references a browser reads without a semicolon ([6bc592a](https://github.com/maxgfr/webindex/commit/6bc592a7e05b1933eb16b92ce89a759ff25f25f2))
+* **html:** drop an invisible character written as itself, as its reference is ([b6d5222](https://github.com/maxgfr/webindex/commit/b6d5222b060eea8717a992357cfd1b9e1abb98ce))
+* **html:** end an element at its end tag, and a template at its own ([13bbaef](https://github.com/maxgfr/webindex/commit/13bbaefae3f5d5ea21778f1ded7ba84012660e66))
+* **html:** read a tag with a stray quote as a browser does ([96cb75e](https://github.com/maxgfr/webindex/commit/96cb75e2b2e14c9a7485a3eaf91ae09845969547))
+* **markdown:** keep a no-break space at the edge of a tag ([0560ab5](https://github.com/maxgfr/webindex/commit/0560ab5160ab1aa1cdfa0efcbf849ee9ba8de06e))
+* **markdown:** place emphasis markers with both sides known ([968e8fe](https://github.com/maxgfr/webindex/commit/968e8fe5b8271b710ca2334cefb1240975c7cb59))
+* **markdown:** write code elements that touch as one span ([bf8ca92](https://github.com/maxgfr/webindex/commit/bf8ca928d29dbaa2d7d5249d17d742b5e73706be))
+* **office:** keep the columns a merged .docx cell covers ([24d926a](https://github.com/maxgfr/webindex/commit/24d926ab8c47f06a2fd6168d2fcf3d6e35f73328))
+* **pdf:** read Mac Roman text as Mac Roman in the built-in reader ([7c51137](https://github.com/maxgfr/webindex/commit/7c5113706eb0f48865943590fae3e1f850bfbadf))
+* **pdf:** refuse the glyph numbers of a subset font as text ([a1ce1ae](https://github.com/maxgfr/webindex/commit/a1ce1aee3377699620862c167f4dd0cdde43d564))
+* **pdf:** skip a comment inside an array of strings ([541f2a3](https://github.com/maxgfr/webindex/commit/541f2a391da949bbaa5de4de593b459840dfdb28))
+* **rank:** do not merge texts that have no word to hash ([a66e49d](https://github.com/maxgfr/webindex/commit/a66e49daf7ef7946c1e1e9724c189c5dc495b7ac))
+* **repo:** do not start over a clone that ran out of time ([c46b92c](https://github.com/maxgfr/webindex/commit/c46b92c4ba2ee447591032ac64ab51a463880aed))
+* **robots:** keep only the rules of the groups that can be chosen ([8b579b5](https://github.com/maxgfr/webindex/commit/8b579b5eb4628c80169427834f978d048ccaa32c))
+* **robots:** let no other record end a group's user-agent lines ([55693f8](https://github.com/maxgfr/webindex/commit/55693f815c100ee323910770f7f99d772c978790))
+* **robots:** match an escaped * or $ in a rule against the character ([ae70f46](https://github.com/maxgfr/webindex/commit/ae70f4680e6468273fb336a21e10707b85a3c211))
+* **tables:** end a rowspan with its row group ([06fa073](https://github.com/maxgfr/webindex/commit/06fa073573c396c92ba6d774a5759bc404a11259))
+* **text:** close a code fence only on its own kind when looking for a heading ([718dfa1](https://github.com/maxgfr/webindex/commit/718dfa13c8cba8772e6c20ce02a2eb3eae29abb6))
+* **text:** keep the matched line in the excerpt chosen for it ([4408a94](https://github.com/maxgfr/webindex/commit/4408a9496fcaa313769d48b893fda60e03f2d32b))
+* **text:** never cut a snippet through a character ([9b9af3f](https://github.com/maxgfr/webindex/commit/9b9af3f2850a6561cd55bb5a735cbaa1c0cf2abf))
+
 ## [1.43.4](https://github.com/maxgfr/webindex/compare/v1.43.3...v1.43.4) (2026-12-24)
 
 
