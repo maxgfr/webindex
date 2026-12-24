@@ -21,7 +21,7 @@
 // row closes the open row, and a table's end closes everything inside it.
 
 import { decodeEntities } from "./entities.js";
-import { dropElements, htmlAttributes, INLINE_TAGS, LOOSE_TAG_RE, RAW_TEXT_ELEMENTS, TAG_RE, tagName } from "./html.js";
+import { dropElements, htmlAttributes, INLINE_TAGS, LOOSE_TAG_RE, RAW_TEXT_ELEMENTS, TAG_RE, TAG_REST, tagName } from "./html.js";
 
 export interface Table {
   /** The `<caption>`, when there is one. */
@@ -124,7 +124,7 @@ export function extractTables(html: string): Table[] {
   // A <noscript> does, for a reader that runs no scripts — Discourse serves its
   // whole thread in one.
   const src = dropElements(html, NOT_RENDERED, RAW_TEXT_ELEMENTS);
-  const tag = /<(\/?)(table|caption|thead|tbody|tfoot|tr|td|th)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  const tag = new RegExp(`<(/?)(table|caption|thead|tbody|tfoot|tr|td|th)(?=[\\s/>])${TAG_REST}`, "gi");
   const done: { order: number; table: Table }[] = [];
   const stack: OpenTable[] = [];
   let order = 0;

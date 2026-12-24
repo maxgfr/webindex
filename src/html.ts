@@ -92,12 +92,17 @@ export const INLINE_TAGS: ReadonlySet<string> = new Set([
   "wbr",
 ]);
 
-// One tag, opening or closing. A `>` inside a quoted attribute value does not
-// end it. The unquoted runs exclude `<` as well as `>`, and that is what keeps
+// What a tag holds after its name, to the `>` that ends it: a `>` inside a quoted
+// attribute value does not. A quote opens a value after a "=" and nowhere else,
+// as in a browser: paired with the next one on the page, the stray quote of
+// `<a href="x"">` hid this tag and every one up to there.
+export const TAG_REST = `[^<>=]*(?:=(?:\\s*(?:"[^"]*"|'[^']*')|(?!\\s*["']))[^<>=]*)*>`;
+
+// One tag, opening or closing. The unquoted runs exclude `<` as well as `>`, and that is what keeps
 // the scan linear: prose like "if a<b then" has no `>` after its `<`, and a
 // run allowed to cross `<` read from EVERY such `<` to the end of the page —
 // O(n²), a minute of CPU for one hostile megabyte.
-export const TAG_RE = /<[a-zA-Z!/?][^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>/g;
+export const TAG_RE = new RegExp(`<[a-zA-Z!/?]${TAG_REST}`, "g");
 // The fallback for a tag whose quotes never balance. Stops at the next `<` for
 // the same reason.
 export const LOOSE_TAG_RE = /<[a-zA-Z!/?][^<>]*>/g;
@@ -294,7 +299,7 @@ export interface Region {
  * no region.
  */
 export function balancedRegions(html: string, tag: string, isCandidate: (open: string) => boolean): Region[] {
-  const re = new RegExp(`<${tag}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|${closeTagSource(tag)}`, "gi");
+  const re = new RegExp(`<${tag}(?=[\\s/>])${TAG_REST}|${closeTagSource(tag)}`, "gi");
   const stack: { start: number; from: number; open?: string }[] = [];
   const out: Region[] = [];
   let m: RegExpExecArray | null;
@@ -944,7 +949,7 @@ export const METADATA_HIDDEN: readonly string[] = ["script", "style", "template"
  * per opener.
  */
 export function firstElementText(html: string, name: string): string | undefined {
-  const open = new RegExp(`<${name}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>`, "i").exec(html);
+  const open = new RegExp(`<${name}(?=[\\s/>])${TAG_REST}`, "i").exec(html);
   if (!open) return undefined;
   const close = closeTagRe(name);
   close.lastIndex = open.index + open[0].length;
@@ -954,11 +959,14 @@ export function firstElementText(html: string, name: string): string | undefined
   return decodeEntities(inner).replace(/\s+/g, " ").trim() || undefined;
 }
 
+const META_TAGS = new RegExp(`<meta(?=[\\s/>])${TAG_REST}`, "gi");
+const HEAD_LINKS = new RegExp(`<(link|meta)(?=[\\s/>])${TAG_REST}`, "gi");
+
 // The first `<meta>` content among `keys` (name or property, lower-case), by
 // the order of `keys` rather than of the document.
 export function metaContent(html: string, keys: readonly string[]): string | undefined {
   const found = new Map<string, string>();
-  for (const m of html.matchAll(/<meta(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
+  for (const m of html.matchAll(META_TAGS)) {
     const attrs = htmlAttributes(m[0]);
     const key = (attrs.get("property") ?? attrs.get("name"))?.toLowerCase();
     const value = attrs.get("content")?.trim();
@@ -978,7 +986,7 @@ export function canonicalHref(clean: string): string | undefined {
   const end = clean.search(/<\/head\s*>|<body(?=[\s/>])/i);
   const head = end < 0 ? clean : clean.slice(0, end);
   let og: string | undefined;
-  for (const m of head.matchAll(/<(link|meta)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
+  for (const m of head.matchAll(HEAD_LINKS)) {
     const attrs = htmlAttributes(m[0]);
     if (m[1]!.toLowerCase() === "link") {
       const href = attrs.get("href")?.trim();

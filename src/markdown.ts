@@ -34,6 +34,7 @@ import {
   RAW_TEXT_ELEMENTS,
   type Region,
   TAG_RE,
+  TAG_REST,
   tagName,
 } from "./html.js";
 import { extractTables, tableToMarkdown } from "./tables.js";
@@ -774,7 +775,7 @@ function destination(url: string): string {
   return depth === 0 ? d : d.replace(/[()]/g, "\\$&");
 }
 
-const BASE_TAG = /<base(?=[\s/>])[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>/gi;
+const BASE_TAG = new RegExp(`<base(?=[\\s/>])${TAG_REST}`, "gi");
 
 /**
  * The URL a document's relative links resolve against: its first `<base href>`,

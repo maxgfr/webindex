@@ -24,7 +24,7 @@ import { cacheMode } from "./cache-mode.js";
 import { decodeEntities, type ExtractResult, fetchAndExtract, type HiddenText, sleep } from "./fetch.js";
 import { fetchSitemap, type Sitemap } from "./feed.js";
 import { mapLimit } from "./pool.js";
-import { dropElements, htmlAttributes, RAW_TEXT_ELEMENTS } from "./html.js";
+import { dropElements, htmlAttributes, RAW_TEXT_ELEMENTS, TAG_REST } from "./html.js";
 import { documentBaseUrl } from "./markdown.js";
 import { fetchRobots, isAllowed, type Robots } from "./robots.js";
 import { escapeRegExp } from "./text.js";
@@ -239,7 +239,7 @@ export interface CrawlResult {
 // each opener is one short look. `<a\b[^>]*?\bhref…` rescanned to the end of
 // the page from every `<a` start on a page of unclosed ones — 400 KB of `<a x`
 // took ten seconds of CPU.
-const LINK_TAG_RE = /<(a|area)(?=[\s/>])[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>/gi;
+const LINK_TAG_RE = new RegExp(`<(a|area)(?=[\\s/>])${TAG_REST}`, "gi");
 
 // Anchors that are not on the page: inside a script's strings, a style, an
 // inert <template>. Comments go in the same pass (see dropElements).

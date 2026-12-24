@@ -3,6 +3,7 @@ import { linksFrom } from "../src/crawl.js";
 import { htmlToText } from "../src/fetch.js";
 import { collapsedLength, elementsWith } from "../src/html.js";
 import { htmlToMarkdown } from "../src/markdown.js";
+import { extractTables } from "../src/tables.js";
 
 // Both replace a regular expression that said the same thing more slowly: the
 // expression is kept here, as what they are held to.
@@ -116,6 +117,32 @@ describe("end tags and nested templates", () => {
     htmlToText("<template><template></template>".repeat(60_000), { fullPage: true });
     htmlToText(`${"<template><!-- <script>".repeat(40_000)}</template>`, { fullPage: true });
     htmlToText("</script x".repeat(100_000) + "<script>".repeat(50_000), { fullPage: true });
+    expect(performance.now() - started).toBeLessThan(10_000);
+  });
+});
+
+describe("a stray quote in a tag", () => {
+  // `<a href="x"">` and `<img alt=don't>` are common typos. A browser opens a
+  // quoted value after "=" and nowhere else; pairing the stray quote with the
+  // next one on the page hid the tag and those up to there.
+  it("neither hides a link nor loses a cell", () => {
+    const page = `<p>One <a href="/x"">Link</a> middle <a title=don't href=/y>Two</a> end <a href="/z">Three</a></p>`;
+    expect(linksFrom(page, "http://a.test/")).toEqual(["http://a.test/x", "http://a.test/y", "http://a.test/z"]);
+    expect(htmlToMarkdown(page)).toBe("One [Link](/x) middle [Two](/y) end [Three](/z)");
+    expect(extractTables('<table><tr><td class="a"">A</td><td class="b">B</td></tr></table>')[0]!.rows).toEqual([["A", "B"]]);
+  });
+
+  it("still reads a `>` inside a quoted value as text", () => {
+    const page = `<p>a <a title="1 > 2" href = '/x?a>b' data-n=1=2>b</a> <b title='"'>c</b></p>`;
+    expect(htmlToMarkdown(page)).toBe("a [b](/x?a%3Eb) **c**");
+  });
+
+  it("stays linear on unclosed quotes and long runs", () => {
+    const started = performance.now();
+    for (const piece of ['<a href="', "<a =", '<a = "', "<a x='", "<a = ' = ", "= ", "<a", '<a x="1"" ', '<a href=x"y'])
+      htmlToText(piece.repeat(60_000), { fullPage: true });
+    htmlToText(`<a ${"=".repeat(300_000)}`, { fullPage: true });
+    htmlToText(`<a =${" ".repeat(300_000)}`, { fullPage: true });
     expect(performance.now() - started).toBeLessThan(10_000);
   });
 });

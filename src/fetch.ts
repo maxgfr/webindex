@@ -29,6 +29,7 @@ import {
   RAW_TEXT_ELEMENTS,
   type Region,
   TAG_RE,
+  TAG_REST,
   tagName,
 } from "./html.js";
 import { AMBIGUOUS_TYPES } from "./mime.js";
@@ -801,7 +802,7 @@ function restoreInlinePre(line: string, blocks: readonly string[]): string {
  * highlighting (Prism, Pygments, GitHub's pl-* spans) and go without a trace.
  */
 function setAsidePre(html: string, blocks: string[]): string {
-  const open = /<pre(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  const open = new RegExp(`<pre(?=[\\s/>])${TAG_REST}`, "gi");
   const close = closeTagRe("pre");
   let out = "";
   let last = 0;
@@ -825,7 +826,7 @@ function setAsidePre(html: string, blocks: string[]): string {
 // A heading ends at its own close or at the next heading tag of ANY level —
 // where a browser ends it too — so a stray </h3> after <h2> cannot drag the
 // article into the heading line.
-const HEADING_OPEN = /<h([1-6])(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+const HEADING_OPEN = new RegExp(`<h([1-6])(?=[\\s/>])${TAG_REST}`, "gi");
 const HEADING_BOUNDARY = /<\/h[1-6]\s*>|<h[1-6](?=[\s/>])/gi;
 // A permalink anchor whose whole text is a glyph (Sphinx's ¶ or #, or GitHub's
 // icon-only anchor once its SVG is gone). Not part of the title.
@@ -2399,7 +2400,7 @@ function stripConsentMarkdown(text: string): { text: string; dropped: number } {
  */
 export function metaDescriptionOf(html: string): string | undefined {
   let og: string | undefined;
-  for (const match of html.matchAll(/<meta\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
+  for (const match of html.matchAll(new RegExp(`<meta(?=[\\s/>])${TAG_REST}`, "gi"))) {
     const attrs = htmlAttributes(match[0]);
     const value = attrs.get("content")?.replace(/\s+/g, " ").trim();
     if (!value) continue;

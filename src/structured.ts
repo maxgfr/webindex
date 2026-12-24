@@ -1,5 +1,5 @@
 import { decodeEntities } from "./entities.js";
-import { canonicalHref, closeTagRe, dropElements, firstElementText, htmlAttributes, METADATA_HIDDEN } from "./html.js";
+import { canonicalHref, closeTagRe, dropElements, firstElementText, htmlAttributes, METADATA_HIDDEN, TAG_REST } from "./html.js";
 
 // Structured metadata a page publishes about itself: JSON-LD, OpenGraph, and the
 // standard `<meta>` tags.
@@ -33,7 +33,7 @@ export interface PageMetadata {
 
 // One opening tag, a quoted `>` inside it included, and the same linear shape
 // as the scans in html.ts.
-const openTag = (name: string) => new RegExp(`<${name}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>`, "gi");
+const openTag = (name: string) => new RegExp(`<${name}(?=[\\s/>])${TAG_REST}`, "gi");
 
 /**
  * Parse one JSON-LD block, forgiving what lenient consumers forgive.

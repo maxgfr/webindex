@@ -2,7 +2,7 @@ import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import { decodeBody } from "./charset.js";
 import { decodeEntities, httpGet } from "./fetch.js";
-import { BLOCK_TAGS, closeTagRe, dropElements, htmlAttributes, INLINE_TAGS, LOOSE_TAG_RE, RAW_TEXT_ELEMENTS, TAG_RE, tagName } from "./html.js";
+import { BLOCK_TAGS, closeTagRe, dropElements, htmlAttributes, INLINE_TAGS, LOOSE_TAG_RE, RAW_TEXT_ELEMENTS, TAG_RE, TAG_REST, tagName } from "./html.js";
 import { cutText } from "./trim.js";
 
 // Feeds and sitemaps: the two machine-readable indexes a site publishes about
@@ -124,7 +124,7 @@ const OPEN_TAGS = new Map<string, RegExp>();
  */
 function openTags(html: string, name: string): string[] {
   let re = OPEN_TAGS.get(name);
-  if (!re) OPEN_TAGS.set(name, (re = new RegExp(`<${name}(?=[\\s/>])[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>`, "gi")));
+  if (!re) OPEN_TAGS.set(name, (re = new RegExp(`<${name}(?=[\\s/>])${TAG_REST}`, "gi")));
   return [...markupOnly(html).matchAll(re)].map((m) => m[0]);
 }
 
