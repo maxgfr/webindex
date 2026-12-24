@@ -5290,7 +5290,7 @@ var init_dhash = __esm({
 });
 
 // src/video/frames.ts
-import { accessSync, constants as constants2, copyFileSync as copyFileSync2, existsSync as existsSync5, lstatSync as lstatSync3, mkdirSync as mkdirSync5, readdirSync as readdirSync5, readFileSync as readFileSync12, writeFileSync as writeFileSync7 } from "fs";
+import { accessSync, constants as constants2, copyFileSync as copyFileSync2, existsSync as existsSync5, lstatSync as lstatSync3, mkdirSync as mkdirSync5, readdirSync as readdirSync5, readFileSync as readFileSync12, statSync as statSync2, writeFileSync as writeFileSync7 } from "fs";
 import { basename, join as join13, resolve as resolve2 } from "path";
 function parseShowinfo(stderr) {
   const out = [];
@@ -5347,6 +5347,7 @@ function replaceFrames(runDir, staged, files, describe2) {
 }
 async function extractFrames(runDir, opts = {}) {
   if (isNoWrite()) return { ok: false, reason: "frames are image files, and nothing may be written (NO_WRITE)" };
+  const before = opts.file === void 0 ? "" : fileState(resolve2(opts.file));
   const run = readVideoRun(runDir);
   if (!run) return { ok: false, reason: `no video run in ${runDir} \u2014 fetch the video first` };
   const deps = videoDeps(opts.deps);
@@ -5436,6 +5437,7 @@ async function extractFrames(runDir, opts = {}) {
     const dropped = candidates2.length - kept.length;
     const sceneNote = scenes.ok ? "" : `; scene detection failed (${lastLine(scenes.stderr)})`;
     const note = `${plural(placed.length, "frame")} (effort ${effort}: at most ${FRAME_EFFORT[effort]}) from ${plural(candidates2.length, "candidate")} \u2014 scene changes above ${SCENE_THRESHOLD}, one per chapter start, ${plural(dropped, "near-duplicate")} dropped${sceneNote}`;
+    if (local2 !== void 0 && fileState(local2) !== before) return { ok: false, reason: `${local2} changed while its frames were taken: extract them again` };
     const framesDir = join13(runDir, "frames");
     const markdown = join13(runDir, "FRAMES.md");
     try {
@@ -5456,7 +5458,7 @@ async function extractFrames(runDir, opts = {}) {
   };
   return withRunLock(`frames:${resolve2(runDir)}`, () => withTempDir("frames", extract));
 }
-var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp, lstat2;
+var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp, lstat2, fileState;
 var init_frames = __esm({
   "src/video/frames.ts"() {
     "use strict";
@@ -5480,12 +5482,16 @@ var init_frames = __esm({
     plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
     fileStamp = (t) => formatStamp(t).replace(/:/g, "-");
     lstat2 = (path) => lstatSync3(path, { throwIfNoEntry: false });
+    fileState = (path) => {
+      const s = statSync2(path, { bigint: true, throwIfNoEntry: false });
+      return s ? `${s.ino} ${s.size} ${s.mtimeNs}` : "";
+    };
   }
 });
 
 // src/video/local.ts
 import { createHash as createHash3 } from "crypto";
-import { existsSync as existsSync6, readdirSync as readdirSync6, readFileSync as readFileSync13, statSync as statSync2, writeFileSync as writeFileSync8 } from "fs";
+import { existsSync as existsSync6, readdirSync as readdirSync6, readFileSync as readFileSync13, statSync as statSync3, writeFileSync as writeFileSync8 } from "fs";
 import { basename as basename2, dirname as dirname2, extname, join as join14, resolve as resolve3 } from "path";
 import { pathToFileURL } from "url";
 var init_local = __esm({
@@ -7928,7 +7934,7 @@ var init_mode = __esm({
 });
 
 // src/cache.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync6, readFileSync as readFileSync14, readdirSync as readdirSync7, rmSync as rmSync4, statSync as statSync3 } from "fs";
+import { existsSync as existsSync8, mkdirSync as mkdirSync6, readFileSync as readFileSync14, readdirSync as readdirSync7, rmSync as rmSync4, statSync as statSync4 } from "fs";
 import { createHash as createHash5 } from "crypto";
 import { join as join16 } from "path";
 function cacheDir() {
@@ -8196,7 +8202,7 @@ function readEntryMeta(abs) {
 }
 function sizeOf(abs) {
   try {
-    return statSync3(abs).size;
+    return statSync4(abs).size;
   } catch {
     return 0;
   }
@@ -8247,7 +8253,7 @@ function cacheClean(all = false, now = Date.now()) {
   };
   const abandoned = (name2) => {
     try {
-      return all || now - statSync3(join16(dir, name2)).mtimeMs > ORPHAN_GRACE_MS;
+      return all || now - statSync4(join16(dir, name2)).mtimeMs > ORPHAN_GRACE_MS;
     } catch {
       return false;
     }
@@ -8337,7 +8343,7 @@ import {
   readFileSync as readFileSync15,
   realpathSync,
   rmSync as rmSync5,
-  statSync as statSync4,
+  statSync as statSync5,
   writeFileSync as writeFileSync9
 } from "fs";
 import { homedir } from "os";
@@ -8386,7 +8392,7 @@ function untrustedStack() {
   }
   for (const p of [top, ...paths]) {
     try {
-      const st = p === top && chosen ? statSync4(p) : lstatSync4(p);
+      const st = p === top && chosen ? statSync5(p) : lstatSync4(p);
       if (st.isSymbolicLink()) return `${p} is a symbolic link`;
       if (st.uid !== uid) return hint(p, `${p} belongs to another user`);
       if (st.mode & 2 && !(st.isDirectory() && st.mode & 512)) return `${p} is writable by anyone`;
@@ -8762,7 +8768,7 @@ function isEmptyFile(path) {
 }
 function fileAgeMs(path) {
   try {
-    return Date.now() - statSync4(path).mtimeMs;
+    return Date.now() - statSync5(path).mtimeMs;
   } catch {
     return Number.POSITIVE_INFINITY;
   }
@@ -8995,7 +9001,7 @@ function defaultWhich(cmd) {
     for (const ext of exts) {
       const p = join17(dir, cmd + ext);
       try {
-        if (!statSync4(p).isFile()) continue;
+        if (!statSync5(p).isFile()) continue;
         if (!win) accessSync2(p, constants3.X_OK);
         return p;
       } catch {
@@ -9006,7 +9012,7 @@ function defaultWhich(cmd) {
 }
 function defaultMtime(path) {
   try {
-    return statSync4(path).mtimeMs;
+    return statSync5(path).mtimeMs;
   } catch {
     return void 0;
   }
@@ -10838,12 +10844,12 @@ var init_ask = __esm({
 });
 
 // src/browser/detect.ts
-import { accessSync as accessSync3, constants as constants4, statSync as statSync5 } from "fs";
+import { accessSync as accessSync3, constants as constants4, statSync as statSync6 } from "fs";
 import { homedir as homedir2 } from "os";
 import { posix, win32 } from "path";
 function isLaunchable(path) {
   try {
-    if (!statSync5(path).isFile()) return false;
+    if (!statSync6(path).isFile()) return false;
     if (process.platform !== "win32") accessSync3(path, constants4.X_OK);
     return true;
   } catch {
@@ -11176,7 +11182,7 @@ var init_cli_kit = __esm({
 });
 
 // src/browser/profile.ts
-import { chmodSync as chmodSync2, copyFileSync as copyFileSync3, existsSync as existsSync10, lstatSync as lstatSync5, mkdirSync as mkdirSync8, readdirSync as readdirSync8, readFileSync as readFileSync16, realpathSync as realpathSync2, rmSync as rmSync6, statSync as statSync6, writeFileSync as writeFileSync10 } from "fs";
+import { chmodSync as chmodSync2, copyFileSync as copyFileSync3, existsSync as existsSync10, lstatSync as lstatSync5, mkdirSync as mkdirSync8, readdirSync as readdirSync8, readFileSync as readFileSync16, realpathSync as realpathSync2, rmSync as rmSync6, statSync as statSync7, writeFileSync as writeFileSync10 } from "fs";
 import { homedir as homedir3 } from "os";
 import { basename as basename5, join as join18, resolve as resolve5, sep as sep2 } from "path";
 function browserHome() {
@@ -11295,7 +11301,7 @@ function copyTree(from, to, rel, tally) {
       copyFileSync3(src, dst);
       chmodSync2(dst, 384);
       tally.files++;
-      tally.bytes += statSync6(dst).size;
+      tally.bytes += statSync7(dst).size;
     }
   }
 }
@@ -11336,7 +11342,7 @@ function importProfile(source2, opts = {}) {
     copyFileSync3(join18(from, "Local State"), join18(to, "Local State"));
     chmodSync2(join18(to, "Local State"), 384);
     tally.files++;
-    tally.bytes += statSync6(join18(to, "Local State")).size;
+    tally.bytes += statSync7(join18(to, "Local State")).size;
   }
   if (hasDefault) copyTree(join18(from, "Default"), join18(to, "Default"), "", tally);
   const kind = String(source2);
@@ -11398,7 +11404,7 @@ var init_profile = __esm({
 
 // src/browser/state.ts
 import { randomUUID as randomUUID2 } from "crypto";
-import { appendFileSync, closeSync as closeSync2, existsSync as existsSync11, linkSync as linkSync2, openSync as openSync2, readFileSync as readFileSync17, renameSync as renameSync3, rmSync as rmSync7, statSync as statSync7, unlinkSync as unlinkSync2, writeSync } from "fs";
+import { appendFileSync, closeSync as closeSync2, existsSync as existsSync11, linkSync as linkSync2, openSync as openSync2, readFileSync as readFileSync17, renameSync as renameSync3, rmSync as rmSync7, statSync as statSync8, unlinkSync as unlinkSync2, writeSync } from "fs";
 import { join as join19 } from "path";
 function checkTargetId(id) {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(id)) throw new Error(`invalid target id: ${JSON.stringify(id)}`);
@@ -11514,7 +11520,7 @@ function staleReason(path, raw, staleMs, now) {
   }
   if (Number.isNaN(at)) {
     try {
-      at = statSync7(path).mtimeMs;
+      at = statSync8(path).mtimeMs;
     } catch {
       return "gone";
     }
@@ -11657,7 +11663,7 @@ var init_deps = __esm({
 });
 
 // src/browser/extensions.ts
-import { existsSync as existsSync12, statSync as statSync8 } from "fs";
+import { existsSync as existsSync12, statSync as statSync9 } from "fs";
 import { isAbsolute as isAbsolute3, join as join20 } from "path";
 function extensionDirs(raw) {
   const name2 = envName("BROWSER_EXTENSIONS");
@@ -11665,7 +11671,7 @@ function extensionDirs(raw) {
     if (!isAbsolute3(dir)) throw new UsageError(`${name2} takes absolute paths, not ${JSON.stringify(dir)}`);
     let isDir = false;
     try {
-      isDir = statSync8(dir).isDirectory();
+      isDir = statSync9(dir).isDirectory();
     } catch {
     }
     if (!isDir) throw new UsageError(`${name2}: no such directory: ${dir}`);
@@ -16606,7 +16612,7 @@ __export(cli_exports, {
   statusText: () => statusText,
   tabLines: () => tabLines
 });
-import { existsSync as existsSync17, mkdirSync as mkdirSync10, statSync as statSync12 } from "fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync10, statSync as statSync13 } from "fs";
 import { dirname as dirname7, join as join29, resolve as resolve11 } from "path";
 function arity(ctx, min, max = min) {
   if (ctx.args.length < min || ctx.args.length > max) throw usageError(ctx.action);
@@ -17039,7 +17045,7 @@ note: ${r.note}` : text };
         const cwd = ctx.deps.cwd ?? process.cwd();
         const files = ctx.args.slice(1).map((f) => {
           const path = resolve11(cwd, f);
-          if (!existsSync17(path) || !statSync12(path).isFile()) throw new UsageError(`no such file: ${path}`);
+          if (!existsSync17(path) || !statSync13(path).isFile()) throw new UsageError(`no such file: ${path}`);
           return path;
         });
         return mutate(ctx, (s, o) => upload(s, ref2, files, o));
@@ -17628,7 +17634,7 @@ async function repinSkill(root, config) {
 // src/cli.ts
 init_brand();
 init_charset();
-import { existsSync as existsSync18, mkdirSync as mkdirSync11, readFileSync as readFileSync22, readSync, realpathSync as realpathSync6, statSync as statSync13 } from "fs";
+import { existsSync as existsSync18, mkdirSync as mkdirSync11, readFileSync as readFileSync23, readSync, realpathSync as realpathSync6, statSync as statSync14 } from "fs";
 import { isIP as isIP2 } from "net";
 import { basename as basename8, extname as extname2, isAbsolute as isAbsolute7, join as join31, relative as relative4, resolve as resolve13, sep as sep5 } from "path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "url";
@@ -19037,7 +19043,7 @@ async function hasChanged(url, previous, opts = {}) {
 }
 
 // src/skillkit/usage.ts
-import { lstatSync as lstatSync6, readdirSync as readdirSync9, readFileSync as readFileSync18, statSync as statSync9 } from "fs";
+import { lstatSync as lstatSync6, readdirSync as readdirSync9, readFileSync as readFileSync18, statSync as statSync10 } from "fs";
 import { dirname as dirname4, join as join23, relative, resolve as resolve6 } from "path";
 var DECL = /^(?:export\s+)?(?:async\s+)?(?:function|const|let|class|interface|enum)\s+([A-Za-z_$][\w$]*)|^(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*=/gm;
 var USES_ENGINE = /(?:import|export)\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["']((?:\.{1,2}\/)*(?:engine\.js|vendor\/[^"']+-engine\.mjs))["']/g;
@@ -19071,7 +19077,7 @@ function walkSources(dir, skip = "vendor", out = []) {
     try {
       const st = lstatSync6(p);
       isDir = st.isDirectory();
-      isFile = st.isSymbolicLink() ? statSync9(p).isFile() : st.isFile();
+      isFile = st.isSymbolicLink() ? statSync10(p).isFile() : st.isFile();
     } catch {
       continue;
     }
@@ -19890,13 +19896,13 @@ init_private_dir();
 init_text();
 init_shared();
 import { createHash as createHash7, randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync15, mkdirSync as mkdirSync9, readdirSync as readdirSync11, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync8, rmdirSync as rmdirSync2, statSync as statSync10 } from "fs";
+import { existsSync as existsSync15, mkdirSync as mkdirSync9, readdirSync as readdirSync11, readFileSync as readFileSync20, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync8, rmdirSync as rmdirSync2, statSync as statSync11, writeFileSync as writeFileSync11 } from "fs";
 import { basename as basename6, dirname as dirname5, isAbsolute as isAbsolute4, join as join26, resolve as resolve7 } from "path";
 function resolveRepo(raw, opts = {}) {
   const trimmed = raw.trim();
   if (trimmed && opts.local !== false) {
     const asPath = resolve7(trimmed);
-    if (existsSync15(asPath) && statSync10(asPath).isDirectory()) {
+    if (existsSync15(asPath) && statSync11(asPath).isDirectory()) {
       return { raw: trimmed, host: "local", isLocal: true, slug: `local-${slugify(`${basename6(asPath)}-${asPath}`)}` };
     }
   }
@@ -20842,7 +20848,7 @@ init_redact();
 
 // src/mcp/resources.ts
 init_brand();
-import { existsSync as existsSync16, readdirSync as readdirSync12, readFileSync as readFileSync20, realpathSync as realpathSync4, statSync as statSync11 } from "fs";
+import { existsSync as existsSync16, readdirSync as readdirSync12, readFileSync as readFileSync21, realpathSync as realpathSync4, statSync as statSync12 } from "fs";
 import { basename as basename7, dirname as dirname6, join as join27, relative as relative2, resolve as resolve9, sep as sep3 } from "path";
 import { fileURLToPath } from "url";
 var skillName = () => brand().name;
@@ -20888,8 +20894,8 @@ function readResource(uri, moduleDir) {
   if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep3)) {
     throw new ResourceError(`resource path escapes the skill root: ${uri}`);
   }
-  if (!statSync11(targetReal).isFile()) throw new ResourceError(`not a file: ${uri}`);
-  return { uri, mimeType: "text/markdown", text: readFileSync20(targetReal, "utf8") };
+  if (!statSync12(targetReal).isFile()) throw new ResourceError(`not a file: ${uri}`);
+  return { uri, mimeType: "text/markdown", text: readFileSync21(targetReal, "utf8") };
 }
 var ResourceError = class extends Error {
 };
@@ -20907,7 +20913,7 @@ function describe(root, rel, fallbackTitle) {
 function firstProse(file) {
   let text;
   try {
-    text = readFileSync20(file, "utf8");
+    text = readFileSync21(file, "utf8");
   } catch {
     return void 0;
   }
@@ -22374,7 +22380,7 @@ init_fetch();
 init_html();
 init_exec();
 init_walls();
-import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync21, rmSync as rmSync9, writeFileSync as writeFileSync11 } from "fs";
+import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync22, rmSync as rmSync9, writeFileSync as writeFileSync12 } from "fs";
 import { tmpdir as tmpdir4 } from "os";
 import { join as join30 } from "path";
 var ALL_HARNESSES = ["claude", "codex", "opencode"];
@@ -22456,7 +22462,7 @@ function invocation(h, schema, work) {
   if (h === "codex") {
     const schemaFile = join30(work, "schema.json");
     const outFile = join30(work, "out.json");
-    writeFileSync11(schemaFile, JSON.stringify(schema));
+    writeFileSync12(schemaFile, JSON.stringify(schema));
     return {
       args: [
         "--search",
@@ -22526,7 +22532,7 @@ async function call(h, prompt, schema, timeoutMs) {
     if (h === "codex") {
       let answer = "";
       try {
-        answer = readFileSync21(inv.outFile, "utf8");
+        answer = readFileSync22(inv.outFile, "utf8");
       } catch {
         answer = r.stdout;
       }
@@ -23238,7 +23244,7 @@ function mcpPolicy(args, allowRemote) {
     extractRoot = resolve13(rootArg);
     let isDir = false;
     try {
-      isDir = statSync13(extractRoot).isDirectory();
+      isDir = statSync14(extractRoot).isDirectory();
     } catch {
       isDir = false;
     }
@@ -23283,7 +23289,7 @@ function forgeTarget(raw, kind) {
 async function extractLocal(path, fullPage = false, given, format = "text") {
   let bytes;
   try {
-    bytes = given ?? readFileSync22(path);
+    bytes = given ?? readFileSync23(path);
   } catch (e) {
     throw new ToolError(`cannot read ${path}: ${e.message}`);
   }
@@ -23422,7 +23428,7 @@ function readDocsInput(args, usageLine) {
   if (src === void 0 && process.stdin.isTTY) usage(usageLine);
   const label = `--docs ${src === void 0 || src === "-" ? "(stdin)" : src}`;
   try {
-    return { text: src === void 0 || src === "-" ? readStdinSync().toString("utf8") : readFileSync22(src, "utf8"), label };
+    return { text: src === void 0 || src === "-" ? readStdinSync().toString("utf8") : readFileSync23(src, "utf8"), label };
   } catch (e) {
     fail(`cannot read ${src === void 0 || src === "-" ? "stdin" : src}: ${e.message}`);
   }
@@ -23467,7 +23473,7 @@ async function readPage(target, accept, usageLine) {
   if (target === "-") bytes = readStdin(usageLine);
   else {
     try {
-      bytes = readFileSync22(target.startsWith("file:") ? fileURLToPath2(target) : target);
+      bytes = readFileSync23(target.startsWith("file:") ? fileURLToPath2(target) : target);
     } catch (e) {
       fail(`${target} is neither an http(s) URL nor a readable file (${e.code ?? e.message})`);
     }
@@ -23583,7 +23589,7 @@ function webindexAdapter(policy = {}) {
     if (named2 && root !== void 0) {
       try {
         const under = confinePath(root, named2);
-        if (statSync13(under).isDirectory()) return resolveRepo(under, kind);
+        if (statSync14(under).isDirectory()) return resolveRepo(under, kind);
       } catch {
       }
     }
@@ -25174,7 +25180,7 @@ ${rows.join("\n")}
         const dtsFile = pin?.files?.find((f) => f.local.endsWith(".d.mts"))?.local;
         let dts = "";
         try {
-          dts = readFileSync22(join31(root, config.vendorDir, dtsFile ?? ""), "utf8");
+          dts = readFileSync23(join31(root, config.vendorDir, dtsFile ?? ""), "utf8");
         } catch {
           fail(`cannot read the vendored declarations for "${engineName}" \u2014 run \`webindex skill vendor --ref <tag>\` first`);
         }
@@ -25272,7 +25278,7 @@ webindex: ${bad} problem(s) \u2014 the published skill would not install correct
       if (!existsSync18(from)) fail(`missing ${relative4(root, from)} \u2014 run the build first`);
       const to = join31(root, "skills", config.name, "scripts", `${config.name}.mjs`);
       ensureDir(join31(to, ".."));
-      writeArtifact(to, readFileSync22(from, "utf8"));
+      writeArtifact(to, readFileSync23(from, "utf8"));
       process.stdout.write(`  copied ${relative4(root, from)} -> ${relative4(root, to)}
 `);
       return;

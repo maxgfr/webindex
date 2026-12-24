@@ -5695,7 +5695,7 @@ var init_dhash = __esm({
 });
 
 // src/video/frames.ts
-import { accessSync, constants as constants2, copyFileSync as copyFileSync2, existsSync as existsSync4, lstatSync as lstatSync3, mkdirSync as mkdirSync4, readdirSync as readdirSync5, readFileSync as readFileSync7, writeFileSync as writeFileSync6 } from "fs";
+import { accessSync, constants as constants2, copyFileSync as copyFileSync2, existsSync as existsSync4, lstatSync as lstatSync3, mkdirSync as mkdirSync4, readdirSync as readdirSync5, readFileSync as readFileSync7, statSync as statSync2, writeFileSync as writeFileSync6 } from "fs";
 import { basename, join as join7, resolve as resolve2 } from "path";
 function parseShowinfo(stderr) {
   const out = [];
@@ -5752,6 +5752,7 @@ function replaceFrames(runDir, staged, files, describe2) {
 }
 async function extractFrames(runDir, opts = {}) {
   if (isNoWrite()) return { ok: false, reason: "frames are image files, and nothing may be written (NO_WRITE)" };
+  const before = opts.file === void 0 ? "" : fileState(resolve2(opts.file));
   const run = readVideoRun(runDir);
   if (!run) return { ok: false, reason: `no video run in ${runDir} \u2014 fetch the video first` };
   const deps = videoDeps(opts.deps);
@@ -5841,6 +5842,7 @@ async function extractFrames(runDir, opts = {}) {
     const dropped = candidates2.length - kept.length;
     const sceneNote = scenes.ok ? "" : `; scene detection failed (${lastLine2(scenes.stderr)})`;
     const note = `${plural(placed.length, "frame")} (effort ${effort}: at most ${FRAME_EFFORT[effort]}) from ${plural(candidates2.length, "candidate")} \u2014 scene changes above ${SCENE_THRESHOLD}, one per chapter start, ${plural(dropped, "near-duplicate")} dropped${sceneNote}`;
+    if (local2 !== void 0 && fileState(local2) !== before) return { ok: false, reason: `${local2} changed while its frames were taken: extract them again` };
     const framesDir = join7(runDir, "frames");
     const markdown = join7(runDir, "FRAMES.md");
     try {
@@ -5861,7 +5863,7 @@ async function extractFrames(runDir, opts = {}) {
   };
   return withRunLock(`frames:${resolve2(runDir)}`, () => withTempDir("frames", extract));
 }
-var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp, lstat2;
+var FRAME_EFFORT, SCENE_THRESHOLD, VIDEO_FORMAT, FRAMES_TIMEOUT_MS, MIN_FRAMES, INTERVAL_FRAMES, JPEG_FILTER, plural, fileStamp, lstat2, fileState;
 var init_frames = __esm({
   "src/video/frames.ts"() {
     "use strict";
@@ -5885,18 +5887,22 @@ var init_frames = __esm({
     plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
     fileStamp = (t) => formatStamp(t).replace(/:/g, "-");
     lstat2 = (path) => lstatSync3(path, { throwIfNoEntry: false });
+    fileState = (path) => {
+      const s = statSync2(path, { bigint: true, throwIfNoEntry: false });
+      return s ? `${s.ino} ${s.size} ${s.mtimeNs}` : "";
+    };
   }
 });
 
 // src/video/local.ts
 import { createHash as createHash2 } from "crypto";
-import { existsSync as existsSync5, readdirSync as readdirSync6, readFileSync as readFileSync8, statSync as statSync2, writeFileSync as writeFileSync7 } from "fs";
+import { existsSync as existsSync5, readdirSync as readdirSync6, readFileSync as readFileSync8, statSync as statSync3, writeFileSync as writeFileSync7 } from "fs";
 import { basename as basename2, dirname as dirname2, extname, join as join8, resolve as resolve3 } from "path";
 import { pathToFileURL } from "url";
 function isLocalVideo(target) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return false;
   try {
-    return statSync2(target).isFile();
+    return statSync3(target).isFile();
   } catch {
     return false;
   }
@@ -5989,8 +5995,8 @@ function dropOutdatedFrames(dir, next, meta) {
   const index = join8(dir, "frames.json");
   const kept = listedFrames(index).length ? readVideoRun(dir)?.meta : void 0;
   if (!kept || kept.file !== meta.file) return;
-  const writtenAt = statSync2(meta.file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-  if (kept.duration === meta.duration && writtenAt <= statSync2(index).mtimeMs) return;
+  const writtenAt = statSync3(meta.file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  if (kept.duration === meta.duration && writtenAt <= statSync3(index).mtimeMs) return;
   const refused = framesRefused(dir);
   if (refused) throw new Error(`the frames there show the video this file held before, and ${refused}`);
   writeFileSync7(join8(next, "frames.json"), "[]\n");
@@ -7251,12 +7257,12 @@ var init_ask = __esm({
 });
 
 // src/browser/detect.ts
-import { accessSync as accessSync2, constants as constants3, statSync as statSync3 } from "fs";
+import { accessSync as accessSync2, constants as constants3, statSync as statSync4 } from "fs";
 import { homedir } from "os";
 import { posix, win32 } from "path";
 function isLaunchable(path) {
   try {
-    if (!statSync3(path).isFile()) return false;
+    if (!statSync4(path).isFile()) return false;
     if (process.platform !== "win32") accessSync2(path, constants3.X_OK);
     return true;
   } catch {
@@ -7461,7 +7467,7 @@ var init_discovery = __esm({
 });
 
 // src/browser/profile.ts
-import { chmodSync as chmodSync2, copyFileSync as copyFileSync3, existsSync as existsSync7, lstatSync as lstatSync4, mkdirSync as mkdirSync5, readdirSync as readdirSync7, readFileSync as readFileSync9, realpathSync, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync8 } from "fs";
+import { chmodSync as chmodSync2, copyFileSync as copyFileSync3, existsSync as existsSync7, lstatSync as lstatSync4, mkdirSync as mkdirSync5, readdirSync as readdirSync7, readFileSync as readFileSync9, realpathSync, rmSync as rmSync4, statSync as statSync5, writeFileSync as writeFileSync8 } from "fs";
 import { homedir as homedir2 } from "os";
 import { basename as basename5, join as join10, resolve as resolve4, sep } from "path";
 function browserHome() {
@@ -7560,7 +7566,7 @@ var init_profile = __esm({
 
 // src/browser/state.ts
 import { randomUUID as randomUUID2 } from "crypto";
-import { appendFileSync, closeSync, existsSync as existsSync8, linkSync as linkSync2, openSync, readFileSync as readFileSync10, renameSync as renameSync3, rmSync as rmSync5, statSync as statSync5, unlinkSync as unlinkSync2, writeSync } from "fs";
+import { appendFileSync, closeSync, existsSync as existsSync8, linkSync as linkSync2, openSync, readFileSync as readFileSync10, renameSync as renameSync3, rmSync as rmSync5, statSync as statSync6, unlinkSync as unlinkSync2, writeSync } from "fs";
 import { join as join11 } from "path";
 function checkTargetId(id) {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(id)) throw new Error(`invalid target id: ${JSON.stringify(id)}`);
@@ -7633,7 +7639,7 @@ function staleReason(path, raw, staleMs, now) {
   }
   if (Number.isNaN(at)) {
     try {
-      at = statSync5(path).mtimeMs;
+      at = statSync6(path).mtimeMs;
     } catch {
       return "gone";
     }
@@ -7775,7 +7781,7 @@ var init_deps = __esm({
 });
 
 // src/browser/extensions.ts
-import { existsSync as existsSync9, statSync as statSync6 } from "fs";
+import { existsSync as existsSync9, statSync as statSync7 } from "fs";
 import { isAbsolute as isAbsolute2, join as join12 } from "path";
 function extensionDirs(raw) {
   const name = envName("BROWSER_EXTENSIONS");
@@ -7783,7 +7789,7 @@ function extensionDirs(raw) {
     if (!isAbsolute2(dir)) throw new UsageError(`${name} takes absolute paths, not ${JSON.stringify(dir)}`);
     let isDir = false;
     try {
-      isDir = statSync6(dir).isDirectory();
+      isDir = statSync7(dir).isDirectory();
     } catch {
     }
     if (!isDir) throw new UsageError(`${name}: no such directory: ${dir}`);
@@ -10367,7 +10373,7 @@ var init_host_page = __esm({
 });
 
 // src/cache.ts
-import { existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync11, readdirSync as readdirSync8, rmSync as rmSync6, statSync as statSync7 } from "fs";
+import { existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync11, readdirSync as readdirSync8, rmSync as rmSync6, statSync as statSync8 } from "fs";
 import { createHash as createHash4 } from "crypto";
 import { join as join15 } from "path";
 function cacheDir() {
@@ -10648,7 +10654,7 @@ function readEntryMeta(abs) {
 }
 function sizeOf(abs) {
   try {
-    return statSync7(abs).size;
+    return statSync8(abs).size;
   } catch {
     return 0;
   }
@@ -10699,7 +10705,7 @@ function cacheClean(all = false, now = Date.now()) {
   };
   const abandoned = (name) => {
     try {
-      return all || now - statSync7(join15(dir, name)).mtimeMs > ORPHAN_GRACE_MS;
+      return all || now - statSync8(join15(dir, name)).mtimeMs > ORPHAN_GRACE_MS;
     } catch {
       return false;
     }
@@ -10789,7 +10795,7 @@ import {
   readFileSync as readFileSync12,
   realpathSync as realpathSync2,
   rmSync as rmSync7,
-  statSync as statSync8,
+  statSync as statSync9,
   writeFileSync as writeFileSync9
 } from "fs";
 import { homedir as homedir3 } from "os";
@@ -10838,7 +10844,7 @@ function untrustedStack() {
   }
   for (const p of [top, ...paths]) {
     try {
-      const st = p === top && chosen ? statSync8(p) : lstatSync5(p);
+      const st = p === top && chosen ? statSync9(p) : lstatSync5(p);
       if (st.isSymbolicLink()) return `${p} is a symbolic link`;
       if (st.uid !== uid) return hint(p, `${p} belongs to another user`);
       if (st.mode & 2 && !(st.isDirectory() && st.mode & 512)) return `${p} is writable by anyone`;
@@ -11219,7 +11225,7 @@ function isEmptyFile(path) {
 }
 function fileAgeMs(path) {
   try {
-    return Date.now() - statSync8(path).mtimeMs;
+    return Date.now() - statSync9(path).mtimeMs;
   } catch {
     return Number.POSITIVE_INFINITY;
   }
@@ -11452,7 +11458,7 @@ function defaultWhich(cmd) {
     for (const ext of exts) {
       const p = join16(dir, cmd + ext);
       try {
-        if (!statSync8(p).isFile()) continue;
+        if (!statSync9(p).isFile()) continue;
         if (!win) accessSync3(p, constants4.X_OK);
         return p;
       } catch {
@@ -11463,7 +11469,7 @@ function defaultWhich(cmd) {
 }
 function defaultMtime(path) {
   try {
-    return statSync8(path).mtimeMs;
+    return statSync9(path).mtimeMs;
   } catch {
     return void 0;
   }
@@ -15933,7 +15939,7 @@ init_private_dir();
 init_text();
 init_shared();
 import { createHash as createHash5, randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync12, mkdirSync as mkdirSync8, readdirSync as readdirSync9, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync9, rmdirSync as rmdirSync2, statSync as statSync9 } from "fs";
+import { existsSync as existsSync12, mkdirSync as mkdirSync8, readdirSync as readdirSync9, readFileSync as readFileSync14, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync9, rmdirSync as rmdirSync2, statSync as statSync10, writeFileSync as writeFileSync11 } from "fs";
 import { basename as basename6, dirname as dirname4, isAbsolute as isAbsolute3, join as join18, resolve as resolve6 } from "path";
 function repoCacheRoot() {
   return env("REPO_DIR") ?? brand().repoDir ?? userTmpDir("repos");
@@ -15952,7 +15958,7 @@ function resolveRepo(raw, opts = {}) {
   const trimmed = raw.trim();
   if (trimmed && opts.local !== false) {
     const asPath = resolve6(trimmed);
-    if (existsSync12(asPath) && statSync9(asPath).isDirectory()) {
+    if (existsSync12(asPath) && statSync10(asPath).isDirectory()) {
       return { raw: trimmed, host: "local", isLocal: true, slug: `local-${slugify(`${basename6(asPath)}-${asPath}`)}` };
     }
   }
@@ -16178,9 +16184,38 @@ function askedToSignIn(r) {
   return /could not read (?:Username|Password) for|terminal prompts disabled|Authentication failed for/i.test(r.stderr);
 }
 var remoteEnv = () => ({ GIT_TERMINAL_PROMPT: "0", ...process.env, LC_ALL: "C" });
+var CHECKED_OUT = "checked-out";
+async function gitOut(dir, ...args) {
+  const r = await shAsync("git", ["-C", dir, ...args], { timeoutMs: fetchTimeoutMs() });
+  return r.ok ? r.stdout.trim() : void 0;
+}
+var modifiedFiles = async (dir) => await gitOut(dir, "status", "--porcelain", "--untracked-files=no", "--no-renames", "--ignore-submodules=all") ?? "";
+async function recordCheckout(dir) {
+  writeFileSync11(join18(dir, ".git", CHECKED_OUT), `${await gitOut(dir, "rev-parse", "HEAD") ?? ""}
+${await modifiedFiles(dir)}`);
+}
+async function holdsWork(dir) {
+  const git = join18(dir, ".git");
+  const recorded = existsSync12(join18(git, CHECKED_OUT)) ? readFileSync14(join18(git, CHECKED_OUT), "utf8") : void 0;
+  const at = recorded?.indexOf("\n") ?? -1;
+  if (await modifiedFiles(dir) !== (recorded?.slice(at + 1) ?? "")) return true;
+  if (recorded === void 0 && (await gitOut(dir, "for-each-ref", "--format=x", "refs/heads") ?? "").length > 1) return true;
+  if (recorded !== void 0 && await gitOut(dir, "rev-parse", "HEAD") === recorded.slice(0, at)) return false;
+  const cloned = existsSync12(join18(git, "logs", "HEAD")) && /^\S+ (\S+) .*\tclone:/.exec(readFileSync14(join18(git, "logs", "HEAD"), "utf8"))?.[1];
+  const known = ["--remotes", ...existsSync12(join18(git, "FETCH_HEAD")) ? ["FETCH_HEAD"] : [], ...cloned ? [cloned] : []];
+  return !!await gitOut(dir, "rev-list", "--max-count=1", "HEAD", "--not", ...known, "--");
+}
 async function refreshClone(ref, dir, branch) {
   if (offlineRemote(ref.cloneUrl)) {
     throw Object.assign(new Error(`offline: ${shownUrl(ref.cloneUrl)} was not refreshed (the cached tree at ${dir} is unchanged)`), { cachedTree: dir });
+  }
+  if (await holdsWork(dir)) {
+    throw Object.assign(
+      new Error(
+        `refresh refused for ${shownUrl(ref.cloneUrl)}: ${dir} holds edits, commits or branches that this tool did not make, and a refresh would discard them (it is unchanged). Push or move them, or set ${envName("REPO_DIR")} to another directory.`
+      ),
+      { cachedTree: dir }
+    );
   }
   deepened.delete(dir);
   const probe = await shAsync("git", ["-C", dir, "rev-parse", "--is-shallow-repository"], { timeoutMs: 1e4 });
@@ -16197,6 +16232,7 @@ async function refreshClone(ref, dir, branch) {
   }
   const reset = await shAsync("git", ["-C", dir, "reset", "--quiet", "--hard", "FETCH_HEAD"], { timeoutMs: fetchTimeoutMs(), env: gitEnv });
   if (!reset.ok) throw new Error(`refresh of ${dir} fetched ${shownUrl(ref.cloneUrl)} but could not check it out: ${gitSaid(ref, reset)}`);
+  if (existsSync12(join18(dir, ".git", CHECKED_OUT))) await recordCheckout(dir);
   return dir;
 }
 var STALE_STAGING_MS = 24 * 60 * 60 * 1e3;
@@ -16210,7 +16246,7 @@ function sweepStaging(staging) {
   try {
     for (const name of readdirSync9(staging)) {
       const at = join18(staging, name);
-      if (Date.now() - statSync9(at).mtimeMs > STALE_STAGING_MS) rmSync9(at, { recursive: true, force: true });
+      if (Date.now() - statSync10(at).mtimeMs > STALE_STAGING_MS) rmSync9(at, { recursive: true, force: true });
     }
   } catch {
   }
@@ -16251,6 +16287,7 @@ async function freshClone(ref, dir, branch) {
     }
   }
   if (!existsSync12(done.tmp) || readdirSync9(done.tmp).length === 0) throw new Error(`clone produced an empty tree for ${shownUrl(ref.cloneUrl)}`);
+  await recordCheckout(done.tmp);
   try {
     setAside(dir);
     renameSync4(done.tmp, dir);
@@ -18166,7 +18203,7 @@ init_no_write();
 // src/run.ts
 init_no_write();
 import { join as join19 } from "path";
-import { mkdirSync as mkdirSync9, readFileSync as readFileSync14 } from "fs";
+import { mkdirSync as mkdirSync9, readFileSync as readFileSync15 } from "fs";
 function pad(n) {
   return String(n).padStart(2, "0");
 }
@@ -18192,7 +18229,7 @@ function shq(s) {
 }
 function readJsonSafe(path) {
   try {
-    return JSON.parse(readFileSync14(path, "utf8"));
+    return JSON.parse(readFileSync15(path, "utf8"));
   } catch {
     return void 0;
   }
@@ -19854,7 +19891,7 @@ init_redact();
 
 // src/mcp/resources.ts
 init_brand();
-import { existsSync as existsSync14, readdirSync as readdirSync10, readFileSync as readFileSync15, realpathSync as realpathSync4, statSync as statSync10 } from "fs";
+import { existsSync as existsSync14, readdirSync as readdirSync10, readFileSync as readFileSync16, realpathSync as realpathSync4, statSync as statSync11 } from "fs";
 import { basename as basename7, dirname as dirname5, join as join22, relative, resolve as resolve9, sep as sep3 } from "path";
 import { fileURLToPath } from "url";
 var skillName = () => brand().name;
@@ -19900,8 +19937,8 @@ function readResource(uri, moduleDir) {
   if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep3)) {
     throw new ResourceError(`resource path escapes the skill root: ${uri}`);
   }
-  if (!statSync10(targetReal).isFile()) throw new ResourceError(`not a file: ${uri}`);
-  return { uri, mimeType: "text/markdown", text: readFileSync15(targetReal, "utf8") };
+  if (!statSync11(targetReal).isFile()) throw new ResourceError(`not a file: ${uri}`);
+  return { uri, mimeType: "text/markdown", text: readFileSync16(targetReal, "utf8") };
 }
 var ResourceError = class extends Error {
 };
@@ -19919,7 +19956,7 @@ function describe(root, rel, fallbackTitle) {
 function firstProse(file) {
   let text;
   try {
-    text = readFileSync15(file, "utf8");
+    text = readFileSync16(file, "utf8");
   } catch {
     return void 0;
   }
