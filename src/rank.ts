@@ -704,12 +704,15 @@ export function dedupeNearDuplicates<T extends Ranked>(
       kept.push({ it });
       continue;
     }
-    simhashLanes(opts.tokensOf ? opts.tokensOf(it) : tokenize(text, false), lanes);
+    const tokens = opts.tokensOf ? opts.tokensOf(it) : tokenize(text, false);
+    simhashLanes(tokens, lanes);
     const hi = lanes[0]!;
     const lo = lanes[1]!;
     let at = -1;
     for (let k = 0; k < hashed.length; k++) {
-      if (popcount32(his[k]! ^ hi) + popcount32(los[k]! ^ lo) <= maxBits) {
+      // With no word to hash (a grid of single characters) every hash is the
+      // same: only the same text is a copy.
+      if (popcount32(his[k]! ^ hi) + popcount32(los[k]! ^ lo) <= maxBits && (tokens.length || hashed[k]!.it.text === text)) {
         at = k;
         break;
       }

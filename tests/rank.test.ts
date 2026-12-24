@@ -546,6 +546,17 @@ describe("simhash near-duplicate detection", () => {
     expect(dedupeNearDuplicates(items, { tokensOf: (it) => tokens.get(it)! })).toEqual(dedupeNearDuplicates(items));
   });
 
+  it("does not take two texts without a word for copies of each other", () => {
+    // A grid of single characters gives no token, and every such text hashed to 0.
+    const grid = (row: string) => `${row}\n`.repeat(60);
+    const items = [
+      src("https://a.test/1", 0.9, grid("1 | 2 | 3")),
+      src("https://b.test/2", 0.8, grid("x | 7 | 9")),
+      src("https://c.test/3", 0.7, grid("1 | 2 | 3")),
+    ];
+    expect(dedupeNearDuplicates(items).items.map((i) => i.url)).toEqual(["https://a.test/1", "https://b.test/2"]);
+  });
+
   it("never collapses short texts, which carry too little signal", () => {
     const items = [src("https://a.test/1", 0.9, "short"), src("https://b.test/2", 0.5, "short")];
     expect(dedupeNearDuplicates(items).dropped).toBe(0);
