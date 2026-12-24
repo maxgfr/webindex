@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.43.2](https://github.com/maxgfr/webindex/compare/v1.43.1...v1.43.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **cache:** keep apart the pages a host brings from one address's fragment ([b8a0756](https://github.com/maxgfr/webindex/commit/b8a0756022b6c84420065c522b7a8559dea2506d))
+* **fetch:** keep the sentence that stands before a page's article ([4758285](https://github.com/maxgfr/webindex/commit/4758285391e9004ab850be36f7db584498a58715))
+* **video:** leave alone a .next folder that is not the engine's own ([81395b6](https://github.com/maxgfr/webindex/commit/81395b6e3415b8593ffdc01aab1909febd606d79))
+
 ## [1.43.1](https://github.com/maxgfr/webindex/compare/v1.43.0...v1.43.1) (2026-12-23)
 
 
