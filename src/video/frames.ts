@@ -84,7 +84,7 @@ const fileStamp = (t: number) => formatStamp(t).replace(/:/g, "-");
 const lstat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 
 /** Why frames cannot be put in `runDir`, when they cannot: what a link leads to is not this run's to write in, nor is a folder its owner closed. */
-function framesRefused(runDir: string): string | undefined {
+export function framesRefused(runDir: string): string | undefined {
   const path = join(runDir, "frames");
   const at = lstat(path);
   if (!at) return undefined;

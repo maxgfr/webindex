@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -314,6 +314,50 @@ describe("local frames", () => {
       ["chapter", 31],
     ]);
     expect(readFileSync(frames.markdown, "utf8")).toContain("# Talk — frames");
+  });
+
+  describe("once the run is read again", () => {
+    let probed: unknown;
+    let f: string;
+    let runDir: string;
+    const again = () => fetchLocalRun(f, join(dir, "runs"), { refresh: true, deps: { run: fakeTools([], { ffprobe: probed }) } });
+    const pictures = () => readdirSync(join(runDir, "frames")).filter((p) => p.endsWith(".jpg"));
+    beforeEach(async () => {
+      probed = probe;
+      f = video("clip.mp4");
+      utimesSync(f, 1000, 1000);
+      const r = await again();
+      if (!r.ok) throw new Error(r.reason);
+      runDir = r.dir;
+      expect((await extractLocalFrames(runDir, f, { deps: { run: frameTools([]), have: () => true } })).ok).toBe(true);
+      writeFileSync(join(runDir, "frames", "notes.txt"), "mine");
+    });
+
+    it.each([
+      ["written over", () => writeFileSync(f, "another video")],
+      ["replaced by an older file of another length", () => (probed = { format: { duration: "61.0" } })],
+    ])("go when the video was %s", async (_how, change) => {
+      expect(pictures().length).toBeGreaterThan(0);
+      const later = Date.now() / 1000 + 5;
+      change();
+      if (probed === probe) utimesSync(f, later, later);
+      expect((await again()).ok).toBe(true);
+      expect(pictures()).toEqual([]);
+      expect(JSON.parse(readFileSync(join(runDir, "frames.json"), "utf8"))).toEqual([]);
+      const markdown = readFileSync(join(runDir, "FRAMES.md"), "utf8");
+      expect(markdown).toContain("the video file has changed");
+      expect(markdown).not.toContain(".jpg");
+      expect(readFileSync(join(runDir, "frames", "notes.txt"), "utf8")).toBe("mine");
+      // And a new set takes their place.
+      expect((await extractLocalFrames(runDir, f, { deps: { run: frameTools([]), have: () => true } })).ok).toBe(true);
+      expect(pictures().length).toBeGreaterThan(0);
+    });
+
+    it("stay when the video is the same", async () => {
+      const kept = [pictures(), readFileSync(join(runDir, "FRAMES.md"), "utf8")];
+      expect((await again()).ok).toBe(true);
+      expect([pictures(), readFileSync(join(runDir, "FRAMES.md"), "utf8")]).toEqual(kept);
+    });
   });
 
   it("need the file: the run's file:// page is nothing extractFrames may download", async () => {

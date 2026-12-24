@@ -139,9 +139,10 @@ export function readKept(dir: string): (VideoRun & { markdown: string }) | undef
   });
 }
 
-/** Write a run's three files, in place of those of an earlier reading: all of them, or none (see replaceRun). */
-export function writeRun(dir: string, segments: VideoSegment[], markdown: string, meta: VideoRunMeta): void {
+/** Write a run's three files, in place of those of an earlier reading: all of them, or none (see replaceRun). `also` writes in `next` what else has to change with them. */
+export function writeRun(dir: string, segments: VideoSegment[], markdown: string, meta: VideoRunMeta, also?: (next: string) => void): void {
   replaceRun(dir, (next) => {
+    also?.(next);
     writeFileSync(join(next, "segments.json"), `${JSON.stringify(segments, null, 1)}\n`);
     writeFileSync(join(next, "TRANSCRIPT.md"), markdown);
     writeFileSync(join(next, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);

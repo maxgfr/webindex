@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { envInt, envName } from "../brand.js";
 import { isNoWrite } from "../no-write.js";
-import { extractFrames, type FrameEffort, type FramesResult } from "./frames.js";
+import { framesMarkdown } from "./align.js";
+import { extractFrames, type FrameEffort, framesRefused, type FramesResult } from "./frames.js";
+import { listedFrames } from "./generation.js";
 import { assessTranscript, enabledTranscribers, everyRungOff, videoDeps, type VideoDeps, type VideoTranscript } from "./ladder.js";
 import { transcriptMarkdown } from "./markdown.js";
 import { readKept, readVideoRun, servesLang, type VideoRunMeta, type VideoRunResult, withOlderRun, writeRun } from "./run.js";
@@ -180,6 +182,24 @@ async function whisperFile(
 }
 
 /**
+ * The frames kept in `dir` show the video there was when they were taken: once
+ * `meta.file` holds another one, put an empty set in their place (replaceRun
+ * then removes the pictures the earlier one lists). Another video is one of
+ * another length, or a file written since the frames were.
+ */
+function dropOutdatedFrames(dir: string, next: string, meta: VideoRunMeta): void {
+  const index = join(dir, "frames.json");
+  const kept = listedFrames(index).length ? readVideoRun(dir)?.meta : undefined;
+  if (!kept || kept.file !== meta.file) return;
+  const writtenAt = statSync(meta.file!, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  if (kept.duration === meta.duration && writtenAt <= statSync(index).mtimeMs) return;
+  const refused = framesRefused(dir);
+  if (refused) throw new Error(`the frames there show the video this file held before, and ${refused}`);
+  writeFileSync(join(next, "frames.json"), "[]\n");
+  writeFileSync(join(next, "FRAMES.md"), framesMarkdown(meta, [], "No frames: the video file has changed since they were taken. Extract them again."));
+}
+
+/**
  * Read a video file into `<root>/<key>/` (see localIdentity) — the same run a
  * URL gives — or reuse the run already there, unless `refresh`, or the run
  * was read in another language than `lang` asks. A subtitle file beside the
@@ -191,7 +211,8 @@ async function whisperFile(
  * meta.json records the file (`file`), so localFileOf
  * finds it again for frames. Under NO_WRITE the transcript comes back in
  * `markdown` and nothing is written. A refresh that fails leaves the run there
- * was, and says so (see fetchVideoRun).
+ * was, and says so (see fetchVideoRun). The frames of a video the file no
+ * longer holds go with its transcript.
  */
 export async function fetchLocalRun(file: string, root: string, opts: LocalRunOptions = {}): Promise<VideoRunResult> {
   const r = await readLocalRun(file, root, opts);
@@ -269,7 +290,7 @@ async function readLocalRun(file: string, root: string, opts: LocalRunOptions): 
   const done = { ok: true as const, id: key, dir, transcript: transcriptPath, reused: false, meta: runMeta, segments: segments.length };
   if (isNoWrite()) return { ...done, markdown };
   try {
-    writeRun(dir, segments, markdown, runMeta);
+    writeRun(dir, segments, markdown, runMeta, (next) => dropOutdatedFrames(dir, next, runMeta));
   } catch (e) {
     return { ok: false, id: key, reason: `cannot write the run in ${dir}: ${(e as Error).message}` };
   }
