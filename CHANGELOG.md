@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.43.4](https://github.com/maxgfr/webindex/compare/v1.43.3...v1.43.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **repo:** refuse a refresh that would overwrite an untracked file ([debf18d](https://github.com/maxgfr/webindex/commit/debf18dd6d926cbecd6b0b5ff48ad9b8ccf4671c))
+* **repo:** refuse a refresh when git cannot say whether the checkout holds work ([aad0bcb](https://github.com/maxgfr/webindex/commit/aad0bcba5d8893cf074539a1f7b3440833fcbec2))
+* **repo:** refuse to refresh a checkout that holds work ([e74eac0](https://github.com/maxgfr/webindex/commit/e74eac0499809dd04b0a85dd77cd27df1ac4d7fa))
+* **video:** save no frames of a file replaced while they were taken ([0188e00](https://github.com/maxgfr/webindex/commit/0188e007813227d6920e57324acde6a62a5ae049))
+
 ## [1.43.3](https://github.com/maxgfr/webindex/compare/v1.43.2...v1.43.3) (2026-12-24)
 
 
