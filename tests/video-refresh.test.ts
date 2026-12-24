@@ -175,6 +175,20 @@ describe("refreshing a list", () => {
     expect(corpus()).toEqual(["my own", "my own"]);
   });
 
+  it("leaves the corpus there was when it is cancelled", async () => {
+    expect((await fetchVideoCorpus(LIST, root)).ok).toBe(true);
+    const before = readFileSync(join(root, "corpus.json"), "utf8");
+    const stop = new AbortController();
+    const cancelling: VideoRunner = async (cmd, args, opts) => {
+      if (args.includes("--flat-playlist")) return run(cmd, args, opts);
+      stop.abort();
+      return { ok: false, status: 1, stdout: "", stderr: "" };
+    };
+    expect(await fetchVideoCorpus(LIST, root, { refresh: true, signal: stop.signal, deps: { run: cancelling } })).toEqual({ ok: false, reason: "cancelled" });
+    expect(readFileSync(join(root, "corpus.json"), "utf8")).toBe(before);
+    expect(searchVideoRuns(root, "elephants")).toHaveLength(1);
+  });
+
   it("counts the videos it could not read, until one is read by itself again", async () => {
     listed = [ZOO, TED];
     expect((await fetchVideoCorpus(LIST, root)).ok).toBe(true);

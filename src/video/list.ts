@@ -160,7 +160,7 @@ export function corpusMarkdown(c: VideoCorpus, root: string): string {
  * V1…Vn in listing order. A video that cannot be read keeps its label, with
  * the reason, so the numbering never shifts under an answer; when that is all
  * of them the result is not `ok`, and it takes the place of no other list's
- * corpus.
+ * corpus. A cancelled one writes none: it says nothing of the videos.
  */
 export async function fetchVideoCorpus(
   url: string,
@@ -193,6 +193,7 @@ export async function fetchVideoCorpus(
       ? { ...base, ...(r.meta.duration !== undefined ? { duration: r.meta.duration } : {}), via: r.meta.via, dir: r.dir, reused: r.reused }
       : { ...base, reason: r.reason };
   });
+  if (opts.signal?.aborted) return { ok: false, reason: "cancelled" };
   const unread = videos.filter((v) => !v.dir).length;
   const nothingRead = "none of the listed videos had a transcript";
   if (unread === videos.length && ["corpus.json", "CORPUS.md"].some((f) => existsSync(join(root, f)))) {
