@@ -159,6 +159,22 @@ describe("refreshing a list", () => {
     expect(readFileSync(join(root, ZOO, "TRANSCRIPT.md"), "utf8")).toContain("elephants");
   });
 
+  it("leaves the corpus of another list, and files that are none, when it could read no video", async () => {
+    const corpus = () => ["CORPUS.md", "corpus.json"].map((f) => readFileSync(join(root, f), "utf8"));
+    expect((await fetchVideoCorpus(LIST, root)).ok).toBe(true);
+    const before = corpus();
+    listed = [TED];
+    unreadable.add(TED);
+    const r = await fetchVideoCorpus("https://www.youtube.com/playlist?list=PLy", root);
+    expect(r).toEqual({ ok: false, reason: expect.stringMatching(/^none of the listed videos had a transcript.*V1: private video.*left as/) });
+    expect(corpus()).toEqual(before);
+    expect(searchVideoRuns(root, "elephants")[0]).toMatchObject({ label: "V1" });
+    writeFileSync(join(root, "corpus.json"), "my own");
+    writeFileSync(join(root, "CORPUS.md"), "my own");
+    expect((await fetchVideoCorpus(LIST.replace("PLx", "PLy"), root)).ok).toBe(false);
+    expect(corpus()).toEqual(["my own", "my own"]);
+  });
+
   it("counts the videos it could not read, until one is read by itself again", async () => {
     listed = [ZOO, TED];
     expect((await fetchVideoCorpus(LIST, root)).ok).toBe(true);

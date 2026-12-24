@@ -1,10 +1,11 @@
+import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ensureDir, isNoWrite, writeArtifact } from "../no-write.js";
 import { mapLimit } from "../pool.js";
 import { redactUrls } from "../redact.js";
 import { videoDeps, type VideoDeps, type VideoLadderOptions } from "./ladder.js";
 import { formatStamp } from "./markdown.js";
-import { readRun, runOfPage } from "./run.js";
+import { corpusLabels, readRun, runOfPage } from "./run.js";
 import { knownVideo, youtubeListKind, youtubeVideoId } from "./url.js";
 import { classifyYtdlpError, runYtdlp, siteOfUrl, str } from "./ytdlp.js";
 
@@ -118,7 +119,11 @@ export type CorpusResult =
       /** How many of the listed videos could not be read; each says why. */
       unread?: number;
     }
-  /** When no listed video could be read, the corpus is written all the same, and named here with its rows. */
+  /**
+   * When no listed video could be read, the corpus is written all the same, and
+   * named here with its rows; unless files there name none of these videos (the
+   * corpus of another list), which stay, and the reason then says it all.
+   */
   | { ok: false; reason: string; dir?: string; corpus?: string; videos?: CorpusVideo[]; title?: string };
 
 /** CORPUS.md: the V1…Vn table an answer cites from. */
@@ -154,7 +159,8 @@ export function corpusMarkdown(c: VideoCorpus, root: string): string {
  * run (an existing one reused), then CORPUS.md and corpus.json naming them
  * V1…Vn in listing order. A video that cannot be read keeps its label, with
  * the reason, so the numbering never shifts under an answer; when that is all
- * of them the result is not `ok`.
+ * of them the result is not `ok`, and it takes the place of no other list's
+ * corpus.
  */
 export async function fetchVideoCorpus(
   url: string,
@@ -187,6 +193,17 @@ export async function fetchVideoCorpus(
       ? { ...base, ...(r.meta.duration !== undefined ? { duration: r.meta.duration } : {}), via: r.meta.via, dir: r.dir, reused: r.reused }
       : { ...base, reason: r.reason };
   });
+  const unread = videos.filter((v) => !v.dir).length;
+  const nothingRead = "none of the listed videos had a transcript";
+  if (unread === videos.length && ["corpus.json", "CORPUS.md"].some((f) => existsSync(join(root, f)))) {
+    // A corpus that names one of them has to say it is unread now (see unreadInCorpus).
+    const there = corpusLabels(root);
+    if (!videos.some((v) => there.has(v.id)))
+      return {
+        ok: false,
+        reason: `${nothingRead} (${videos.map((v) => `${v.label}: ${v.reason}`).join("; ")}) — the corpus already in ${root} names none of them, and is left as it was`,
+      };
+  }
   const corpus: VideoCorpus = { source: redactUrls(url), ...(listed.title ? { title: listed.title } : {}), createdAt: new Date().toISOString(), videos };
   let path: string;
   try {
@@ -197,7 +214,6 @@ export async function fetchVideoCorpus(
     return { ok: false, reason: `cannot write the corpus in ${root}: ${(e as Error).message}` };
   }
   const written = { dir: root, corpus: path, videos, ...(listed.title ? { title: listed.title } : {}) };
-  const unread = videos.filter((v) => !v.dir).length;
-  if (unread === videos.length) return { ok: false, reason: "none of the listed videos had a transcript", ...written };
+  if (unread === videos.length) return { ok: false, reason: nothingRead, ...written };
   return { ok: true, ...written, unread };
 }

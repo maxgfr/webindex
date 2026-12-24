@@ -343,9 +343,9 @@ export function listVideoRuns(dir: string): { dir: string; meta: VideoRunMeta; s
 
 /** A corpus directory's V# labels (from its corpus.json), keyed by video id; empty for any other directory. */
 export function corpusLabels(dir: string): Map<string, string> {
-  const c = readJson<{ videos?: { label?: unknown; id?: unknown }[] }>(join(dir, "corpus.json"));
+  const c = readJson<{ videos?: ({ label?: unknown; id?: unknown } | null)[] }>(join(dir, "corpus.json"));
   const out = new Map<string, string>();
-  for (const v of c?.videos ?? []) if (typeof v.id === "string" && typeof v.label === "string") out.set(v.id, v.label);
+  for (const v of Array.isArray(c?.videos) ? c.videos : []) if (typeof v?.id === "string" && typeof v.label === "string") out.set(v.id, v.label);
   return out;
 }
 
