@@ -1,3 +1,4 @@
+import { markdownToText } from "../src/markdown-text.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { envName } from "../src/brand.js";
 import {
@@ -438,6 +439,18 @@ describe("decodeEntities", () => {
   it("drops soft hyphens and invisible joiners, which split words for anything searching the text", () => {
     expect(decodeEntities("Einwilligungs&shy;banner Daten&#173;schutz&#xAD;konferenz")).toBe("Einwilligungsbanner Datenschutzkonferenz");
     expect(decodeEntities("a&zwnj;b&zwj;c&lrm;d&rlm;e")).toBe("abcde");
+  });
+
+  it("reads the references a browser reads without their semicolon", () => {
+    expect(decodeEntities("sendmail 2&gt&1, version &lt 2.10, AT&amp T, &copy 2020, 10&nbsp.")).toBe("sendmail 2>&1, version < 2.10, AT& T, © 2020, 10 .");
+    expect(decodeEntities("don&#39t &#8212 &#x2014 &#x2014;")).toBe("don't — — —");
+    // Never inside a query string, nor for a name HTML never allowed that way.
+    expect(decodeEntities("/s?a=1&copy=2&lt=3&region=4&notes=5 &hellip a&alpha b &apos")).toBe("/s?a=1&copy=2&lt=3&region=4&notes=5 &hellip a&alpha b &apos");
+    expect(decodeEntities("&amp;lt 5 &amplt;")).toBe("&lt 5 &amplt;");
+  });
+
+  it("leaves them as text in Markdown, where the semicolon is not optional", () => {
+    expect(markdownToText("a &lt b &lt; c &#39d")).toBe("a &lt b < c &#39d");
   });
 
   it("is still single-pass and still case-sensitive", () => {

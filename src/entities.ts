@@ -56,12 +56,18 @@ const NO_BREAK_SPACE = 0xa0;
 const charFor = (cp: number): string => (INVISIBLE.has(cp) ? "" : cp === NO_BREAK_SPACE ? " " : String.fromCodePoint(cp));
 
 const ENTITY_BY_NAME = new Map<string, string>();
+// The names HTML reads without their semicolon: markup's own and Latin-1's.
+const BARE_NAMES = new Set<string>();
 {
   const parts = NAMED.trim().split(/\s+/);
-  for (let i = 0; i < parts.length; i += 2) ENTITY_BY_NAME.set(parts[i]!, charFor(Number.parseInt(parts[i + 1]!, 16)));
+  for (let i = 0; i < parts.length; i += 2) {
+    const cp = Number.parseInt(parts[i + 1]!, 16);
+    ENTITY_BY_NAME.set(parts[i]!, charFor(cp));
+    if (cp <= 0xff && parts[i] !== "apos") BARE_NAMES.add(parts[i]!);
+  }
 }
 
-const ENTITY_RE = /&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]*);/g;
+const ENTITY_RE = /&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]*)(;?)/g;
 
 /**
  * The character a numeric reference stands for, by the HTML spec's rules
@@ -94,10 +100,26 @@ function numericChar(n: number): string {
  * Names are matched case-SENSITIVELY, because case is meaningful here: `&dagger;`
  * is † and `&Dagger;` is ‡. An unknown name is left exactly as written rather
  * than guessed at or blanked. An invisible character goes, reference or not.
+ *
+ * The semicolon is optional where a browser does without it: after a number, and
+ * after the names of HTML 2 ("2&gt&1", "&lt 2.10") that no letter, digit or "="
+ * follows.
  */
 export function decodeEntities(s: string): string {
-  return s.replace(INVISIBLE_LITERAL, "").replace(ENTITY_RE, (m, ref: string) => {
-    if (ref[0] !== "#") return ENTITY_BY_NAME.get(ref) ?? m;
-    return numericChar(ref[1] === "x" || ref[1] === "X" ? Number.parseInt(ref.slice(2), 16) : Number(ref.slice(1)));
+  return decode(s, true);
+}
+
+/** The references of Markdown text, where one without its semicolon is not one. */
+export function decodeMarkdownEntities(s: string): string {
+  return decode(s, false);
+}
+
+function decode(s: string, bare: boolean): string {
+  return s.replace(INVISIBLE_LITERAL, "").replace(ENTITY_RE, (m, ref: string, semicolon: string, at: number, all: string) => {
+    if (!semicolon && !bare) return m;
+    if (ref[0] === "#") return numericChar(ref[1] === "x" || ref[1] === "X" ? Number.parseInt(ref.slice(2), 16) : Number(ref.slice(1)));
+    // `&copy=1` in a URL is a parameter, as a browser reads an attribute.
+    if (!semicolon && (!BARE_NAMES.has(ref) || all[at + m.length] === "=")) return m;
+    return ENTITY_BY_NAME.get(ref) ?? m;
   });
 }

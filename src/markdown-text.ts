@@ -21,7 +21,7 @@
 // backtick run it is closing, and the regexes that remain are anchored and
 // have no nested quantifiers.
 
-import { decodeEntities } from "./entities.js";
+import { decodeMarkdownEntities } from "./entities.js";
 
 // ── Inline scanning ─────────────────────────────────────────────────────────
 
@@ -205,7 +205,7 @@ const LITERALS = /\uE000(\d+)\uE001/g;
 export function inlineText(s: string): string {
   const literals: string[] = [];
   const flat = scanInline(s, literals).replace(STAR_EMPHASIS, "").replace(UNDERSCORE_EMPHASIS, "").replace(STRIKE, "");
-  return decodeEntities(flat)
+  return decodeMarkdownEntities(flat)
     .replace(LITERALS, (_, i: string) => literals[Number(i)] ?? "")
     .replace(/[ \t\u00a0]+/g, " ")
     .trim();
