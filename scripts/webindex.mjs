@@ -14184,11 +14184,13 @@ function contentStart(clean3, main2, stats) {
   const notice = [...before.matchAll(LOOSE_TAG_RE)].find((m) => NOTICE.test(m[0]) && !inside(closed, m.index));
   const ids = new Set([...clean3.matchAll(OPENS)].map((m) => m[1]));
   const opened = ids.size ? regions(/\sid\s*=/gi, (open2) => ids.has(htmlAttributes(open2).get("id"))) : [];
-  const sentence = [...before.matchAll(TEXT_BLOCK)].find((m) => {
+  const said = (block, enough) => [...before.matchAll(block)].find((m) => {
     const { len, link } = stats(main2.start + m.index, main2.start + m.index + m[0].length);
-    return link * 2 < len && SENTENCE_END2.test(m[2].replace(LOOSE_TAG_RE, "").trim()) && !inside(closed, m.index) && !inside(opened, m.index);
+    if (link * 2 >= len || inside(closed, m.index) || inside(opened, m.index)) return false;
+    return len >= enough || SENTENCE_END2.test(decodeEntities(m[1].replace(LOOSE_TAG_RE, "")).trim());
   });
-  return Math.min(article.from, ...[notice, sentence].flatMap((m) => m ? [main2.start + m.index] : []));
+  const kept = [notice, said(TEXT_DIV, Number.POSITIVE_INFINITY), said(TEXT_P, PARAGRAPH)];
+  return Math.min(article.from, ...kept.flatMap((m) => m ? [main2.start + m.index] : []));
 }
 function mainContent(html) {
   const rendered = dropElements(html, ["script", "style", "template", "svg"]);
@@ -14642,7 +14644,7 @@ function metaDescriptionOf(html) {
   }
   return og;
 }
-var DEFAULT_BROWSER_UA, WIKIMEDIA_HOST, RETRY_STATUS, defaultTimeoutMs2, mimeOf, namesDocument, CREDENTIAL_HEADERS, carriesCredential, notOffline, INLINE_FORMAT, INLINE_FORMAT_TAG, NUL2, PRE_SLOT, PRE_SLOT_INLINE, HEADING_OPEN, HEADING_BOUNDARY, PERMALINK, visibleLength, ROLE_MAIN, ROLE_MAIN_ANY, CONTENT_WORDS, CHROME_WORDS, CLOSES_P, isLinkList, MIN_PROSE, SIDE_TAGS, SIDE_WORDS, NOTICE, CLOSED, OPENS, TEXT_BLOCK, SENTENCE_END2, PDF_URL_RE, PDF_ROUTE_RE, NON_PDF_TAIL_RE, PDF_FETCH_OPTS, DOC_FETCH_OPTS, PURE_VIDEO_HOSTS, HTML_TYPE_RE, NON_TEXT_TYPE_RE, CONSENT_PATTERNS, CONSENT_ACTIONS, BANNER_VOICE, BUTTON_LABEL, BUTTON_LENGTH, NOTICE_LENGTH, MD_FENCE, MD_LINE_START, MD_DESTINATION, MD_MARKUP;
+var DEFAULT_BROWSER_UA, WIKIMEDIA_HOST, RETRY_STATUS, defaultTimeoutMs2, mimeOf, namesDocument, CREDENTIAL_HEADERS, carriesCredential, notOffline, INLINE_FORMAT, INLINE_FORMAT_TAG, NUL2, PRE_SLOT, PRE_SLOT_INLINE, HEADING_OPEN, HEADING_BOUNDARY, PERMALINK, visibleLength, ROLE_MAIN, ROLE_MAIN_ANY, CONTENT_WORDS, CHROME_WORDS, CLOSES_P, isLinkList, MIN_PROSE, SIDE_TAGS, SIDE_WORDS, NOTICE, CLOSED, OPENS, TEXT_DIV, TEXT_P, SENTENCE_END2, PARAGRAPH, PDF_URL_RE, PDF_ROUTE_RE, NON_PDF_TAIL_RE, PDF_FETCH_OPTS, DOC_FETCH_OPTS, PURE_VIDEO_HOSTS, HTML_TYPE_RE, NON_TEXT_TYPE_RE, CONSENT_PATTERNS, CONSENT_ACTIONS, BANNER_VOICE, BUTTON_LABEL, BUTTON_LENGTH, NOTICE_LENGTH, MD_FENCE, MD_LINE_START, MD_DESTINATION, MD_MARKUP;
 var init_fetch = __esm({
   "src/fetch.ts"() {
     "use strict";
@@ -14756,8 +14758,10 @@ ${NUL2}${i}${NUL2}
     NOTICE = /\srole\s*=\s*["']?(?:alert|note)(?=["'\s/>])|\sclass\s*=\s*["'][^"']*\b(?:alert|notice|admonition|callout)\b/i;
     CLOSED = /\saria-hidden\s*=\s*["']?true(?=["'\s/>])/i;
     OPENS = /\s(?:aria-controls|data-(?:bs-)?target|popovertarget|commandfor)\s*=\s*["']?#?([\w:.-]+)/gi;
-    TEXT_BLOCK = /<(p|div)(?=[\s>])[^<>]*>([^<]*(?:<(?!\/?(?:p|div|ul|ol|table|form|section)(?=[\s/>]))[^<]*)*)<\/\1\s*>/gi;
+    TEXT_DIV = /<div(?=[\s>])[^<>]*>([^<]*(?:<(?!\/?(?:p|div|ul|ol|table|form|section)(?=[\s/>]))[^<]*)*)<\/div\s*>/gi;
+    TEXT_P = new RegExp(`<p(?=[\\s>])[^<>]*>([^<]*(?:<(?!/?(?:p|li|dt|dd|td|th|${[...CLOSES_P].join("|")})(?=[\\s/>]))[^<]*)*)`, "gi");
     SENTENCE_END2 = /[.!?\u2026\u3002][)"'\u00BB\u201D\u2019]*$/;
+    PARAGRAPH = 40;
     PDF_URL_RE = /\.pdf($|[?#])/i;
     PDF_ROUTE_RE = /\/pdf\/[^/?#]+($|[?#])/i;
     NON_PDF_TAIL_RE = /\.(html?|php|aspx?|jsp|json|xml|txt|md|csv)($|[?#])/i;
