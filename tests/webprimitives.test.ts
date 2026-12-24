@@ -307,6 +307,14 @@ Sitemap: https://ex.test/sitemap.xml
     for (const path of ["/ab", "/cXd", "/e"]) expect(isAllowed(r, `https://ex.test${path}`), path).toBe(true);
   });
 
+  it("keeps the rules it will read, not one copy per agent named", () => {
+    // 3,000 agents over 3,000 rules, in 88 KB, were nine million objects.
+    const file = `${"User-agent: a\nUser-agent: *\n".repeat(1500)}${"Disallow: /b\n".repeat(3000)}`;
+    expect(parseRobots(file, "webindex").rules).toHaveLength(3000);
+    expect(parseRobots(file, "a").rules).toHaveLength(3000);
+    expect(isAllowed(parseRobots(file, "c"), "https://ex.test/b")).toBe(false);
+  });
+
   it("treats an empty Disallow as permission, per the spec", () => {
     expect(isAllowed(parseRobots("User-agent: *\nDisallow:", "x"), "https://ex.test/anything")).toBe(true);
   });

@@ -95,8 +95,12 @@ export function parseRobots(body: string, userAgent: string): Robots {
       if (!inHeader) current = [];
       if (!naming) named = [];
       const token = value === "*" ? "*" : productToken(value);
-      if (token) current.push(token);
-      if (token) named.push(token);
+      // Only the groups that can be chosen are kept, and an agent once per group:
+      // a rule held for every agent named, 490 KB of file took gigabytes.
+      if (token === ua || token === "*") {
+        if (!current.includes(token)) current.push(token);
+        if (!named.includes(token)) named.push(token);
+      }
       inHeader = naming = true;
       for (const g of current) if (!groups.has(g)) groups.set(g, []);
       continue;
