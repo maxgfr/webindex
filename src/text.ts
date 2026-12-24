@@ -10,7 +10,7 @@
 
 import { brand } from "./brand.js";
 import { fnv1a64 } from "./url.js";
-import { type Fence, fenceAfter, MAX_IDENT } from "./shared.js";
+import { cutAround, type Fence, fenceAfter, MAX_IDENT } from "./shared.js";
 import { isQualified, qualifiedTerms, qualifiedWord } from "./qualified.js";
 
 export function escapeRegExp(s: string): string {
@@ -670,13 +670,18 @@ export function excerptWindows(
 
   const matchers = (Array.isArray(question) ? question : [question]).filter((q) => q.trim()).map((q) => buildMatcher(q));
 
-  const hits: { anchor: number; score: number }[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  const covers = (piece: string): number => {
     let score = 0;
     for (const m of matchers) {
-      const cov = m.matchLine(lines[i]!).size;
+      const cov = m.matchLine(piece).size;
       if (cov > score) score = cov;
     }
+    return score;
+  };
+
+  const hits: { anchor: number; score: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const score = covers(lines[i]!);
     if (score > 0) hits.push({ anchor: i, score });
   }
   hits.sort((a, b) => b.score - a.score || a.anchor - b.anchor);
@@ -687,13 +692,25 @@ export function excerptWindows(
   const take = hits.length ? hits : [{ anchor: 0, score: 0 }];
 
   const out: ExcerptWindow[] = [];
+  // The windows as asked for: a snippet cut short leaves no room for a second one beside it.
+  const taken: { from: number; to: number }[] = [];
   for (const h of take) {
     if (out.length >= perDoc) break;
-    const start = Math.max(0, h.anchor - before);
-    const end = Math.min(lines.length, h.anchor + after);
-    if (out.some((w) => start < w.end && end > w.start)) continue;
-    const snippet = lines.slice(start, end).join("\n").slice(0, maxChars);
+    const from = Math.max(0, h.anchor - before);
+    const to = Math.min(lines.length, h.anchor + after);
+    if (taken.some((w) => from < w.to && to > w.from)) continue;
+    // The lines above give way when they leave no room for the one that matched.
+    let start = from;
+    let size = lines.slice(from, h.anchor + 1).join("\n").length;
+    while (start < h.anchor && size > maxChars) size -= lines[start++]!.length + 1;
+    const cut = start === h.anchor ? cutAround(lines[start]!, maxChars, covers) : 0;
+    const snippet = lines
+      .slice(start, to)
+      .join("\n")
+      .slice(cut, cut + maxChars);
     if (!snippet.trim()) continue;
+    taken.push({ from, to });
+    const end = start + snippet.split("\n").length;
     const heading = nearestHeading(lines, h.anchor);
     out.push({ start, end, anchor: h.anchor, score: h.score, ...(heading ? { heading } : {}), snippet });
   }

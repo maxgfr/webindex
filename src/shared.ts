@@ -56,3 +56,25 @@ export function fenceAfter(line: string, open: Fence | undefined): Fence | undef
   // An info string holding a backtick means the line is inline code, not a fence.
   return run[0] === "`" && m[2]!.includes("`") ? undefined : { ch: run[0]!, len: run.length };
 }
+
+/**
+ * Where to start a cut of `text` to `max` characters so that it holds what the
+ * text was chosen for: 0 when the text fits, or when its first `max` characters
+ * cover as much as any others. `covers` says how much of the question a piece holds.
+ */
+export function cutAround(text: string, max: number, covers: (piece: string) => number): number {
+  if (text.length <= max) return 0;
+  const step = Math.max(1, Math.floor(max / 2));
+  let at = 0;
+  let best = covers(text.slice(0, max));
+  for (let i = step; i < text.length; i += step) {
+    const n = covers(text.slice(i, i + max));
+    if (n > best) {
+      best = n;
+      at = i;
+    }
+  }
+  // From the start of a word, when one is near.
+  const space = at ? text.slice(at, at + 40).search(/\s/) : -1;
+  return space < 0 || covers(text.slice(at + space + 1, at + space + 1 + max)) < best ? at : at + space + 1;
+}

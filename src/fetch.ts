@@ -55,7 +55,7 @@ import { challengePage, looksLikeJunkExtraction, readFellShort } from "./junk.js
 import { challengeUrlVendor } from "./challenge-url.js";
 import { challengeUrl, usefulChars } from "./walls.js";
 import { paidNote, type ReadObstacle, readObstacle, signInNote, signInPage, unknownDoi } from "./obstacle.js";
-import { DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
+import { cutAround, DEFAULT_MAX_RESPONSE_BYTES, REDIRECT_STATUS } from "./shared.js";
 import { redactUrls } from "./redact.js";
 import { declaresPaidContent } from "./structured.js";
 import { trimBlankLines } from "./trim.js";
@@ -2487,8 +2487,11 @@ export function focusedSnippet(text: string, question: string, opts: { maxChars?
   const seen = new Set<string>();
   const chosen = sentences.slice(start, end + 1).filter((s) => !seen.has(s.text) && seen.add(s.text));
   const heading = nearestHeading(lines, chosen[0]!.line);
-  let out = chosen.map((s) => s.text).join(" ");
-  if (heading && !out.startsWith(heading)) out = `${heading} — ${out}`;
+  const passage = chosen.map((s) => s.text).join(" ");
+  const lead = heading && !passage.startsWith(heading) ? `${heading} — ` : "";
+  // A sentence longer than the snippet is cut around what it matches.
+  const from = cutAround(chosen[0]!.text, Math.max(1, maxChars - lead.length), (piece) => matcher.matchLine(piece).size);
+  const out = lead + passage.slice(from);
   return out.slice(0, maxChars).trim();
 }
 

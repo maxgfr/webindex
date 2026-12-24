@@ -6,7 +6,7 @@ import { type Brand, configure, envName } from "../src/brand.js";
 import { cacheClean, cachePath, cacheStats, cachedFetchAndExtract, resetCacheMode, setCacheMode } from "../src/cache.js";
 import { resetHaveCache, sh } from "../src/exec.js";
 import { apiBase, canonicalRepoRef, resetCanonicalRepoCache } from "../src/forge.js";
-import { decodeEntities, fetchAndExtract, htmlToText, httpGet } from "../src/fetch.js";
+import { decodeEntities, fetchAndExtract, focusedSnippet, htmlToText, httpGet } from "../src/fetch.js";
 import { repoCacheRoot, resolveRepo, sameCommit } from "../src/repo.js";
 import { excerptWindows } from "../src/text.js";
 import { installFetchMock } from "./fetchmock.js";
@@ -507,6 +507,27 @@ describe("excerptWindows", () => {
     // show, and the zero is what tells it this is boilerplate.
     expect(w!.score).toBe(0);
     expect(w!.start).toBe(0);
+  });
+
+  it("holds the line it was chosen for, however long the lines before it are", () => {
+    const long = "Filler prose about nothing at all. ".repeat(26);
+    const [w] = excerptWindows([long, long, long, "The zebra answer is 42.", "After."].join("\n"), "zebra answer", { perDoc: 1 });
+    expect(w!.snippet).toContain("The zebra answer is 42.");
+    expect(w!).toMatchObject({ anchor: 3, start: 2, end: 5 });
+  });
+
+  it("cuts a line longer than the snippet around what it matches", () => {
+    const line = `${"filler word ".repeat(300)}the zebra answer is 42 ${"tail word ".repeat(300)}`;
+    const [w] = excerptWindows(`# Title\n${line}\nlast`, "zebra answer", { perDoc: 1 });
+    expect(w!.snippet).toContain("the zebra answer is 42");
+    expect(w!.snippet.length).toBeLessThanOrEqual(1500);
+    expect(w!).toMatchObject({ anchor: 1, start: 1, end: 2, heading: "Title" });
+    expect(focusedSnippet(line, "zebra answer")).toContain("the zebra answer is 42");
+  });
+
+  it("says which lines the snippet holds when it is cut short", () => {
+    const [w] = excerptWindows(Array.from({ length: 12 }, (_, i) => `line ${i} ${"x".repeat(200)}`).join("\n"), "line 0", { maxChars: 650 });
+    expect(w!).toMatchObject({ start: 0, end: 4 });
   });
 
   it("treats an empty question as no question rather than throwing", () => {
