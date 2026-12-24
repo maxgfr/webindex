@@ -10,7 +10,7 @@
 
 import { brand } from "./brand.js";
 import { fnv1a64 } from "./url.js";
-import { MAX_IDENT } from "./shared.js";
+import { type Fence, fenceAfter, MAX_IDENT } from "./shared.js";
 import { isQualified, qualifiedTerms, qualifiedWord } from "./qualified.js";
 
 export function escapeRegExp(s: string): string {
@@ -584,14 +584,12 @@ export function matcherFromTokens(tokens: string[], max = 8): KeywordMatcher {
  */
 export function nearestHeading(lines: string[], anchor: number): string | undefined {
   let heading: string | undefined;
-  let inFence = false;
+  let fence: Fence | undefined;
   for (let i = 0; i <= anchor && i < lines.length; i++) {
     const line = lines[i]!;
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
+    const before = fence;
+    fence = fenceAfter(line, fence);
+    if (before || fence) continue;
     const title = atxTitle(line);
     if (title) heading = title;
   }

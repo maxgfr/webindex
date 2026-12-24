@@ -320,6 +320,12 @@ describe("buildMatcher", () => {
 });
 
 describe("nearestHeading", () => {
+  it("closes a fence only on its own kind, so a comment in code is not a heading", () => {
+    expect(nearestHeading(["# Install", "```sh", "~~~", "# not a heading", "echo", "```", "answer"], 4)).toBe("Install");
+    expect(nearestHeading(["# Install", "````md", "```", "# sample", "```", "````", "answer"], 6)).toBe("Install");
+    expect(nearestHeading(["# A", "```", "~~~", "```", "# B", "answer"], 5)).toBe("B");
+  });
+
   it("reads a closing run of '#' only after a space, and a '\\#' as the hash it escapes", () => {
     // htmlToMarkdown writes "Issue #" as "## Issue \#": the label read "Issue \".
     expect(nearestHeading(["## Issue \\#", "x"], 1)).toBe("Issue #");
