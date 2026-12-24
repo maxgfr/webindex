@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.43.3](https://github.com/maxgfr/webindex/compare/v1.43.2...v1.43.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **fetch:** keep the paragraph that stands before a page's article ([6333449](https://github.com/maxgfr/webindex/commit/633344985cea8b4e11b137cead2c6adcf9e5221d))
+* **video:** drop the frames of a video its file no longer holds ([53f6e4a](https://github.com/maxgfr/webindex/commit/53f6e4a4e6852fffd38407e1729687b78f07c7d1))
+* **video:** keep the corpus of another list when no video could be read ([1876783](https://github.com/maxgfr/webindex/commit/187678389a6c7ef0b457fde0cd4aa32166e3a7c9))
+* **video:** write no corpus for a list that was cancelled ([b6164df](https://github.com/maxgfr/webindex/commit/b6164dff80993b2923a2a59ae3ad04b33f74f99e))
+
 ## [1.43.2](https://github.com/maxgfr/webindex/compare/v1.43.1...v1.43.2) (2026-12-24)
 
 
