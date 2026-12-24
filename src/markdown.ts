@@ -305,9 +305,12 @@ class Writer {
     const decoded = decodeEntities(raw.includes("<") ? raw.replace(LOOSE_TAG_RE, " ") : raw).replace(HTML_SPACE, " ");
     if (!decoded) return;
     const core = decoded.trim();
-    if (decoded[0] === " ") this.space();
-    if (core) this.push(this.inCode() ? core : escapeText(core, { before: this.joinsBefore(decoded[0] !== " "), after: decoded[decoded.length - 1] !== " " }));
-    if (core && decoded[decoded.length - 1] === " ") this.space();
+    // Whatever trim takes off an end is a space there, a no-break one included.
+    const lead = !decoded.startsWith(core);
+    const trail = !decoded.endsWith(core);
+    if (lead || !core) this.space();
+    if (core) this.push(this.inCode() ? core : escapeText(core, { before: this.joinsBefore(!lead), after: !trail }));
+    if (core && trail) this.space();
   }
 
   space(): void {

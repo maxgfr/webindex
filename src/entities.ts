@@ -42,16 +42,17 @@ const NAMED = `
 // joiners and direction marks split words the same way.
 const INVISIBLE = new Set([0xad, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0xfeff]);
 
-const charFor = (cp: number): string => (INVISIBLE.has(cp) ? "" : String.fromCodePoint(cp));
+// A non-breaking space reads as a space, by name or by number: text is compared,
+// split and collapsed downstream, and U+00A0 would have every one of those treat
+// "10&nbsp;km" as one token.
+const NO_BREAK_SPACE = 0xa0;
+
+const charFor = (cp: number): string => (INVISIBLE.has(cp) ? "" : cp === NO_BREAK_SPACE ? " " : String.fromCodePoint(cp));
 
 const ENTITY_BY_NAME = new Map<string, string>();
 {
   const parts = NAMED.trim().split(/\s+/);
   for (let i = 0; i < parts.length; i += 2) ENTITY_BY_NAME.set(parts[i]!, charFor(Number.parseInt(parts[i + 1]!, 16)));
-  // A non-breaking space reads as a space: text is compared, split and
-  // collapsed downstream, and U+00A0 would have every one of those treat
-  // "10&nbsp;km" as one token.
-  ENTITY_BY_NAME.set("nbsp", " ");
 }
 
 const ENTITY_RE = /&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]*);/g;

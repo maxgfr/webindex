@@ -433,3 +433,12 @@ describe("htmlToMarkdown: a head with no </head>", () => {
     expect(performance.now() - started).toBeLessThan(10_000);
   });
 });
+
+describe("htmlToMarkdown: no-break spaces", () => {
+  it("keeps the words on both sides of a tag apart, however the space is written", () => {
+    for (const nbsp of ["&#160;", "&#xA0;", "&nbsp;", "\u00a0"]) {
+      expect(md(`<h2>36.5.2.${nbsp}<a href="/sql">SQL</a></h2>`, "https://d.test/")).toBe("## 36.5.2. [SQL](https://d.test/sql)");
+      expect(md(`<p>10${nbsp}<b>km</b>${nbsp}away</p>`)).toBe("10 **km** away");
+    }
+  });
+});
