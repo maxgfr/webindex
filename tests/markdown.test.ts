@@ -97,6 +97,27 @@ describe("htmlToMarkdown: inline", () => {
     expect(md("<p><strong>Note:</strong> This, <em>(x)</em>.</p>")).toBe("**Note:** This, *(x)*.");
   });
 
+  it("writes emphases that touch so that no marker reads as an asterisk", () => {
+    // Two of a kind are one: "****" is no marker.
+    expect(md("<p><b>bash</b><b>-c</b> <i>a</i><i>b</i></p>")).toBe("**bash-c** *ab*");
+    // As the manual pages of bash, CUPS and gettext set a synopsis.
+    expect(md("<p><b>bash [-+]O [</b><i>opt</i><b>]</b></p>")).toBe("**bash [-+]O** [opt]".replace(/[[\]]/g, "\\$&"));
+    expect(md('<p><b>FILE "</b><i>filename</i><b>"</b></p>')).toBe('**FILE** "filename"');
+    expect(md("<p><b>int f(const char *</b> <i>id</i><b>);</b></p>")).toBe("**int f(const char \\*** id);");
+    expect(md("<p><i>a</i><b>b</b>, <b>x <i>y)</i></b>z</p>")).toBe("*a***b**, **x *y***)z");
+    // Written as its text where no marker can stand: against a link, say.
+    expect(md('<p>x<b>!</b><a href="/u">l</a> y<b><a href="/u">l</a></b>z</p>')).toBe("x\\![l](/u) y[l](/u)z");
+    expect(md("<p>a &#xFDD0;b</p>")).toBe("a b");
+  });
+
+  it("stays linear on emphases that touch", () => {
+    const started = performance.now();
+    md(`<p>${"<b>(</b><i>a)</i>".repeat(100_000)}</p>`);
+    md(`<p>${"a<b><i>(((</i></b>".repeat(60_000)}b</p>`);
+    md(`<p>a<b>${"(".repeat(400_000)}</b>b</p>`);
+    expect(performance.now() - started).toBeLessThan(10_000);
+  });
+
   it("adds no markers for an emphasis nested in its own kind", () => {
     expect(md("<p><b>bold <strong>still</strong> bold</b></p>")).toBe("**bold still bold**");
   });

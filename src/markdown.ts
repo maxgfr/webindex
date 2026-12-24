@@ -298,14 +298,14 @@ class Writer {
   private needBlank = false;
   /** The list closed last: its container's depth, its kind, and how many lines were written by then. */
   private closedList?: { depth: number; ordered: boolean; alt: boolean; lines: number };
-  /** An emphasis just written that ends in punctuation, whose closing marker a letter pushed next would spoil. */
   /** The code span just written, which one that touches it joins: two fences side by side are neither's. */
   private code?: { at: number; core: string };
-  private flanked?: { at: number; marker: string; core: string; start: boolean };
 
   text(raw: string): void {
     // A tag whose quotes never balance is not text; htmlToText drops it too.
-    const decoded = decodeEntities(raw.includes("<") ? raw.replace(LOOSE_TAG_RE, " ") : raw).replace(HTML_SPACE, " ");
+    const decoded = decodeEntities(raw.includes("<") ? raw.replace(LOOSE_TAG_RE, " ") : raw)
+      .replace(HTML_SPACE, " ")
+      .replace(MARKS_G, "");
     if (!decoded) return;
     const core = decoded.trim();
     // Whatever trim takes off an end is a space there, a no-break one included.
@@ -476,9 +476,8 @@ class Writer {
   flush(): void {
     const open = this.frames.map((f) => ({ ...f }));
     while (this.frames.length) this.wrap(this.frames.pop()!);
-    const text = this.parts.join("");
+    const text = writeEmphasis(this.parts.join(""));
     this.parts = [];
-    this.flanked = undefined;
     this.code = undefined;
     this.pendingSpace = false;
     this.frames = open.map((f) => ({ ...f, start: 0 }));
@@ -524,11 +523,6 @@ class Writer {
   }
 
   private push(markdown: string): void {
-    const f = this.flanked;
-    this.flanked = undefined;
-    if (f && !this.pendingSpace && f.at === this.parts.length - 1 && FLANK_WORD.test(markdown[0] ?? "")) {
-      this.parts[f.at] = flank(f.marker, f.core, f.start, true);
-    }
     if (this.pendingSpace) this.parts.push(" ");
     this.pendingSpace = false;
     this.parts.push(markdown);
@@ -555,7 +549,6 @@ class Writer {
     if (f.inert) return;
     const trailing = this.pendingSpace;
     this.pendingSpace = false;
-    if (this.flanked && this.flanked.at >= f.start) this.flanked = undefined;
     const content = this.parts.splice(f.start).join("");
     let core = content.trim();
     const lead = content.slice(0, content.length - content.trimStart().length);
@@ -571,20 +564,11 @@ class Writer {
         }
         this.code = { at: this.parts.length + Number(this.pendingSpace), core };
       } else if (this.code && this.code.at >= f.start) this.code = undefined;
-      let markdown = wrapInline(f, core, this.heading > 0);
+      const markdown = wrapInline(f, core, this.heading > 0);
       // A "!" straight before a link's "[" would turn the link into an image.
       const last = this.parts.length - 1;
       if (f.kind === "a" && markdown && !this.pendingSpace && this.parts[last]?.endsWith("!")) this.parts[last] = `${this.parts[last]!.slice(0, -1)}\\!`;
-      // An emphasis's marker against punctuation inside and a letter outside is
-      // not a marker to CommonMark. The letter before is known now; the one
-      // after, only once it is pushed.
-      const marker = f.kind === "em" ? "*" : f.kind === "strong" ? "**" : "";
-      if (marker) {
-        const start = !this.pendingSpace && FLANK_WORD.test(this.parts[last]?.slice(-1) ?? "") && FLANK_PUNCT.test(core[0]!);
-        if (start) markdown = flank(marker, core, true, false);
-        this.push(markdown);
-        if (FLANK_PUNCT.test(core[core.length - 1]!)) this.flanked = { at: this.parts.length - 1, marker, core, start };
-      } else this.push(markdown);
+      this.push(markdown);
     }
     this.whitespace(trail);
     if (trailing) this.space();
@@ -624,35 +608,127 @@ class Writer {
   }
 }
 
-// CommonMark's flanking rules: a marker next to punctuation (or a symbol) on
-// its inner side needs a space or punctuation on its outer side.
-const FLANK_PUNCT = /[\p{P}\p{S}]/u;
-const FLANK_WORD = /[^\s\p{P}\p{S}]/u;
-// The markup an emphasis's text may hold — emphasis, code, a link's brackets
-// — and the escape: punctuation moved across the marker never splits one.
-const MARKUP_CHARS = "\\*`[]";
+// Where an emphasis opens and closes, until its paragraph is whole: whether a
+// marker can stand there depends on the characters on both sides of it, and on
+// the markers beside it. Four noncharacters, which no text may hold (see `text`).
+const MARKS = { em: ["\ufdd0", "\ufdd1"], strong: ["\ufdd2", "\ufdd3"] } as const;
+const MARK = /[\ufdd0-\ufdd3]/;
+const MARKS_G = /[\ufdd0-\ufdd3]/g;
+const PUNCT = /[\p{P}\p{S}]/u;
+/** A piece of written text: an escape, or one character. */
+const UNIT = /\\[!-/:-@[-`{-~]|[\s\S]/gu;
+
+interface Mark {
+  kind: "em" | "strong";
+  opens: boolean;
+  /** The mark at the emphasis's other end. */
+  other: Mark;
+  dropped?: boolean;
+}
 
 /**
- * Emphasis with the text punctuation (and space) at a spoiled edge moved
- * outside its markers: "**Note:**This" is no emphasis, "**Note**:This" is, and
- * so is "「**注意**」" where "**「注意」**" between two ideographs was not.
- * The move stops at markup or an escape; emphasis of nothing but punctuation
- * is left as its text.
+ * A paragraph's emphasis as `*` and `**`, each where CommonMark reads it as one.
+ *
+ * A marker next to punctuation on its inner side needs a space or punctuation on
+ * its outer side: "**Note:**This" is no emphasis, "**Note**:This" is, and so is
+ * "「**注意**」" where "**「注意」**" between two ideographs was not. The punctuation
+ * moves out, up to a link or a code span; an emphasis that cannot be written so
+ * is left as its text. Two of a kind that touch are one, as "****" is no marker.
  */
-function flank(marker: string, core: string, start: boolean, end: boolean): string {
-  // With a link inside, a parenthesis may be its destination's; an image's "!" goes with its "[".
-  const link = core.includes("](");
-  const movable = (i: number) => {
-    const c = core[i]!;
-    if (!(c === " " || FLANK_PUNCT.test(c)) || MARKUP_CHARS.includes(c) || core[i - 1] === "\\") return false;
-    return c === "(" || c === ")" ? !link : !(c === "!" && core[i + 1] === "[");
-  };
+function writeEmphasis(s: string): string {
+  if (!MARK.test(s)) return s;
+  // Text and marks by turns: texts[i] stands before runs[i].
+  const texts: string[] = [];
+  const runs: Mark[][] = [];
+  const open: Mark[] = [];
   let from = 0;
-  let to = core.length;
-  if (start) while (from < to && movable(from)) from++;
-  if (end) while (to > from && movable(to - 1)) to--;
-  if (from === to) return core;
-  return `${core.slice(0, from)}${marker}${core.slice(from, to)}${marker}${core.slice(to)}`;
+  for (const m of s.matchAll(MARKS_G)) {
+    if (m.index > from || !runs.length) {
+      texts.push(s.slice(from, m.index));
+      runs.push([]);
+    }
+    from = m.index + 1;
+    const run = runs[runs.length - 1]!;
+    const kind = m[0] <= MARKS.em[1] ? "em" : "strong";
+    if (m[0] === MARKS[kind][0]) {
+      const last = run[run.length - 1];
+      if (last && !last.opens && last.kind === kind) {
+        // `</b><b>`: one emphasis goes on.
+        run.pop();
+        open.push(last.other);
+        continue;
+      }
+      const mark = { kind, opens: true } as Mark;
+      open.push(mark);
+      run.push(mark);
+    } else {
+      const other = open.pop()!;
+      const mark: Mark = { kind, opens: false, other };
+      other.other = mark;
+      run.push(mark);
+    }
+  }
+  texts.push(s.slice(from));
+
+  for (const [i, run] of runs.entries()) place(run, texts, i);
+  let out = "";
+  for (const [i, text] of texts.entries()) {
+    const marks = (runs[i] ?? []).map((m) => (m.dropped ? "" : m.kind === "em" ? "*" : "**")).join("");
+    // With no marker left between them, a "!" would turn the link after it into an image.
+    const image = !marks && runs[i] && texts[i + 1]!.startsWith("[") && /(?:^|[^\\])!$/.test(text.slice(-2));
+    out += (image ? `${text.slice(0, -1)}\\!` : text) + marks;
+  }
+  return out;
+}
+
+/** Make the run of marks between texts[i] and texts[i + 1] one that CommonMark reads, moving text across it or dropping marks. */
+function place(run: Mark[], texts: string[], i: number): void {
+  const drop = (marks: Mark[]) => {
+    for (const m of marks) m.dropped = m.other.dropped = true;
+  };
+  const left = (opens: boolean) => run.filter((m) => !m.dropped && m.opens === opens);
+  // A run that both closes and opens reads as both only between two words, or two marks of punctuation.
+  if (left(false).length && left(true).length && (kindAt(texts[i]!, -1) !== kindAt(texts[i + 1]!, 1) || run.length > 2)) {
+    drop(run.filter((m) => m.kind === "em"));
+    if (left(false).length) drop(left(true));
+  }
+  const closes = left(false).length > 0;
+  if (closes === left(true).length > 0) return; // both, and fine; or nothing left
+  const inner = closes ? texts[i]! : texts[i + 1]!;
+  if (kindAt(inner, closes ? -1 : 1) !== "punct" || kindAt(closes ? texts[i + 1]! : texts[i]!, closes ? 1 : -1) !== "word") return;
+  const moved = movedOut(inner, closes);
+  if (moved === undefined) {
+    drop(left(!closes));
+    return;
+  }
+  if (closes) {
+    texts[i] = inner.slice(0, inner.length - moved);
+    texts[i + 1] = inner.slice(inner.length - moved) + texts[i + 1]!;
+  } else {
+    texts[i] += inner.slice(0, moved);
+    texts[i + 1] = inner.slice(moved);
+  }
+}
+
+/** What the text has at its end (-1) or its start (1): a word's character, punctuation, or a space (nothing is one). */
+function kindAt(text: string, side: 1 | -1): "word" | "punct" | "space" {
+  const c = side === 1 ? String.fromCodePoint(text.codePointAt(0) ?? 0x20) : (/[\s\S][\udc00-\udfff]?$/.exec(text.slice(-2))?.[0] ?? " ");
+  return /^\s/.test(c) ? "space" : PUNCT.test(c) ? "punct" : "word";
+}
+
+/** How much punctuation and space ends (or starts) `text` before a word; undefined when a link, a code span or nothing but that comes first. */
+function movedOut(text: string, atEnd: boolean): number | undefined {
+  const units = text.match(UNIT)!;
+  if (atEnd) units.reverse();
+  // With a link inside, a parenthesis may be its destination's; an image's "!" goes with its "[".
+  const link = text.includes("](") || text.includes("![");
+  let n = 0;
+  for (const u of units) {
+    if (u.length === 1 && ("`[]".includes(u) || (link && "()!".includes(u)))) return undefined;
+    if (!/^\s/.test(u) && !PUNCT.test(u)) return n;
+    n += u.length;
+  }
+  return undefined;
 }
 
 // A permalink's whole text: Sphinx's ¶, a docs theme's # or §, GitHub's icon.
@@ -661,9 +737,8 @@ const PERMALINK_TEXT = /^(?:¶|#|§|🔗)$/u;
 function wrapInline(f: Frame, core: string, inHeading: boolean): string {
   switch (f.kind) {
     case "em":
-      return `*${core}*`;
     case "strong":
-      return `**${core}**`;
+      return MARKS[f.kind][0] + core + MARKS[f.kind][1];
     case "code": {
       const code = core.replace(/\s+/g, " ");
       const ticks = "`".repeat(longestRun(code, "`") + 1);
@@ -672,7 +747,7 @@ function wrapInline(f: Frame, core: string, inHeading: boolean): string {
       return `${ticks}${pad}${code}${pad}${ticks}`;
     }
     default:
-      if (inHeading && PERMALINK_TEXT.test(core)) return "";
+      if (inHeading && PERMALINK_TEXT.test(core.replace(MARKS_G, ""))) return "";
       // A heading's link to its own anchor is a permalink as well: the title is its text.
       if (inHeading && f.self) return core;
       // Two breaks in a row would end the paragraph inside the brackets.
