@@ -183,12 +183,16 @@ interface Matcher {
 // plain data a caller may build, compare or serialise.
 const matchers = new WeakMap<RobotsRule, Matcher>();
 
+// `*` and `$` are syntax in a rule only, which writes the characters themselves
+// as %2A and %24. Whatever is left of them, in a URL or inside a rule, is spelled so.
+const escapeSpecials = (s: string): string => s.replace(/[*$]/g, (c) => (c === "*" ? "%2A" : "%24"));
+
 function matcherOf(rule: RobotsRule): Matcher {
   let m = matchers.get(rule);
   if (!m) {
     const pattern = normalisePath(rule.path);
     const anchored = pattern.endsWith("$");
-    m = { parts: (anchored ? pattern.slice(0, -1) : pattern).split("*"), anchored, length: pattern.length };
+    m = { parts: (anchored ? pattern.slice(0, -1) : pattern).split("*").map(escapeSpecials), anchored, length: pattern.length };
     matchers.set(rule, m);
   }
   return m;
@@ -232,7 +236,7 @@ export function isAllowed(robots: Robots, url: string): boolean {
   let path: string;
   try {
     const u = new URL(url);
-    path = normalisePath(u.pathname + u.search);
+    path = escapeSpecials(normalisePath(u.pathname + u.search));
   } catch {
     return true;
   }

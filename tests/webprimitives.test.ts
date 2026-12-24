@@ -301,6 +301,12 @@ Sitemap: https://ex.test/sitemap.xml
     expect(isAllowed(r, "https://ex.test/a/zzz/b")).toBe(false);
   });
 
+  it("matches an escaped * or $ against the character itself (RFC 9309 2.2.3)", () => {
+    const r = parseRobots("User-agent: *\nDisallow: /a%24b\nDisallow: /c%2Ad\nDisallow: /e$f", "x");
+    for (const path of ["/a$b", "/a%24b", "/c*d", "/c%2ad", "/e$f"]) expect(isAllowed(r, `https://ex.test${path}`), path).toBe(false);
+    for (const path of ["/ab", "/cXd", "/e"]) expect(isAllowed(r, `https://ex.test${path}`), path).toBe(true);
+  });
+
   it("treats an empty Disallow as permission, per the spec", () => {
     expect(isAllowed(parseRobots("User-agent: *\nDisallow:", "x"), "https://ex.test/anything")).toBe(true);
   });
