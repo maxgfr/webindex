@@ -39,10 +39,12 @@ const WIN_ANSI_C1 = [
   0x20ac, 0x2022, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x2022, 0x017d, 0x2022, 0x2022, 0x2018, 0x2019,
   0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x2022, 0x017e, 0x0178,
 ];
-const winAnsi = (c: string): string => {
-  const code = c.charCodeAt(0);
-  return code === 0x7f ? "•" : String.fromCharCode(WIN_ANSI_C1[code - 0x80]!);
-};
+const MAC_ROMAN_RE = /\/Encoding\s*\/MacRomanEncoding\b/;
+
+/** What the bytes of a string past ASCII stand for: one character per byte. */
+type Encoding = (bytes: string) => string;
+const winAnsi: Encoding = (bytes) => bytes.replace(/[\x7f-\x9f]/g, (c) => (c === "\x7f" ? "•" : String.fromCharCode(WIN_ANSI_C1[c.charCodeAt(0) - 0x80]!)));
+const macRoman: Encoding = (bytes) => (/[\x80-\xff]/.test(bytes) ? new TextDecoder("macintosh").decode(Buffer.from(bytes, "latin1")) : bytes);
 
 const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", "(": "(", ")": ")", "\\": "\\" };
 
@@ -68,19 +70,18 @@ function decodeHexString(tok: string): string {
   return out;
 }
 
-function decodeString(tok: string): string {
-  const bytes = tok[0] === "<" ? decodeHexString(tok) : decodePdfString(tok);
-  return bytes.replace(/[\x7f-\x9f]/g, winAnsi);
+function decodeString(tok: string, encoding: Encoding): string {
+  return encoding(tok[0] === "<" ? decodeHexString(tok) : decodePdfString(tok));
 }
 
 // A TJ array's elements: strings, and numbers — kerning adjustments, where a
 // large negative one is a word break.
 type ArrayItem = string | number;
 
-function decodeTJArray(items: ArrayItem[]): string {
+function decodeTJArray(items: ArrayItem[], encoding: Encoding): string {
   let out = "";
   for (const item of items) {
-    if (typeof item === "string") out += decodeString(item);
+    if (typeof item === "string") out += decodeString(item, encoding);
     else if (item <= -100) out += " ";
   }
   return out;
@@ -196,7 +197,7 @@ function inlineImageEnd(s: string, from: number): number {
 }
 
 // Pull visible text out of one decoded content stream.
-function extractTextOps(s: string): string {
+function extractTextOps(s: string, encoding: Encoding): string {
   const lexer = new Lexer(s);
   let out = "";
   // Operands accumulate until an operator consumes them. The previous reader
@@ -206,7 +207,7 @@ function extractTextOps(s: string): string {
   const take = (): string => {
     const last = operands[operands.length - 1];
     if (last === undefined) return "";
-    return typeof last === "string" ? decodeString(last) : decodeTJArray(last);
+    return typeof last === "string" ? decodeString(last, encoding) : decodeTJArray(last, encoding);
   };
 
   let i = 0;
@@ -399,11 +400,17 @@ function* contentStreams(buf: Buffer): Generator<string> {
 
 export function pdfToText(buf: Buffer): string {
   let out = "";
+  // Which font a string is shown in is not followed, so the file has one
+  // encoding: Mac Roman when that is the only one its fonts name, which is what
+  // "Save as PDF" writes on a Mac, and where é is what WinAnsi has as Ž.
+  // A font that only bases its own table on it may put anything anywhere.
+  const mac = !buf.includes("/WinAnsiEncoding") && buf.includes("/MacRomanEncoding") && MAC_ROMAN_RE.test(buf.toString("latin1"));
+  const encoding = mac ? macRoman : winAnsi;
   try {
     for (const stream of contentStreams(buf)) {
       // Only mine streams that actually contain text operators (skip fonts,
       // images, XObjects that happen to inflate).
-      if (/\b(Tj|TJ)\b/.test(stream) || /\)\s*'/.test(stream)) out += extractTextOps(stream) + "\n";
+      if (/\b(Tj|TJ)\b/.test(stream) || /\)\s*'/.test(stream)) out += extractTextOps(stream, encoding) + "\n";
     }
   } catch {
     /* best-effort: return whatever accumulated */

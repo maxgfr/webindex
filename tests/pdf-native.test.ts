@@ -249,6 +249,15 @@ describe("pdfToText on well-formed documents it used to misread", () => {
     expect(assessPdfText(text).ok).toBe(true);
   });
 
+  it("reads Mac Roman text as such when it is the only encoding the fonts name", () => {
+    // What "Save as PDF" writes on a Mac: "MATÉRIEL" came back as "MATƒRIEL".
+    const page = "stream\nBT (MAT\\203RIEL d\\216j\\210 re\\215u, <\\312\\325) Tj ET\nendstream";
+    const mac = "1 0 obj << /Type /Font /Subtype /TrueType /Encoding /MacRomanEncoding >> endobj\n";
+    const win = "2 0 obj << /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >> endobj\n";
+    expect(pdfToText(Buffer.from(`%PDF-1.4\n${mac}${page}`, "latin1"))).toBe("MATÉRIEL déjà reçu, <\u00a0’");
+    expect(pdfToText(Buffer.from(`%PDF-1.4\n${mac}${win}${page}`, "latin1"))).toContain("MATƒRIEL");
+  });
+
   it("keeps balanced parentheses inside a literal string", () => {
     expect(pdfToText(pdf("BT (The function f(x) returns a value) Tj ET"))).toBe("The function f(x) returns a value");
   });
