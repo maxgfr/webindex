@@ -531,6 +531,30 @@ describe("revalidating a stale entry instead of re-downloading it", () => {
     expect(sent).toEqual([undefined, '"a"', '"b"']);
   });
 
+  it("does not renew the text of an address the page no longer redirects to", async () => {
+    // /latest led to /v1 and leads to /v2 now, which is older than /v1's date and
+    // so "not modified" since: /v1's text was served, and restamped, for ever.
+    process.env[envName("CACHE_TTL_MS")] = "1000";
+    let latest = "https://docs.test/v1";
+    const spy = installFetchMock((_url, init) => {
+      const asked = ((init?.headers ?? {}) as Record<string, string>)["if-modified-since"];
+      if (asked && latest.endsWith("v2")) return { status: 304, body: "", url: latest };
+      return {
+        ...PAGE,
+        body: `<article><p>The text of ${latest}, at some length for a reader.</p></article>`,
+        url: latest,
+        headers: { "last-modified": "Tue, 01 Dec 2026 10:00:00 GMT" },
+      };
+    });
+    await cachedFetchAndExtract(URL, {}, true, 1000);
+    latest = "https://docs.test/v2";
+    const r = await cachedFetchAndExtract(URL, {}, true, 2001);
+    expect(r.text).toContain("https://docs.test/v2");
+    expect(r.finalUrl).toBe(latest);
+    expect((await cachedFetchAndExtract(URL, {}, true, 2002)).text).toContain("https://docs.test/v2");
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
   it("re-downloads normally when the origin sent no validators", async () => {
     process.env[envName("CACHE_TTL_MS")] = "1000";
     const spy = installFetchMock((_url, init) => {

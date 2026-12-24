@@ -13,7 +13,7 @@ import { isCheckSpeaking } from "./stand-in.js";
 import { canonicalizeUrl, domainOf, fnv1a64 } from "./url.js";
 import { isNoWrite, writeFileAtomic } from "./no-write.js";
 import { openPrivateTmpDir } from "./private-dir.js";
-import { readFrom, shownRead } from "./redact.js";
+import { readFrom, redactUrls, shownRead } from "./redact.js";
 import { brand, countFetch, env, envInt, envName, userTmpDir } from "./brand.js";
 import { type BrowserFetchMode, browserFetchMode, browserFetchModeFor, type HumanHandoff, worthRendering } from "./browser/mode.js";
 import { readFellShort } from "./junk.js";
@@ -611,7 +611,11 @@ export async function cachedFetchAndExtract(
   const revalidate = hit ? revalidationHeaders(hit) : {};
   if (hit && Object.keys(revalidate).length) {
     const probe = await fetchAndExtract(url, { ...opts, headers: revalidate });
-    if (probe.status === 304) {
+    // A redirect that leads elsewhere now has the new address answer about the
+    // validators of the old one: no change there says nothing of this text.
+    const address = (u: string) => canonicalizeUrl(redactUrls(u)); // as it was kept
+    const moved = probe.status === 304 && !!hit.finalUrl && address(probe.finalUrl) !== address(hit.finalUrl);
+    if (probe.status === 304 && !moved) {
       // A 304 may carry fresh validators (RFC 9110). Restamping the old ones
       // made the next revalidation miss and download the whole page again.
       const renewed: CacheEntry = { ...hit, etag: probe.etag ?? hit.etag, lastModified: probe.lastModified ?? hit.lastModified };
@@ -628,7 +632,7 @@ export async function cachedFetchAndExtract(
     // themselves were refused) or a 2xx with nothing readable. A 5xx, a 429, a
     // 404 or a timeout would come back the same, and asking again doubled the
     // load on a struggling origin and the wait before the stale copy below.
-    if (probe.humanCheck || probe.text?.trim() || (probe.status !== 412 && !(probe.status >= 200 && probe.status < 300))) res = probe;
+    if (probe.humanCheck || probe.text?.trim() || (!moved && probe.status !== 412 && !(probe.status >= 200 && probe.status < 300))) res = probe;
   }
 
   const unconditional = res === undefined;
