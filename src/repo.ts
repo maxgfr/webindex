@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { brand, env, envInt, envName, MAX_TIMER_MS, userTmpDir } from "./brand.js";
 import { cacheMode, offlineRefusal } from "./cache-mode.js";
@@ -568,12 +568,49 @@ async function holdsWork(dir: string): Promise<boolean> {
   return !!(await gitOut(dir, "rev-list", "--max-count=1", "--ignore-missing", head, "--not", ...known, "--")).trim();
 }
 
+/**
+ * Whether `git reset --hard FETCH_HEAD` would replace something git does not
+ * track in the clone at `dir`: a file where the commit adds one, a folder there,
+ * a file where it needs a folder, or a repository around it. Throws when git
+ * cannot say.
+ */
+async function coversUntracked(dir: string): Promise<boolean> {
+  const added = (await gitOut(dir, "diff", "--cached", "--no-renames", "--ignore-submodules=all", "--diff-filter=D", "--name-only", "-z", "FETCH_HEAD")).split(
+    "\0",
+  );
+  const kinds = new Map<string, "folder" | "repository" | "file" | undefined>();
+  const kindOf = (path: string) => {
+    if (!kinds.has(path)) {
+      const st = lstatSync(join(dir, path), { throwIfNoEntry: false });
+      kinds.set(path, !st ? undefined : !st.isDirectory() ? "file" : existsSync(join(dir, path, ".git")) ? "repository" : "folder");
+    }
+    return kinds.get(path);
+  };
+  const inTheWay = new Set<string>();
+  for (const path of added) {
+    for (let end = path.indexOf("/"); path; end = path.indexOf("/", end + 1)) {
+      const part = end === -1 ? path : path.slice(0, end);
+      const kind = kindOf(part);
+      if (kind === "repository") return true;
+      if (kind === "file" || (kind === "folder" && end === -1)) inTheWay.add(part);
+      if (kind !== "folder" || end === -1) break;
+    }
+  }
+  // Tracked ones are there too: a file that becomes a folder, or, where names
+  // that differ in case are one file, the other of the two.
+  const paths = [...inTheWay];
+  for (let i = 0; i < paths.length; i += 200) {
+    if (await gitOut(dir, "--literal-pathspecs", "ls-files", "--others", "-z", "--", ...paths.slice(i, i + 200))) return true;
+  }
+  return false;
+}
+
 /** Refuses the refresh of `dir` when `look` finds work in it, and when it cannot tell. */
 async function refuseIf(look: (dir: string) => Promise<boolean>, ref: RepoRef, dir: string): Promise<void> {
   let why: string | undefined;
   try {
     if (await look(dir))
-      why = `${dir} holds edits, commits or branches that this tool did not make, and a refresh would discard them (it is unchanged). Push or move them, or set`;
+      why = `${dir} holds edits, files, commits or branches that this tool did not make, and a refresh would discard them (it is unchanged). Push or move them, or set`;
   } catch (e) {
     why = `git could not tell whether ${dir} holds work that a refresh would discard: ${(e as Error).message} (it is unchanged). Try again, remove it if it is a broken clone, or set`;
   }
@@ -607,6 +644,7 @@ async function refreshClone(ref: RepoRef, dir: string, branch: string | undefine
       cachedTree: dir,
     });
   }
+  await refuseIf(coversUntracked, ref, dir);
   const reset = await shAsync("git", ["-C", dir, "reset", "--quiet", "--hard", "FETCH_HEAD"], { timeoutMs: fetchTimeoutMs(), env: gitEnv });
   if (!reset.ok) throw new Error(`refresh of ${dir} fetched ${shownUrl(ref.cloneUrl)} but could not check it out: ${gitSaid(ref, reset)}`);
   if (existsSync(join(dir, ".git", CHECKED_OUT))) await recordCheckout(dir);

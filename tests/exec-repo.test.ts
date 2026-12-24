@@ -1229,6 +1229,42 @@ describe("cloning, against a real local repository", () => {
     expect(existsSync(join(dir, "c.md"))).toBe(true);
   });
 
+  it("refuses a refresh that would overwrite an untracked file", async () => {
+    const ref = resolveRepo(`file://${origin}`);
+    const dir = await ensureClone(ref);
+    const add = (path: string, text: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    };
+    const refresh = () => ensureClone(ref, { refresh: true });
+    for (const name of ["plain.md", "ignored.md", "deep/file.md", "folder", "blocked/file.md", "nested/file.md", "[a]*.md"])
+      add(join(origin, name), "theirs\n");
+    sh("git", ["-C", origin, "add", "-A"]);
+    sh("git", ["-C", origin, "commit", "-q", "-m", "second"]);
+    writeFileSync(join(dir, ".git", "info", "exclude"), "ignored.md\n");
+    // Where the commit adds a file: a file, one that is ignored, a folder, a file where it needs a folder, a repository.
+    for (const [name, top] of [
+      ["plain.md", "plain.md"],
+      ["ignored.md", "ignored.md"],
+      ["deep/file.md", "deep"],
+      ["folder/mine.md", "folder"],
+      ["blocked", "blocked"],
+      ["nested/file.md", "nested"],
+      ["[a]*.md", "[a]*.md"],
+    ] as const) {
+      add(join(dir, name), "mine\n");
+      if (top === "nested") sh("git", ["init", "-q", join(dir, top)]);
+      await expect(refresh(), name).rejects.toThrow(/refresh refused .*unchanged/s);
+      expect(readFileSync(join(dir, name), "utf8"), name).toBe("mine\n");
+      rmSync(join(dir, top), { recursive: true });
+    }
+    // One the commit does not touch is in nobody's way.
+    add(join(dir, "deep/notes.md"), "mine\n");
+    await refresh();
+    expect(readFileSync(join(dir, "plain.md"), "utf8")).toBe("theirs\n");
+    expect(readFileSync(join(dir, "deep/notes.md"), "utf8")).toBe("mine\n");
+  });
+
   it("refreshes a deepened clone without cutting its history back to one commit", async () => {
     writeFileSync(join(origin, "b.md"), "b\n");
     sh("git", ["-C", origin, "add", "-A"]);
