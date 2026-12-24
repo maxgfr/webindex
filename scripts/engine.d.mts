@@ -823,7 +823,8 @@ declare function localIdentity(path: string): {
  * meta.json records the file (`file`), so localFileOf
  * finds it again for frames. Under NO_WRITE the transcript comes back in
  * `markdown` and nothing is written. A refresh that fails leaves the run there
- * was, and says so (see fetchVideoRun).
+ * was, and says so (see fetchVideoRun). The frames of a video the file no
+ * longer holds go with its transcript.
  */
 declare function fetchLocalRun(file: string, root: string, opts?: LocalRunOptions): Promise<VideoRunResult>;
 interface LocalRunOptions {
@@ -895,7 +896,11 @@ type CorpusResult = {
     /** How many of the listed videos could not be read; each says why. */
     unread?: number;
 }
-/** When no listed video could be read, the corpus is written all the same, and named here with its rows. */
+/**
+ * When no listed video could be read, the corpus is written all the same, and
+ * named here with its rows; unless files there name none of these videos (the
+ * corpus of another list), which stay, and the reason then says it all.
+ */
  | {
     ok: false;
     reason: string;
@@ -911,7 +916,8 @@ declare function corpusMarkdown(c: VideoCorpus, root: string): string;
  * run (an existing one reused), then CORPUS.md and corpus.json naming them
  * V1…Vn in listing order. A video that cannot be read keeps its label, with
  * the reason, so the numbering never shifts under an answer; when that is all
- * of them the result is not `ok`.
+ * of them the result is not `ok`, and it takes the place of no other list's
+ * corpus. A cancelled one writes none: it says nothing of the videos.
  */
 declare function fetchVideoCorpus(url: string, root: string, opts?: VideoLadderOptions & {
     limit?: number;

@@ -4982,8 +4982,9 @@ function readKept(dir) {
     return run && markdown !== void 0 ? { ...run, markdown } : void 0;
   });
 }
-function writeRun(dir, segments, markdown, meta) {
+function writeRun(dir, segments, markdown, meta, also) {
   replaceRun(dir, (next) => {
+    also?.(next);
     writeFileSync6(join12(next, "segments.json"), `${JSON.stringify(segments, null, 1)}
 `);
     writeFileSync6(join12(next, "TRANSCRIPT.md"), markdown);
@@ -5108,7 +5109,7 @@ function listVideoRuns(dir) {
 function corpusLabels(dir) {
   const c = readJson(join12(dir, "corpus.json"));
   const out = /* @__PURE__ */ new Map();
-  for (const v of c?.videos ?? []) if (typeof v.id === "string" && typeof v.label === "string") out.set(v.id, v.label);
+  for (const v of Array.isArray(c?.videos) ? c.videos : []) if (typeof v?.id === "string" && typeof v.label === "string") out.set(v.id, v.label);
   return out;
 }
 function unreadInCorpus(dir) {
@@ -5484,7 +5485,7 @@ var init_frames = __esm({
 
 // src/video/local.ts
 import { createHash as createHash3 } from "crypto";
-import { existsSync as existsSync6, readdirSync as readdirSync6, readFileSync as readFileSync13, statSync as statSync2 } from "fs";
+import { existsSync as existsSync6, readdirSync as readdirSync6, readFileSync as readFileSync13, statSync as statSync2, writeFileSync as writeFileSync8 } from "fs";
 import { basename as basename2, dirname as dirname2, extname, join as join14, resolve as resolve3 } from "path";
 import { pathToFileURL } from "url";
 var init_local = __esm({
@@ -5492,7 +5493,9 @@ var init_local = __esm({
     "use strict";
     init_brand();
     init_no_write();
+    init_align();
     init_frames();
+    init_generation();
     init_ladder3();
     init_markdown();
     init_run();
@@ -5534,6 +5537,7 @@ var init_pool = __esm({
 });
 
 // src/video/list.ts
+import { existsSync as existsSync7 } from "fs";
 import { basename as basename3, join as join15 } from "path";
 function listingUrl(url) {
   const u = new URL(url);
@@ -5624,6 +5628,17 @@ async function fetchVideoCorpus(url, root, opts = {}) {
     };
     return r.ok ? { ...base2, ...r.meta.duration !== void 0 ? { duration: r.meta.duration } : {}, via: r.meta.via, dir: r.dir, reused: r.reused } : { ...base2, reason: r.reason };
   });
+  if (opts.signal?.aborted) return { ok: false, reason: "cancelled" };
+  const unread = videos.filter((v) => !v.dir).length;
+  const nothingRead = "none of the listed videos had a transcript";
+  if (unread === videos.length && ["corpus.json", "CORPUS.md"].some((f) => existsSync7(join15(root, f)))) {
+    const there = corpusLabels(root);
+    if (!videos.some((v) => there.has(v.id)))
+      return {
+        ok: false,
+        reason: `${nothingRead} (${videos.map((v) => `${v.label}: ${v.reason}`).join("; ")}) \u2014 the corpus already in ${root} names none of them, and is left as it was`
+      };
+  }
   const corpus = { source: redactUrls(url), ...listed.title ? { title: listed.title } : {}, createdAt: (/* @__PURE__ */ new Date()).toISOString(), videos };
   let path;
   try {
@@ -5635,8 +5650,7 @@ async function fetchVideoCorpus(url, root, opts = {}) {
     return { ok: false, reason: `cannot write the corpus in ${root}: ${e.message}` };
   }
   const written = { dir: root, corpus: path, videos, ...listed.title ? { title: listed.title } : {} };
-  const unread = videos.filter((v) => !v.dir).length;
-  if (unread === videos.length) return { ok: false, reason: "none of the listed videos had a transcript", ...written };
+  if (unread === videos.length) return { ok: false, reason: nothingRead, ...written };
   return { ok: true, ...written, unread };
 }
 var LIST_TIMEOUT_MS, DEFAULT_LIMIT, CORPUS_CONCURRENCY;
@@ -7914,7 +7928,7 @@ var init_mode = __esm({
 });
 
 // src/cache.ts
-import { existsSync as existsSync7, mkdirSync as mkdirSync6, readFileSync as readFileSync14, readdirSync as readdirSync7, rmSync as rmSync4, statSync as statSync3 } from "fs";
+import { existsSync as existsSync8, mkdirSync as mkdirSync6, readFileSync as readFileSync14, readdirSync as readdirSync7, rmSync as rmSync4, statSync as statSync3 } from "fs";
 import { createHash as createHash5 } from "crypto";
 import { join as join16 } from "path";
 function cacheDir() {
@@ -8015,7 +8029,7 @@ function cacheReader(url, acceptLanguage = "") {
 }
 function readCacheMeta(url, acceptLanguage, extractor, variant) {
   const { meta, body } = entryPaths(url, acceptLanguage, extractor, variant);
-  if (!existsSync7(meta)) return void 0;
+  if (!existsSync8(meta)) return void 0;
   try {
     const entry = JSON.parse(readFileSync14(meta, "utf8"));
     return typeof entry.cachedAt === "number" ? { entry, body } : void 0;
@@ -8025,7 +8039,7 @@ function readCacheMeta(url, acceptLanguage, extractor, variant) {
 }
 function readCacheBody({ entry, body }) {
   try {
-    const text = existsSync7(body) ? readFileSync14(body, "utf8") : entry.text;
+    const text = existsSync8(body) ? readFileSync14(body, "utf8") : entry.text;
     if (!text?.trim()) return void 0;
     const { bodyHash, ...rest } = entry;
     if (bodyHash !== void 0 && bodyHash !== hashBody(text)) return void 0;
@@ -8192,7 +8206,7 @@ function cacheStats(now = Date.now()) {
   const out = { dir, entries: 0, bytes: 0, fresh: 0, stale: 0, ttlMs: ttlMs() };
   const { refused } = openCacheDir(false);
   if (refused) return { ...out, refused };
-  if (!existsSync7(dir)) return out;
+  if (!existsSync8(dir)) return out;
   let oldest = Number.POSITIVE_INFINITY;
   let newest = 0;
   for (const name2 of readdirSync7(dir)) {
@@ -8220,7 +8234,7 @@ function cacheStats(now = Date.now()) {
 }
 function cacheClean(all = false, now = Date.now()) {
   const dir = cacheDir();
-  if (isNoWrite() || !openCacheDir(false).dir || !existsSync7(dir)) return 0;
+  if (isNoWrite() || !openCacheDir(false).dir || !existsSync8(dir)) return 0;
   const names = readdirSync7(dir);
   const present = new Set(names);
   const remove = (name2) => {
@@ -8316,7 +8330,7 @@ import {
   accessSync as accessSync2,
   closeSync,
   constants as constants3,
-  existsSync as existsSync8,
+  existsSync as existsSync9,
   lstatSync as lstatSync4,
   mkdirSync as mkdirSync7,
   openSync,
@@ -8324,7 +8338,7 @@ import {
   realpathSync,
   rmSync as rmSync5,
   statSync as statSync4,
-  writeFileSync as writeFileSync8
+  writeFileSync as writeFileSync9
 } from "fs";
 import { homedir } from "os";
 import { delimiter, dirname as dirname3, join as join17, resolve as resolve4, sep } from "path";
@@ -8384,9 +8398,9 @@ function untrustedStack() {
 }
 function writeIfChanged(path, content) {
   try {
-    if (existsSync8(path) && readFileSync15(path, "utf8") === content) return;
+    if (existsSync9(path) && readFileSync15(path, "utf8") === content) return;
     mkdirSync7(dirname3(path), { recursive: true, mode: 448 });
-    writeFileSync8(path, content);
+    writeFileSync9(path, content);
   } catch {
   }
 }
@@ -8617,7 +8631,7 @@ function localControl(action, tag, deps) {
   });
   if (!started.pid) return { message: `${tag}: could not start firecrawl-local${started.error ? ` \u2014 ${started.error}` : ""}.`, code: 1 };
   try {
-    writeFileSync8(files.pid, `${started.pid}
+    writeFileSync9(files.pid, `${started.pid}
 `, { mode: 384 });
   } catch {
   }
@@ -8710,7 +8724,7 @@ async function startLocalOnce(deps, opts) {
   const pid = started.pid;
   if (claim === "ours") {
     try {
-      writeFileSync8(files.pid, `${pid}
+      writeFileSync9(files.pid, `${pid}
 ${opts.auto ? "auto\n" : ""}`, { mode: 384 });
     } catch {
     }
@@ -8824,7 +8838,7 @@ function readUpdateAttempt(path) {
 }
 function writeUpdateAttempt(path, attempt) {
   try {
-    writeFileSync8(path, `${JSON.stringify(attempt)}
+    writeFileSync9(path, `${JSON.stringify(attempt)}
 `, { mode: 384 });
   } catch {
   }
@@ -8929,7 +8943,7 @@ function firecrawlLocalUpdateState(opts = {}, deps = {}) {
   else if (facts.cmp === void 0) state = "unknown";
   else if (facts.cmp > 0) state = "ahead";
   else if (facts.cmp === 0) state = "current";
-  else if (existsSync8(files.updateLock) && updateRunning(files.updateLock)) state = "updating";
+  else if (existsSync9(files.updateLock) && updateRunning(files.updateLock)) state = "updating";
   else if (lastAttempt?.ok === false && Date.now() - lastAttempt.at < UPDATE_RETRY_MS) state = "update-failed";
   else state = "update-available";
   const restartCmp = opts.running && facts.installed ? compareVersions(opts.running, facts.installed) : void 0;
@@ -11162,7 +11176,7 @@ var init_cli_kit = __esm({
 });
 
 // src/browser/profile.ts
-import { chmodSync as chmodSync2, copyFileSync as copyFileSync3, existsSync as existsSync9, lstatSync as lstatSync5, mkdirSync as mkdirSync8, readdirSync as readdirSync8, readFileSync as readFileSync16, realpathSync as realpathSync2, rmSync as rmSync6, statSync as statSync6, writeFileSync as writeFileSync9 } from "fs";
+import { chmodSync as chmodSync2, copyFileSync as copyFileSync3, existsSync as existsSync10, lstatSync as lstatSync5, mkdirSync as mkdirSync8, readdirSync as readdirSync8, readFileSync as readFileSync16, realpathSync as realpathSync2, rmSync as rmSync6, statSync as statSync6, writeFileSync as writeFileSync10 } from "fs";
 import { homedir as homedir3 } from "os";
 import { basename as basename5, join as join18, resolve as resolve5, sep as sep2 } from "path";
 function browserHome() {
@@ -11190,32 +11204,32 @@ function readProfileKind(name2 = "default") {
 }
 function writeProfileKind(name2, kind) {
   ensurePrivateDir(profileDir(name2));
-  writeFileSync9(profileKindFile(name2), `${kind}
+  writeFileSync10(profileKindFile(name2), `${kind}
 `, { mode: 384 });
 }
 function profileKeychainFile(name2 = "default") {
   return join18(profileDir(name2), `.${brand().name}-keychain`);
 }
 function hasSystemKeyring(platform = process.platform, home = homedir3(), environment = process.env) {
-  if (platform === "darwin") return MAC_KEYCHAINS.some((parts) => existsSync9(join18(home, ...parts)));
+  if (platform === "darwin") return MAC_KEYCHAINS.some((parts) => existsSync10(join18(home, ...parts)));
   if (platform !== "linux") return true;
   if (environment.DBUS_SESSION_BUS_ADDRESS) return true;
-  return !!environment.XDG_RUNTIME_DIR && existsSync9(join18(environment.XDG_RUNTIME_DIR, "bus"));
+  return !!environment.XDG_RUNTIME_DIR && existsSync10(join18(environment.XDG_RUNTIME_DIR, "bus"));
 }
 function keyringArgs(name2, platform, hasKeyring, home = homedir3()) {
   if (platform === "linux") return hasKeyring ? [] : ["--password-store=basic"];
   if (platform !== "darwin") return [];
   const file = profileKeychainFile(name2);
   const flag = ["--use-mock-keychain"];
-  if (existsSync9(file)) return flag;
+  if (existsSync10(file)) return flag;
   if (hasKeyring) return [];
   const dir = profileDir(name2);
-  if (existsSync9(join18(dir, "Local State")) && !realish(dir).startsWith(realish(home) + sep2)) {
+  if (existsSync10(join18(dir, "Local State")) && !realish(dir).startsWith(realish(home) + sep2)) {
     throw new UsageError(
       `the profile "${name2}" (${dir}) holds logins encrypted with a macOS keychain, and HOME=${home} has none: run with the HOME it was made in, or use another profile (\`--profile\`)`
     );
   }
-  writeFileSync9(file, "mock\n", { mode: 384 });
+  writeFileSync10(file, "mock\n", { mode: 384 });
   return flag;
 }
 function ensurePrivateDir(path) {
@@ -11251,7 +11265,7 @@ function assertInsideHome(path) {
 }
 function resetProfile(name2 = "default") {
   const dir = profileDir(name2);
-  if (!existsSync9(dir)) return;
+  if (!existsSync10(dir)) return;
   assertInsideHome(dir);
   rmSync6(dir, { recursive: true, force: true });
 }
@@ -11288,9 +11302,9 @@ function copyTree(from, to, rel, tally) {
 function importProfile(source2, opts = {}) {
   const to = profileDir(opts.name ?? "default");
   const from = userDataDir(source2, opts);
-  if (!existsSync9(from)) throw new Error(`browser profile not found at ${from}`);
-  const hasState = existsSync9(join18(from, "Local State"));
-  const hasDefault = existsSync9(join18(from, "Default"));
+  if (!existsSync10(from)) throw new Error(`browser profile not found at ${from}`);
+  const hasState = existsSync10(join18(from, "Local State"));
+  const hasDefault = existsSync10(join18(from, "Default"));
   if (!hasState && !hasDefault) throw new Error(`${from} has no Local State or Default profile to import`);
   const lockNames = (opts.platform ?? process.platform) === "win32" ? ["SingletonLock", "lockfile"] : ["SingletonLock"];
   const locked = lockNames.some((n) => {
@@ -11305,7 +11319,7 @@ function importProfile(source2, opts = {}) {
   if (locked && !opts.force) {
     throw new Error(`the browser using ${from} appears to be running: close it, or pass force to import anyway`);
   }
-  if (existsSync9(to) && readdirSync8(to).length > 0) {
+  if (existsSync10(to) && readdirSync8(to).length > 0) {
     if (!opts.force) throw new Error(`${to} already holds a profile: pass force to replace it`);
     const a = realish(from);
     const b = realish(to);
@@ -11384,7 +11398,7 @@ var init_profile = __esm({
 
 // src/browser/state.ts
 import { randomUUID as randomUUID2 } from "crypto";
-import { appendFileSync, closeSync as closeSync2, existsSync as existsSync10, linkSync as linkSync2, openSync as openSync2, readFileSync as readFileSync17, renameSync as renameSync3, rmSync as rmSync7, statSync as statSync7, unlinkSync as unlinkSync2, writeSync } from "fs";
+import { appendFileSync, closeSync as closeSync2, existsSync as existsSync11, linkSync as linkSync2, openSync as openSync2, readFileSync as readFileSync17, renameSync as renameSync3, rmSync as rmSync7, statSync as statSync7, unlinkSync as unlinkSync2, writeSync } from "fs";
 import { join as join19 } from "path";
 function checkTargetId(id) {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(id)) throw new Error(`invalid target id: ${JSON.stringify(id)}`);
@@ -11454,7 +11468,7 @@ function appendNetwork(targetId, entries, o) {
   if (isNoWrite() || entries.length === 0) return;
   ensurePrivateDir(join19(homeOf(o), "network"));
   const lines = entries.map((e) => JSON.stringify(e));
-  const existing = existsSync10(file) ? readFileSync17(file, "utf8").split("\n").filter(Boolean) : [];
+  const existing = existsSync11(file) ? readFileSync17(file, "utf8").split("\n").filter(Boolean) : [];
   if (existing.length + lines.length <= NETWORK_CAP) {
     appendFileSync(file, `${lines.join("\n")}
 `, { mode: FILE_MODE });
@@ -11643,7 +11657,7 @@ var init_deps = __esm({
 });
 
 // src/browser/extensions.ts
-import { existsSync as existsSync11, statSync as statSync8 } from "fs";
+import { existsSync as existsSync12, statSync as statSync8 } from "fs";
 import { isAbsolute as isAbsolute3, join as join20 } from "path";
 function extensionDirs(raw) {
   const name2 = envName("BROWSER_EXTENSIONS");
@@ -11655,7 +11669,7 @@ function extensionDirs(raw) {
     } catch {
     }
     if (!isDir) throw new UsageError(`${name2}: no such directory: ${dir}`);
-    if (!existsSync11(join20(dir, "manifest.json"))) {
+    if (!existsSync12(join20(dir, "manifest.json"))) {
       throw new UsageError(`${name2}: ${dir} has no manifest.json \u2014 name the unpacked extension's own folder, the one that holds manifest.json`);
     }
     return dir;
@@ -16588,7 +16602,7 @@ __export(cli_exports, {
   statusText: () => statusText,
   tabLines: () => tabLines
 });
-import { existsSync as existsSync16, mkdirSync as mkdirSync10, statSync as statSync12 } from "fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync10, statSync as statSync12 } from "fs";
 import { dirname as dirname7, join as join29, resolve as resolve11 } from "path";
 function arity(ctx, min, max = min) {
   if (ctx.args.length < min || ctx.args.length > max) throw usageError(ctx.action);
@@ -17021,7 +17035,7 @@ note: ${r.note}` : text };
         const cwd = ctx.deps.cwd ?? process.cwd();
         const files = ctx.args.slice(1).map((f) => {
           const path = resolve11(cwd, f);
-          if (!existsSync16(path) || !statSync12(path).isFile()) throw new UsageError(`no such file: ${path}`);
+          if (!existsSync17(path) || !statSync12(path).isFile()) throw new UsageError(`no such file: ${path}`);
           return path;
         });
         return mutate(ctx, (s, o) => upload(s, ref2, files, o));
@@ -17201,7 +17215,7 @@ note: ${r.note}` : text };
           arity(ctx, 1);
           await assertProfileIdle(ctx, name2);
           const path = profileDir(name2);
-          const existed = existsSync16(path);
+          const existed = existsSync17(path);
           resetProfile(name2);
           return { json: { ok: true, path, removed: existed }, text: existed ? `removed ${path}: the next launch starts logged out` : `no profile at ${path}` };
         }
@@ -17610,7 +17624,7 @@ async function repinSkill(root, config) {
 // src/cli.ts
 init_brand();
 init_charset();
-import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync22, readSync, realpathSync as realpathSync6, statSync as statSync13 } from "fs";
+import { existsSync as existsSync18, mkdirSync as mkdirSync11, readFileSync as readFileSync22, readSync, realpathSync as realpathSync6, statSync as statSync13 } from "fs";
 import { isIP as isIP2 } from "net";
 import { basename as basename8, extname as extname2, isAbsolute as isAbsolute7, join as join31, relative as relative4, resolve as resolve13, sep as sep5 } from "path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "url";
@@ -19108,7 +19122,7 @@ function auditEngineUsage(root, config, dts, engineName) {
 
 // src/skillkit/bundle.ts
 init_cli_kit();
-import { existsSync as existsSync12, readdirSync as readdirSync10, readFileSync as readFileSync19 } from "fs";
+import { existsSync as existsSync13, readdirSync as readdirSync10, readFileSync as readFileSync19 } from "fs";
 import { join as join24 } from "path";
 var DESC_MAX = 1e3;
 function auditSkillBundle(root, config, cli) {
@@ -19117,11 +19131,11 @@ function auditSkillBundle(root, config, cli) {
   const name2 = config.name;
   const skillDir = join24(root, "skills", name2);
   check(
-    !existsSync12(join24(root, "SKILL.md")),
-    existsSync12(join24(root, "SKILL.md")) ? `a SKILL.md exists at the repo ROOT \u2014 \`skills add\` would install it alone, dropping the engine. Move it to skills/${name2}/SKILL.md` : "no root SKILL.md"
+    !existsSync13(join24(root, "SKILL.md")),
+    existsSync13(join24(root, "SKILL.md")) ? `a SKILL.md exists at the repo ROOT \u2014 \`skills add\` would install it alone, dropping the engine. Move it to skills/${name2}/SKILL.md` : "no root SKILL.md"
   );
   const skillMd = join24(skillDir, "SKILL.md");
-  if (!existsSync12(skillMd)) {
+  if (!existsSync13(skillMd)) {
     check(false, `missing skills/${name2}/SKILL.md \u2014 the skill package has no SKILL.md`);
     return out;
   }
@@ -19149,12 +19163,12 @@ function auditSkillBundle(root, config, cli) {
     );
   }
   const refsDir = join24(skillDir, "references");
-  if (existsSync12(refsDir)) {
+  if (existsSync13(refsDir)) {
     const files = readdirSync10(refsDir).filter((f) => f.endsWith(".md"));
     for (const m of new Set(raw.match(/references\/[\w.-]+\.md/g) ?? [])) {
       check(
-        existsSync12(join24(skillDir, m)),
-        existsSync12(join24(skillDir, m)) ? `mentioned ${m} exists` : `${m} is mentioned in SKILL.md but missing from the package`
+        existsSync13(join24(skillDir, m)),
+        existsSync13(join24(skillDir, m)) ? `mentioned ${m} exists` : `${m} is mentioned in SKILL.md but missing from the package`
       );
     }
     for (const f of files) {
@@ -19167,8 +19181,8 @@ function auditSkillBundle(root, config, cli) {
   const bundleRel = `scripts/${name2}.mjs`;
   const rootBundle = join24(root, bundleRel);
   const pkgBundle = join24(skillDir, bundleRel);
-  if (!existsSync12(rootBundle)) check(false, `missing ${bundleRel} at the repo root \u2014 run the build`);
-  else if (!existsSync12(pkgBundle)) check(false, `missing skills/${name2}/${bundleRel} \u2014 run \`skill copy\``);
+  if (!existsSync13(rootBundle)) check(false, `missing ${bundleRel} at the repo root \u2014 run the build`);
+  else if (!existsSync13(pkgBundle)) check(false, `missing skills/${name2}/${bundleRel} \u2014 run \`skill copy\``);
   else {
     const same = readFileSync19(rootBundle).equals(readFileSync19(pkgBundle));
     check(
@@ -19179,7 +19193,7 @@ function auditSkillBundle(root, config, cli) {
   if (!cli) return out;
   const universe = /* @__PURE__ */ new Set([...cli.valueFlags, ...cli.boolFlags, "help", "version", ...config.allowedForeignFlags]);
   const docs = [["SKILL.md", raw]];
-  if (existsSync12(refsDir)) {
+  if (existsSync13(refsDir)) {
     for (const f of readdirSync10(refsDir).filter((f2) => f2.endsWith(".md"))) docs.push([`references/${f}`, readFileSync19(join24(refsDir, f), "utf8")]);
   }
   let unknown = 0;
@@ -19202,7 +19216,7 @@ function auditSkillBundle(root, config, cli) {
 
 // src/skillkit/scaffold.ts
 init_no_write();
-import { existsSync as existsSync13 } from "fs";
+import { existsSync as existsSync14 } from "fs";
 import { join as join25 } from "path";
 var enginesJson = (engine, repo, minRef) => JSON.stringify(
   {
@@ -19319,7 +19333,7 @@ TODO
     ".gitignore": gitignore
   };
   const written = [];
-  const exists = opts.exists ?? existsSync13;
+  const exists = opts.exists ?? existsSync14;
   for (const [rel, content] of Object.entries(files)) {
     const path = join25(root, rel);
     if (exists(path)) {
@@ -19872,13 +19886,13 @@ init_private_dir();
 init_text();
 init_shared();
 import { createHash as createHash7, randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync14, mkdirSync as mkdirSync9, readdirSync as readdirSync11, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync8, rmdirSync as rmdirSync2, statSync as statSync10 } from "fs";
+import { existsSync as existsSync15, mkdirSync as mkdirSync9, readdirSync as readdirSync11, realpathSync as realpathSync3, renameSync as renameSync4, rmSync as rmSync8, rmdirSync as rmdirSync2, statSync as statSync10 } from "fs";
 import { basename as basename6, dirname as dirname5, isAbsolute as isAbsolute4, join as join26, resolve as resolve7 } from "path";
 function resolveRepo(raw, opts = {}) {
   const trimmed = raw.trim();
   if (trimmed && opts.local !== false) {
     const asPath = resolve7(trimmed);
-    if (existsSync14(asPath) && statSync10(asPath).isDirectory()) {
+    if (existsSync15(asPath) && statSync10(asPath).isDirectory()) {
       return { raw: trimmed, host: "local", isLocal: true, slug: `local-${slugify(`${basename6(asPath)}-${asPath}`)}` };
     }
   }
@@ -20824,7 +20838,7 @@ init_redact();
 
 // src/mcp/resources.ts
 init_brand();
-import { existsSync as existsSync15, readdirSync as readdirSync12, readFileSync as readFileSync20, realpathSync as realpathSync4, statSync as statSync11 } from "fs";
+import { existsSync as existsSync16, readdirSync as readdirSync12, readFileSync as readFileSync20, realpathSync as realpathSync4, statSync as statSync11 } from "fs";
 import { basename as basename7, dirname as dirname6, join as join27, relative as relative2, resolve as resolve9, sep as sep3 } from "path";
 import { fileURLToPath } from "url";
 var skillName = () => brand().name;
@@ -20833,14 +20847,14 @@ function resolveSkillRoot(moduleDir) {
   const here = moduleDir ?? dirname6(fileURLToPath(import.meta.url));
   const name2 = brand().name;
   const candidates2 = [resolve9(here, ".."), resolve9(here, "..", "skills", name2), resolve9(here, "..", "..", "skills", name2)];
-  return candidates2.find((dir) => existsSync15(join27(dir, "SKILL.md")));
+  return candidates2.find((dir) => existsSync16(join27(dir, "SKILL.md")));
 }
 function listResources(moduleDir) {
   const root = resolveSkillRoot(moduleDir);
   if (!root) return [];
   const out = [describe(root, "SKILL.md", `${skillName()}: the skill`)];
   const refDir = join27(root, "references");
-  if (!existsSync15(refDir)) return out;
+  if (!existsSync16(refDir)) return out;
   for (const file of readdirSync12(refDir).sort()) {
     if (!file.endsWith(".md")) continue;
     out.push(describe(root, join27("references", file), `${skillName()} reference: ${basename7(file, ".md")}`));
@@ -22356,7 +22370,7 @@ init_fetch();
 init_html();
 init_exec();
 init_walls();
-import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync21, rmSync as rmSync9, writeFileSync as writeFileSync10 } from "fs";
+import { mkdtempSync as mkdtempSync3, readFileSync as readFileSync21, rmSync as rmSync9, writeFileSync as writeFileSync11 } from "fs";
 import { tmpdir as tmpdir4 } from "os";
 import { join as join30 } from "path";
 var ALL_HARNESSES = ["claude", "codex", "opencode"];
@@ -22438,7 +22452,7 @@ function invocation(h, schema, work) {
   if (h === "codex") {
     const schemaFile = join30(work, "schema.json");
     const outFile = join30(work, "out.json");
-    writeFileSync10(schemaFile, JSON.stringify(schema));
+    writeFileSync11(schemaFile, JSON.stringify(schema));
     return {
       args: [
         "--search",
@@ -23593,7 +23607,7 @@ function webindexAdapter(policy = {}) {
     }
     mkdirSync11(base2, { recursive: true });
     const target = join31(base2, named2);
-    const rel = existsSync17(target) ? relative4(realpathSync6(base2), realpathSync6(target)) : "";
+    const rel = existsSync18(target) ? relative4(realpathSync6(base2), realpathSync6(target)) : "";
     if (rel === ".." || rel.startsWith(`..${sep5}`) || isAbsolute7(rel)) {
       throw new ToolError(`${named2} leads outside ${base2}, the only directory this server writes videos to.`);
     }
@@ -24382,7 +24396,7 @@ async function dispatch(argv) {
     const bad = urls.find((u) => !/^https?:\/\//i.test(u));
     if (bad !== void 0) {
       usage(
-        `fetch needs an http(s) URL${urls.length > 1 ? `, got "${bad}"` : ""}${existsSync17(bad) ? ` \u2014 for a file on disk, \`webindex extract ${bad}\`` : ""}`
+        `fetch needs an http(s) URL${urls.length > 1 ? `, got "${bad}"` : ""}${existsSync18(bad) ? ` \u2014 for a file on disk, \`webindex extract ${bad}\`` : ""}`
       );
     }
     const fullPage = argBool(args, "full-page");
@@ -25068,7 +25082,7 @@ ${rows.join("\n")}
       if (!name2) usage("usage: webindex skill init <name> [--root <dir>]");
       const badName = skillNameProblem(name2);
       if (badName) usage(badName);
-      const r = scaffoldSkill(root, name2, { exists: existsSync17 });
+      const r = scaffoldSkill(root, name2, { exists: existsSync18 });
       for (const e of r.errors) process.stderr.write(`  ${e}
 `);
       if (asJson) process.stdout.write(jsonLine(r));
@@ -25216,7 +25230,7 @@ ${rows.join("\n")}
       let surface;
       let surfaceProblem;
       const flagList = (v) => v == null || typeof v === "string" || typeof v[Symbol.iterator] !== "function" ? void 0 : [...v];
-      if (existsSync17(built)) {
+      if (existsSync18(built)) {
         try {
           const mod = await import(pathToFileURL2(built).href);
           const valueFlags = flagList(mod.VALUE_FLAGS);
@@ -25251,7 +25265,7 @@ webindex: ${bad} problem(s) \u2014 the published skill would not install correct
     }
     if (action === "copy") {
       const from = join31(root, "scripts", `${config.name}.mjs`);
-      if (!existsSync17(from)) fail(`missing ${relative4(root, from)} \u2014 run the build first`);
+      if (!existsSync18(from)) fail(`missing ${relative4(root, from)} \u2014 run the build first`);
       const to = join31(root, "skills", config.name, "scripts", `${config.name}.mjs`);
       ensureDir(join31(to, ".."));
       writeArtifact(to, readFileSync22(from, "utf8"));
